@@ -77,7 +77,7 @@ export class ConnectionManager {
   readonly #emitter = new TypedEmitter<ConnectionManagerEvents>();
   readonly events: EventSubscriber<ConnectionManagerEvents> = this.#emitter;
   #connector: EngineConnector;
-  // Object identity can return after a swap; attempts belong to a binding generation.
+  // Swaps and explicit connects retire earlier attempts, even on the same Connector.
   #connectorGeneration = 0;
   readonly #pendingDisconnects = new Map<EngineConnector, Promise<void>>();
   // Required<ConnectionOptions>, not the public ConnectionOptions: every field
@@ -135,6 +135,8 @@ export class ConnectionManager {
       throw new Error('Circuit breaker is open');
     }
 
+    const connector = this.#connector;
+    const generation = ++this.#connectorGeneration;
     this.#logger.info('Connecting...');
     this.#clearTimeouts();
     this.#isIntentionalDisconnect = false;
@@ -142,6 +144,7 @@ export class ConnectionManager {
       ...state,
       connectionRetryCount: 0,
     }));
+    if (!this.#isCurrentConnector(connector, generation)) return;
 
     await this.#connectWithRetries();
   }

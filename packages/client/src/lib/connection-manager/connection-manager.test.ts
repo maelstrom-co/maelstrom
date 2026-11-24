@@ -85,6 +85,146 @@ describe('ConnectionManager terminal connect failures', () => {
     clock.uninstall();
   });
 
+  it('retires an explicit connection sleeping in backoff before starting its replacement', async () => {
+    const connector = createMockConnector();
+    let finishReplacement!: () => void;
+    connector.connect = mock(() => Promise.resolve())
+      .mockRejectedValueOnce(new Error('Outage'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            finishReplacement = resolve;
+          }),
+      );
+    manager = new ConnectionManager(connector, {
+      sessionId: SessionId('explicit-ownership'),
+      maxRetries: 3,
+      initialDelayMs: 1000,
+      maxDelayMs: 1000,
+    });
+    const closed = mock(() => {});
+    manager.events.on('circuit_closed', closed);
+    let retiredSettled = false;
+    const retired = manager.connect().then(() => {
+      retiredSettled = true;
+    });
+    await clock.tickAsync(1);
+    expect(connector.connect).toHaveBeenCalledTimes(1);
+
+    const replacement = manager.connect();
+    await flushMicrotasks();
+    expect(connector.connect).toHaveBeenCalledTimes(2);
+    expect(retiredSettled).toBe(true);
+    expect(manager.store.state.connectionStatus).toBe('connecting');
+    expect(connector.getSubscriberCount()).toBe(0);
+    expect(closed).not.toHaveBeenCalled();
+    await clock.tickAsync(2000);
+    expect(connector.connect).toHaveBeenCalledTimes(2);
+
+    finishReplacement();
+    await Promise.all([retired, replacement]);
+    expect(manager.store.state.connectionStatus).toBe('connected');
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['success', 'terminal failure'] as const)(
+    'ignores a retired explicit dial settling with %s while its replacement is pending',
+    async (outcome) => {
+      const connector = createMockConnector();
+      let finishRetired!: () => void;
+      let rejectRetired!: (error: Error) => void;
+      let finishReplacement!: () => void;
+      connector.connect = mock(() => Promise.resolve())
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              finishRetired = resolve;
+              rejectRetired = reject;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              finishReplacement = resolve;
+            }),
+        );
+      manager = new ConnectionManager(connector, {
+        sessionId: SessionId('explicit-ownership'),
+      });
+      const closed = mock(() => {});
+      const errors = mock(() => {});
+      manager.events.on('circuit_closed', closed);
+      manager.events.on('connection_error', errors);
+      const retired = manager.connect();
+      const replacement = manager.connect();
+      if (outcome === 'success') finishRetired();
+      else
+        rejectRetired(
+          new ConnectorError('transport', 'Retired denial', {
+            retryable: false,
+          }),
+        );
+      await retired;
+      expect(manager.store.state.connectionStatus).toBe('connecting');
+      expect(manager.store.state.connectionError).toBeNull();
+      expect(manager.store.state.circuitBreakerStatus).toBe('closed');
+      expect(connector.getSubscriberCount()).toBe(0);
+      expect(closed).not.toHaveBeenCalled();
+      expect(errors).not.toHaveBeenCalled();
+
+      finishReplacement();
+      await replacement;
+      expect(connector.connect).toHaveBeenCalledTimes(2);
+      expect(closed).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['subscription', 'connected status'] as const)(
+    'retires the success handoff when %s starts another explicit connection',
+    async (handoff) => {
+      const connector = createMockConnector();
+      let finishReplacement!: () => void;
+      connector.connect = mock(() => Promise.resolve())
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((resolve) => {
+              finishReplacement = resolve;
+            }),
+        );
+      manager = new ConnectionManager(connector, {
+        sessionId: SessionId('explicit-ownership'),
+      });
+      let replacement: Promise<void> | undefined;
+      const replace = () => {
+        replacement ??= manager.connect();
+      };
+      if (handoff === 'subscription') {
+        const subscribe = connector.subscribe;
+        connector.subscribe = (handler) => {
+          const unsubscribe = subscribe(handler);
+          replace();
+          return unsubscribe;
+        };
+      } else
+        manager.events.on('connection_status_changed', ({ status }) => {
+          if (status === 'connected') replace();
+        });
+      const closed = mock(() => {});
+      manager.events.on('circuit_closed', closed);
+      await manager.connect();
+      await flushMicrotasks();
+      expect(manager.store.state.connectionStatus).toBe('connecting');
+      expect(closed).not.toHaveBeenCalled();
+
+      finishReplacement();
+      await replacement;
+      expect(manager.store.state.connectionStatus).toBe('connected');
+      expect(connector.connect).toHaveBeenCalledTimes(2);
+      expect(closed).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it.each(['initial', 'reconnect', 'half-open'] as const)(
     'retries a synchronous generic error-event handoff in the %s path without a second retry owner',
     async (path) => {
