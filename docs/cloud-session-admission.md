@@ -38,12 +38,12 @@ function Application({
     if (prepared.current) return;
     // Capture the customer's exact ID for this intent, without normalization.
     const requestedId = sessionId;
-    const intent = prepareSessionToken(
-      { operation: 'create', sessionId: requestedId },
-      getSessionToken,
-    );
-    prepared.current = intent;
     try {
+      const intent = prepareSessionToken(
+        { operation: 'create', sessionId: requestedId },
+        getSessionToken,
+      );
+      prepared.current = intent;
       const authority = await intent;
       setConnection({
         sessionId: requestedId,

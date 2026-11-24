@@ -14,8 +14,21 @@ import {
   SessionId,
 } from '@maelstrom-co/client';
 import { createTestConnector } from '@maelstrom-co/client/_testing';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
-import { Activity, StrictMode } from 'react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from '@testing-library/react';
+import {
+  Activity,
+  startTransition,
+  StrictMode,
+  Suspense,
+  useRef,
+  useState,
+} from 'react';
 
 import { createMaelstrom } from './create-maelstrom.js';
 
@@ -116,6 +129,52 @@ function ready(
 }
 
 describe('Provider Cloud admission', () => {
+  it('lets an explicit action display synchronous preparation failure without calling the backend', async () => {
+    const callback = mock(async () => ({
+      sessionId: '',
+      token: 'A'.repeat(43),
+      expiresAt: Date.now() + 300_000,
+    }));
+    function Application() {
+      const prepared = useRef<ReturnType<typeof prepareSessionToken> | null>(
+        null,
+      );
+      const [failure, setFailure] = useState<string | null>(null);
+      async function createExplicitly() {
+        if (prepared.current) return;
+        try {
+          const intent = prepareSessionToken(
+            { operation: 'create', sessionId: '' },
+            callback,
+          );
+          prepared.current = intent;
+          await intent;
+        } catch {
+          setFailure(
+            'Explicit session creation did not produce usable authority.',
+          );
+        }
+      }
+      return (
+        <>
+          <button type="button" onClick={createExplicitly}>
+            Create explicitly
+          </button>
+          {failure && <p role="alert">{failure}</p>}
+        </>
+      );
+    }
+    const view = render(<Application />);
+    fireEvent.click(view.getByText('Create explicitly'));
+    await waitFor(() =>
+      expect(view.getByRole('alert').textContent).toBe(
+        'Explicit session creation did not produce usable authority.',
+      ),
+    );
+    expect(callback).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+  });
+
   it('rejects a missing caller ID before exposing a generated-ID Cloud owner', async () => {
     const owner = await explicitIntent();
     const m = createMaelstrom({ vessels: [] });
@@ -166,6 +225,104 @@ describe('Provider Cloud admission', () => {
     expect(owner.callback).toHaveBeenCalledTimes(1);
   });
 
+  it('retains the committed owner and public extension connector after interrupting a suspended swap with a refused Cloud swap', async () => {
+    const owner = await explicitIntent();
+    const cloud = owner.connector();
+    const disconnectA = mock(async () => {});
+    const connectB = mock(async () => {});
+    const a = createTestConnector({ disconnect: disconnectA });
+    const b = createTestConnector({ connect: connectB });
+    const onError = mock();
+    const suspended = mock(() => {});
+    const never = new Promise<void>(() => {});
+    const m = createMaelstrom({ vessels: [] }).with((context) => ({
+      useAdmissionContext: context.useMaelstromContext,
+    }));
+    function Probe() {
+      const context = m.useAdmissionContext();
+      return (
+        <output>
+          {context.connector === a
+            ? 'A'
+            : context.connector === b
+              ? 'B'
+              : 'Cloud'}
+          :{m.useMaelstrom().connectionStatus}
+        </output>
+      );
+    }
+    function Pending({ suspend }: { suspend: boolean }) {
+      if (suspend) {
+        suspended();
+        throw never;
+      }
+      return null;
+    }
+    function Application() {
+      const [selection, setSelection] = useState<
+        'A' | 'B' | 'B-ready' | 'Cloud'
+      >('A');
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => startTransition(() => setSelection('B'))}
+          >
+            Suspend B
+          </button>
+          <button type="button" onClick={() => setSelection('Cloud')}>
+            Refuse Cloud
+          </button>
+          <button type="button" onClick={() => setSelection('B-ready')}>
+            Commit B
+          </button>
+          <Suspense fallback={<p>Pending replacement</p>}>
+            <m.Provider
+              connector={
+                selection === 'Cloud' ? cloud : selection === 'A' ? a : b
+              }
+              onError={onError}
+            >
+              <Probe />
+              <Pending suspend={selection === 'B'} />
+            </m.Provider>
+          </Suspense>
+        </>
+      );
+    }
+    const view = render(<Application />);
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('A:connected'),
+    );
+    fireEvent.click(view.getByText('Suspend B'));
+    await waitFor(() => expect(suspended).toHaveBeenCalled());
+    expect(view.getByRole('status').textContent).toBe('A:connected');
+    expect(connectB).not.toHaveBeenCalled();
+    expect(disconnectA).not.toHaveBeenCalled();
+    fireEvent.click(view.getByText('Refuse Cloud'));
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls.at(-1)?.[0].message).toBe(
+      'CloudConnector requires an explicit sessionId.',
+    );
+    expect(disconnectA).not.toHaveBeenCalled();
+    expect(connectB).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+    expect(view.getByRole('status').textContent).toBe('A:connected');
+
+    fireEvent.click(view.getByText('Commit B'));
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('B:connected'),
+    );
+    expect(disconnectA).toHaveBeenCalledTimes(1);
+    expect(connectB).toHaveBeenCalledTimes(1);
+    fireEvent.click(view.getByText('Refuse Cloud'));
+    expect(view.getByRole('status').textContent).toBe('B:connected');
+    expect(connectB).toHaveBeenCalledTimes(1);
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
   it('does not accept a later ID prop as the original caller identity for a Cloud swap', async () => {
     const owner = await explicitIntent();
     const disconnect = mock(async () => {});
@@ -200,9 +357,15 @@ describe('Provider Cloud admission', () => {
   it('retains the exact explicit intent through actual StrictMode teardown/reactivation', async () => {
     const owner = await explicitIntent(' caller-session ');
     const connector = owner.connector();
-    const m = createMaelstrom({ vessels: [] });
+    const m = createMaelstrom({ vessels: [] }).with((context) => ({
+      useAdmissionContext: context.useMaelstromContext,
+    }));
     function Status() {
-      return <output>{m.useMaelstrom().connectionStatus}</output>;
+      return (
+        <output data-current={m.useAdmissionContext().connector === connector}>
+          {m.useMaelstrom().connectionStatus}
+        </output>
+      );
     }
     const view = render(
       <StrictMode>
@@ -213,6 +376,7 @@ describe('Provider Cloud admission', () => {
     );
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     await act(async () => lastSocket().open());
+    expect(view.getByRole('status').getAttribute('data-current')).toBe('true');
     expect(JSON.parse(lastSocket().sent[0]!)).toMatchObject({
       type: 'runtime.authenticate',
       sessionId: owner.sessionId,
@@ -231,10 +395,16 @@ describe('Provider Cloud admission', () => {
   it('keeps occupied truthful after real unmount/remount with retained application authority', async () => {
     const owner = await explicitIntent();
     const connector = owner.connector();
-    const m = createMaelstrom({ vessels: [] });
+    const m = createMaelstrom({ vessels: [] }).with((context) => ({
+      useAdmissionContext: context.useMaelstromContext,
+    }));
     const onError = mock();
     function Status() {
-      return <output>{m.useMaelstrom().connectionStatus}</output>;
+      return (
+        <output data-current={m.useAdmissionContext().connector === connector}>
+          {m.useMaelstrom().connectionStatus}
+        </output>
+      );
     }
     const tree = () => (
       <m.Provider
@@ -270,6 +440,7 @@ describe('Provider Cloud admission', () => {
     await waitFor(() =>
       expect(next.getByRole('status').textContent).toBe('error'),
     );
+    expect(next.getByRole('status').getAttribute('data-current')).toBe('true');
     expect(onError.mock.calls.at(-1)?.[0].code).toBe('session_occupied');
     await act(async () => {
       window.dispatchEvent(new window.Event('pageshow'));
@@ -283,9 +454,19 @@ describe('Provider Cloud admission', () => {
     const owner = await explicitIntent();
     const old = owner.connector();
     const next = owner.connector();
-    const m = createMaelstrom({ vessels: [] });
+    const m = createMaelstrom({ vessels: [] }).with((context) => ({
+      useAdmissionContext: context.useMaelstromContext,
+    }));
     function Status() {
-      return <output>{m.useMaelstrom().connectionStatus}</output>;
+      return (
+        <output
+          data-current={
+            m.useAdmissionContext().connector === next ? 'next' : 'old'
+          }
+        >
+          {m.useMaelstrom().connectionStatus}
+        </output>
+      );
     }
     const tree = (connector: CloudConnector) => (
       <m.Provider connector={connector} sessionId={owner.sessionId}>
@@ -303,6 +484,7 @@ describe('Provider Cloud admission', () => {
       expect(view.getByRole('status').textContent).toBe('connected'),
     );
     view.rerender(tree(old));
+    expect(view.getByRole('status').getAttribute('data-current')).toBe('old');
     expect(AdmissionSocket.instances).toHaveLength(1);
     const history = old
       .getHistory(SessionId(owner.sessionId))
@@ -311,6 +493,7 @@ describe('Provider Cloud admission', () => {
     view.rerender(tree(next));
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(2));
     expect(await history).toBeInstanceOf(Error);
+    expect(view.getByRole('status').getAttribute('data-current')).toBe('next');
     await act(async () => {
       lastSocket().open();
       lastSocket().receive(
@@ -328,9 +511,15 @@ describe('Provider Cloud admission', () => {
   it('reactivates Activity with the retained promise, ignoring late ready from the disposed admission', async () => {
     const owner = await explicitIntent();
     const connector = owner.connector();
-    const m = createMaelstrom({ vessels: [] });
+    const m = createMaelstrom({ vessels: [] }).with((context) => ({
+      useAdmissionContext: context.useMaelstromContext,
+    }));
     function Status() {
-      return <output>{m.useMaelstrom().connectionStatus}</output>;
+      return (
+        <output data-current={m.useAdmissionContext().connector === connector}>
+          {m.useMaelstrom().connectionStatus}
+        </output>
+      );
     }
     const tree = (mode: 'visible' | 'hidden') => (
       <Activity mode={mode}>
@@ -362,6 +551,7 @@ describe('Provider Cloud admission', () => {
     await waitFor(() =>
       expect(view.getByRole('status').textContent).toBe('connected'),
     );
+    expect(view.getByRole('status').getAttribute('data-current')).toBe('true');
     expect(connector.ready?.connectionId).toBe('current');
     expect(owner.callback).toHaveBeenCalledTimes(1);
     expect(await owner.prepared).toBe(owner.authority);

@@ -212,9 +212,12 @@ export function createProvider(
       initialSessionIdRef.current.trim().length > 0;
     const rejectedCloudConnector =
       connector instanceof CloudConnector && !hasExplicitSessionId;
-    const connectorRef = useRef(connector);
-    // A refused Cloud swap must leave both the owner and its consumers on the prior transport.
-    if (!rejectedCloudConnector) connectorRef.current = connector;
+    // An abandoned render must never become the fallback for a refused swap.
+    const committedConnectorRef = useRef(connector);
+    const activeConnector = rejectedCloudConnector
+      ? committedConnectorRef.current
+      : connector;
+    const connectorRef = useLatestRef(activeConnector);
 
     // Guard: only one Chart may be mounted per Provider
     const chartMountedRef = useRef(false);
@@ -309,6 +312,7 @@ export function createProvider(
         )
           throw new Error('CloudConnector requires an explicit sessionId.');
         instance = new Orchestrator(connectorRef.current, options);
+        committedConnectorRef.current = connectorRef.current;
       } catch (err) {
         const error = toError(err);
         console.error('[Maelstrom] Failed to create Orchestrator:', error);
@@ -393,7 +397,7 @@ export function createProvider(
         unsubProcessingError();
         unsubBatchAbandoned();
       };
-      // oxlint-disable-next-line react/exhaustive-deps -- onErrorRef and connectorRef are stable refs (the latter retains only accepted transports); hasExplicitSessionId is captured from the original caller ID — listing their .current would re-create the Orchestrator on every onError/connector identity change, defeating the point of narrowing this effect to session identity alone. connector, layoutMode, and debug are deliberately excluded: a connector change is pushed into the live Orchestrator by the setConnector effect below, layoutMode by the setLayoutMode effect below, and debug only gates logging so it applies starting from the next mount rather than live. initialLayout is excluded the same way — it is read once, from whichever render this effect's closure happened to run in (mount, or both mount passes under StrictMode's double-invoke using the *same* closure), and a later value has nothing left to attach to since the Orchestrator is already built.
+      // oxlint-disable-next-line react/exhaustive-deps -- onErrorRef and connectorRef are stable latest-input refs; committedConnectorRef advances only in committed effects; hasExplicitSessionId is captured from the original caller ID — listing their .current would re-create the Orchestrator on every onError/connector identity change, defeating the point of narrowing this effect to session identity alone. connector, layoutMode, and debug are deliberately excluded: a connector change is pushed into the live Orchestrator by the setConnector effect below, layoutMode by the setLayoutMode effect below, and debug only gates logging so it applies starting from the next mount rather than live. initialLayout is excluded the same way — it is read once, from whichever render this effect's closure happened to run in (mount, or both mount passes under StrictMode's double-invoke using the *same* closure), and a later value has nothing left to attach to since the Orchestrator is already built.
     }, [stableSessionId]);
 
     // Push a connector swap into the live Orchestrator instead of rebuilding
@@ -408,6 +412,7 @@ export function createProvider(
         return;
       }
       orchestrator.setConnector(connector);
+      committedConnectorRef.current = connector;
     }, [orchestrator, connector, rejectedCloudConnector, onErrorRef]);
 
     // Same reasoning as the setConnector effect above, for layoutMode — with
@@ -425,7 +430,6 @@ export function createProvider(
 
     // Context value — recomputes when orchestrator or config changes
     // (registry refs are static but listed to satisfy exhaustive-deps)
-    const activeConnector = connectorRef.current;
     const value: MaelstromContextValue | null = useMemo(() => {
       if (!runtime) return null;
       return {
