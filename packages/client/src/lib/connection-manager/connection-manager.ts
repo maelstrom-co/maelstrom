@@ -15,7 +15,11 @@ import {
   type ConnectionOptions,
   DEFAULT_CONNECTION_OPTIONS,
 } from './connection-manager.types.js';
-import type { ConnectionStatus, EngineConnector } from './connector.types.js';
+import {
+  ConnectorError,
+  type ConnectionStatus,
+  type EngineConnector,
+} from './connector.types.js';
 
 /**
  * Event payloads emitted by ConnectionManager.
@@ -35,8 +39,9 @@ export type ConnectionManagerEvents = {
    * `terminal` means the server refused this client outright (a
    * `retryable: false` disconnect, e.g. RFC 6455 close code 1008), so
    * reconnecting on the same session cannot succeed and would only add load.
-   * Recovery there is an explicit user action — typically a reload, which
-   * mints a fresh session — not a timer.
+   * Recovery requires explicit disposal/recreation of the owning manager or
+   * Orchestrator, not connector replacement alone or automatic token issuance.
+   * Disposal does not establish remote termination or session vacancy.
    */
   circuit_opened: { resetAfterMs: number; terminal?: boolean };
   circuit_closed: Record<string, never>;
@@ -83,7 +88,9 @@ export class ConnectionManager {
   #sessionId: SessionId;
   /** Single unsubscribe for the connector's event stream. */
   #unsubscribeConnector: Unsubscribe | null = null;
+  #subscriptionEpoch = 0;
   #sleepTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  #resolveSleep: (() => void) | null = null;
   #reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
   #circuitBreakerTimeoutId: ReturnType<typeof setTimeout> | null = null;
   #stabilityTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -308,6 +315,8 @@ export class ConnectionManager {
     const pending = this.#pendingDisconnects.get(connector);
     if (pending) await pending;
     if (!this.#isCurrentConnector(connector, generation)) return false;
+    this.#cleanupConnectorSubscription();
+    if (!this.#isCurrentConnector(connector, generation)) return false;
     await connector.connect(this.#sessionId);
     return true;
   }
@@ -329,10 +338,8 @@ export class ConnectionManager {
     while (attempt < maxAttempts) {
       attempt++;
 
-      if (attempt === 1) {
-        this.#setConnectionStatus('connecting');
-        if (!this.#isCurrentConnector(connector, generation)) return;
-      }
+      this.#setConnectionStatus('connecting');
+      if (!this.#isCurrentConnector(connector, generation)) return;
 
       this.#logger.debug(`Connection attempt ${attempt}/${maxAttempts}`);
 
@@ -342,28 +349,22 @@ export class ConnectionManager {
       });
       if (!this.#isCurrentConnector(connector, generation)) return;
 
+      let handoffFailed = false;
       try {
         if (!(await this.#connectConnector(connector, generation))) return;
         if (!this.#isCurrentConnector(connector, generation)) return; // superseded mid-dial
 
-        this.#logger.info('Connected successfully');
-        this.#setConnectionStatus('connected');
-        if (!this.#isCurrentConnector(connector, generation)) return;
-        this.#setupConnectorSubscription(connector, generation);
-        if (!this.#isCurrentConnector(connector, generation)) return;
-
-        this.store.setState((state) => ({
-          ...state,
-          circuitBreakerStatus: 'closed',
-          connectionError: null,
-          lastConnectedAt: Date.now(),
-        }));
-        if (!this.#isCurrentConnector(connector, generation)) return;
-
-        this.#emitter.emit('circuit_closed', {} as Record<string, never>);
-        if (!this.#isCurrentConnector(connector, generation)) return;
-        this.#scheduleStabilityReset();
-
+        const connected = this.#completeConnection(connector, generation);
+        if (!connected && this.#isCurrentConnector(connector, generation)) {
+          handoffFailed = true;
+          throw (
+            this.store.state.connectionError ??
+            new ConnectorError(
+              'transport',
+              'Connection ended during subscription.',
+            )
+          );
+        }
         return;
       } catch (error) {
         // Checked FIRST — before any emit or store write, and returning (not
@@ -378,6 +379,7 @@ export class ConnectionManager {
           return;
         }
 
+        if (handoffFailed) throw error;
         lastError = toError(error);
 
         this.#logger.warn(
@@ -398,6 +400,9 @@ export class ConnectionManager {
         }));
         if (!this.#isCurrentConnector(connector, generation)) return;
 
+        if (this.#stopTerminalFailure(error, connector, generation))
+          throw lastError;
+
         if (attempt < maxAttempts) {
           const delay = this.#calculateBackoffDelay(attempt);
           await this.#sleep(delay);
@@ -410,6 +415,8 @@ export class ConnectionManager {
             );
             return;
           }
+          if (this.store.state.circuitBreakerStatus === 'open')
+            throw this.store.state.connectionError ?? lastError;
         }
       }
     }
@@ -430,85 +437,92 @@ export class ConnectionManager {
     throw lastError;
   }
 
+  #completeConnection(connector: EngineConnector, generation: number): boolean {
+    const current = this.#setupConnectorSubscription(connector, generation);
+    if (!current()) return false;
+    this.#setConnectionStatus('connected');
+    if (!current()) return false;
+    this.store.setState((state) => ({
+      ...state,
+      circuitBreakerStatus: 'closed',
+      connectionError: null,
+      lastConnectedAt: Date.now(),
+    }));
+    if (!current()) return false;
+    this.#emitter.emit('circuit_closed', {} as Record<string, never>);
+    if (!current()) return false;
+    this.#scheduleStabilityReset();
+    return true;
+  }
+
   #setupConnectorSubscription(
     connector: EngineConnector,
     generation: number,
-  ): void {
+  ): () => boolean {
     this.#cleanupConnectorSubscription();
-    if (!this.#isCurrentConnector(connector, generation)) return;
-    const unsubscribe = connector.subscribe((event) => {
-      if (!this.#isCurrentConnector(connector, generation)) return;
-      switch (event.type) {
-        case 'disconnected': {
-          // A connection that dies before proving stable must not have
-          // already reset the retry budget out from under it — cancel any
-          // pending reset before deciding what to do next.
-          this.#cancelStabilityReset();
-          this.#setConnectionStatus('disconnected');
-          if (!this.#isCurrentConnector(connector, generation)) return;
-          this.store.setState((state) => ({
-            ...state,
-            lastDisconnectedAt: Date.now(),
-          }));
-          if (!this.#isCurrentConnector(connector, generation)) return;
-          if (this.#isIntentionalDisconnect) break;
-
-          if (event.retryable === false) {
-            // The connector has already determined retrying is pointless
-            // (e.g. RFC 6455 close code 1008 — the server is rejecting this
-            // client outright). Skip the retry budget entirely and open the
-            // breaker permanently.
-            //
-            // Deliberately does NOT schedule a reset: that would arm the
-            // half-open probe, and a probe here reconnects into the same
-            // refusal — re-sending the handshake against a server that just
-            // said "do not come back", getting closed again, reopening, and
-            // probing again forever. A slow loop is still a loop, and it is
-            // exactly the load the refusal exists to shed. The other open
-            // paths (retry budget exhausted, probe failed) DO schedule one,
-            // because those close for reasons that clear on their own.
-            this.#logger.warn(
-              'Non-retryable disconnect, opening circuit breaker permanently',
-              event.message,
-            );
-            this.#setConnectionStatus('error');
-            if (!this.#isCurrentConnector(connector, generation)) return;
-            this.store.setState((state) => ({
-              ...state,
-              connectionError: new Error(event.message),
-              circuitBreakerStatus: 'open',
-            }));
-            this.#publishCircuitOpen(true);
-            break;
-          }
-
-          if (!event.clean) {
-            this.#logger.warn(
-              'Unexpected disconnect, attempting auto-reconnect',
-            );
-            this.#handleAutoReconnect();
-          }
-          break;
-        }
-
-        case 'error':
+    const epoch = this.#subscriptionEpoch;
+    const current = () =>
+      this.#isCurrentConnector(connector, generation) &&
+      epoch === this.#subscriptionEpoch;
+    if (!current()) return () => false;
+    let handoffError: Error | null = null;
+    let disconnected = false;
+    let unsubscribe: Unsubscribe;
+    try {
+      unsubscribe = connector.subscribe((event) => {
+        if (!current() || disconnected) return;
+        if (event.type === 'error') {
+          handoffError = event.error;
           this.#setConnectionStatus('error');
-          if (!this.#isCurrentConnector(connector, generation)) return;
+          if (!current()) return;
           this.store.setState((state) => ({
             ...state,
             connectionError: event.error,
           }));
-          if (!this.#isCurrentConnector(connector, generation)) return;
-          break;
-      }
-    });
-    if (this.#isCurrentConnector(connector, generation))
-      this.#unsubscribeConnector = unsubscribe;
+          return;
+        }
+        disconnected = true;
+        this.#cancelStabilityReset();
+        this.#setConnectionStatus('disconnected');
+        if (!current()) return;
+        this.store.setState((state) => ({
+          ...state,
+          lastDisconnectedAt: Date.now(),
+        }));
+        if (!current() || this.#isIntentionalDisconnect) return;
+        if (event.retryable === false) {
+          this.#stopTerminalFailure(
+            new ConnectorError('transport', event.message, {
+              retryable: false,
+            }),
+            connector,
+            generation,
+          );
+        } else if (!event.clean) {
+          this.#handleAutoReconnect();
+        }
+      });
+    } catch (error) {
+      // A replayed disconnect already owns its retry, even if subscribe then throws.
+      if (disconnected || !current()) return () => false;
+      this.#subscriptionEpoch++;
+      throw handoffError ?? error;
+    }
+    if (current()) this.#unsubscribeConnector = unsubscribe;
     else unsubscribe();
+    return () => {
+      if (!current() || disconnected) return false;
+      if (handoffError) {
+        const error = handoffError;
+        this.#cleanupConnectorSubscription();
+        throw error;
+      }
+      return true;
+    };
   }
 
   #handleAutoReconnect(): void {
-    if (this.#isDisposed) return;
+    if (this.#isDisposed || this.#reconnectTimeoutId !== null) return;
     if (this.store.state.circuitBreakerStatus === 'open') {
       return;
     }
@@ -537,6 +551,7 @@ export class ConnectionManager {
 
     if (!this.#isCurrentConnector(connector, generation)) return;
     this.#reconnectTimeoutId = setTimeout(async () => {
+      this.#reconnectTimeoutId = null;
       if (!this.#isCurrentConnector(connector, generation)) return;
       this.#setConnectionStatus('connecting');
       if (!this.#isCurrentConnector(connector, generation)) return;
@@ -557,22 +572,7 @@ export class ConnectionManager {
         if (!(await this.#connectConnector(connector, generation))) return;
         if (!this.#isCurrentConnector(connector, generation)) return; // superseded mid-dial
 
-        this.#setConnectionStatus('connected');
-        if (!this.#isCurrentConnector(connector, generation)) return;
-        this.#setupConnectorSubscription(connector, generation);
-        if (!this.#isCurrentConnector(connector, generation)) return;
-
-        this.store.setState((state) => ({
-          ...state,
-          circuitBreakerStatus: 'closed',
-          connectionError: null,
-          lastConnectedAt: Date.now(),
-        }));
-        if (!this.#isCurrentConnector(connector, generation)) return;
-
-        this.#emitter.emit('circuit_closed', {} as Record<string, never>);
-        if (!this.#isCurrentConnector(connector, generation)) return;
-        this.#scheduleStabilityReset();
+        this.#completeConnection(connector, generation);
       } catch (error) {
         // Same supersession guard as the success branch: a failure from a
         // connector setConnector has already moved past must not schedule
@@ -594,14 +594,17 @@ export class ConnectionManager {
         }));
         if (!this.#isCurrentConnector(connector, generation)) return;
 
+        if (this.#stopTerminalFailure(error, connector, generation)) return;
         this.#handleAutoReconnect();
       }
     }, delay);
   }
 
   #cleanupConnectorSubscription(): void {
-    this.#unsubscribeConnector?.();
+    const unsubscribe = this.#unsubscribeConnector;
     this.#unsubscribeConnector = null;
+    this.#subscriptionEpoch++;
+    unsubscribe?.();
   }
 
   #calculateBackoffDelay(attempt: number): number {
@@ -619,8 +622,34 @@ export class ConnectionManager {
 
   #sleep(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      this.#sleepTimeoutId = setTimeout(resolve, ms);
+      this.#resolveSleep = resolve;
+      this.#sleepTimeoutId = setTimeout(() => {
+        this.#sleepTimeoutId = null;
+        this.#resolveSleep = null;
+        resolve();
+      }, ms);
     });
+  }
+
+  #stopTerminalFailure(
+    error: unknown,
+    connector: EngineConnector,
+    generation: number,
+  ): boolean {
+    if (!(error instanceof ConnectorError) || error.retryable !== false)
+      return false;
+    if (!this.#isCurrentConnector(connector, generation)) return true;
+    this.#clearTimeouts();
+    this.#setConnectionStatus('error');
+    if (!this.#isCurrentConnector(connector, generation)) return true;
+    this.store.setState((state) => ({
+      ...state,
+      connectionError: error,
+      circuitBreakerStatus: 'open',
+    }));
+    if (this.#isCurrentConnector(connector, generation))
+      this.#publishCircuitOpen(true);
+    return true;
   }
 
   #setConnectionStatus(status: ConnectionStatus): void {
@@ -672,6 +701,7 @@ export class ConnectionManager {
 
   // Committed engine health survives Connector replacement; attempt state does not.
   #publishCircuitOpen(terminal = false): void {
+    if (terminal) this.#clearTimeouts();
     if (this.#isDisposed || this.store.state.circuitBreakerStatus !== 'open')
       return;
     this.#emitter.emit('circuit_opened', {
@@ -748,23 +778,7 @@ export class ConnectionManager {
         if (this.#isDisposed) return;
         if (!this.#isCurrentConnector(connector, generation)) return; // superseded mid-dial
 
-        this.#logger.info('Half-open probe succeeded, closing circuit');
-        this.#setConnectionStatus('connected');
-        if (!this.#isCurrentConnector(connector, generation)) return;
-        this.#setupConnectorSubscription(connector, generation);
-        if (!this.#isCurrentConnector(connector, generation)) return;
-
-        this.store.setState((state) => ({
-          ...state,
-          circuitBreakerStatus: 'closed',
-          connectionError: null,
-          lastConnectedAt: Date.now(),
-        }));
-        if (!this.#isCurrentConnector(connector, generation)) return;
-
-        this.#emitter.emit('circuit_closed', {} as Record<string, never>);
-        if (!this.#isCurrentConnector(connector, generation)) return;
-        this.#scheduleStabilityReset();
+        this.#completeConnection(connector, generation);
       })
       .catch((error: unknown) => {
         // Same reason as the success path: a late failure would otherwise
@@ -784,6 +798,7 @@ export class ConnectionManager {
 
         this.#emitter.emit('connection_error', { error: err, attempt: 1 });
         if (!this.#isCurrentConnector(connector, generation)) return;
+        if (this.#stopTerminalFailure(error, connector, generation)) return;
         this.#setConnectionStatus('error');
         if (!this.#isCurrentConnector(connector, generation)) return;
         this.store.setState((state) => ({
@@ -799,6 +814,8 @@ export class ConnectionManager {
     if (this.#sleepTimeoutId) {
       clearTimeout(this.#sleepTimeoutId);
       this.#sleepTimeoutId = null;
+      this.#resolveSleep?.();
+      this.#resolveSleep = null;
     }
     if (this.#reconnectTimeoutId) {
       clearTimeout(this.#reconnectTimeoutId);

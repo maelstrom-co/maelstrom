@@ -636,16 +636,19 @@ export type ConnectorFailureKind =
 export class ConnectorError extends Error {
   /** Established failure origin; arbitrary error messages are never used for classification. */
   readonly kind: ConnectorFailureKind;
+  /** Explicit false stops automatic transport retry; omission preserves generic retry behavior. */
+  readonly retryable?: boolean;
 
   /** Creates a classified connector failure while retaining its message and optional cause. */
   constructor(
     kind: ConnectorFailureKind,
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { retryable?: boolean },
   ) {
     super(message, options);
     this.name = 'ConnectorError';
     this.kind = kind;
+    if (options?.retryable !== undefined) this.retryable = options.retryable;
   }
 }
 

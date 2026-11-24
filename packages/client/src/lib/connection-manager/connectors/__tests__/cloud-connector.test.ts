@@ -1,0 +1,1255 @@
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from 'bun:test';
+
+import {
+  SessionId,
+  MessageId,
+  RunId,
+  AGENT_WIRE_VERSION,
+  AgentEventMessage,
+  MaelstromResponseMessage,
+  HistoryResponseMessage,
+  AssistantMessageResultMessage,
+  EngineErrorMessage,
+  encodeEnvelope,
+  type MaelstromResponse,
+  type AgentInput,
+} from '@maelstrom-co/protocol';
+import FakeTimers from '@sinonjs/fake-timers';
+
+import {
+  CloudConnector,
+  CloudAdmissionError,
+  ConnectionManager,
+  prepareSessionToken,
+} from '../../../../index.js';
+import { buildEnvelope } from './connector-test-helpers.js';
+import { FakeWebSocket, installFakeWebSocket } from './fake-websocket.js';
+
+let restore: () => void;
+let clock: ReturnType<typeof FakeTimers.install>;
+const connectors: CloudConnector[] = [];
+beforeEach(() => {
+  restore = installFakeWebSocket();
+  clock = FakeTimers.install({ now: 10_000 });
+});
+afterEach(async () => {
+  for (const connector of connectors.splice(0)) await connector.disconnect();
+  clock.uninstall();
+  restore();
+});
+const token = () => ({
+  sessionId: 'thread-1',
+  token: 'A'.repeat(43),
+  expiresAt: Date.now() + 300_000,
+});
+function create(
+  options: Partial<ConstructorParameters<typeof CloudConnector>[0]> = {},
+) {
+  const connector = new CloudConnector({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: token(),
+    ...options,
+  });
+  connectors.push(connector);
+  return connector;
+}
+function socket() {
+  const ws = FakeWebSocket.instances.at(-1);
+  if (!ws) throw new Error('No socket');
+  return ws;
+}
+const ready = (overrides: Record<string, unknown> = {}) => ({
+  type: 'runtime.ready' as const,
+  protocol: 'session-token-v1' as const,
+  projectId: 'project-1',
+  sessionId: 'thread-1',
+  lifecycleGeneration: 1,
+  connectionId: 'connection-1',
+  bindingRevision: 1,
+  tokenGeneration: 1,
+  expiresAt: 310_000,
+  resume: false,
+  ...overrides,
+});
+
+const request = (id = 'chart-1') => ({
+  ...buildEnvelope(MessageId(id)),
+  sessionId: SessionId('thread-1'),
+});
+const response = (id: string): MaelstromResponse => ({
+  type: 'maelstrom_response',
+  requestId: MessageId(id),
+  userMessage: 'done',
+  rationale: '',
+  executionPlan: [],
+  layout: { type: 'grid', positions: [] },
+});
+const input = (): AgentInput => ({
+  type: 'utterance',
+  version: AGENT_WIRE_VERSION,
+  inputId: MessageId('input-1'),
+  text: 'show me',
+  source: 'text',
+  chart: request().request,
+});
+async function admit(connector: CloudConnector = create()) {
+  const pending = connector.connect(SessionId('thread-1'));
+  socket().emitOpen();
+  socket().emitJson(ready());
+  await pending;
+  return connector;
+}
+function emit(frame: Parameters<typeof encodeEnvelope>[0], ws = socket()) {
+  ws.onmessage?.({ data: encodeEnvelope(frame) });
+}
+
+const authorization = (
+  state: string,
+  reason: string,
+  connectionId = 'connection-1',
+) => ({
+  type: 'runtime.authorization',
+  protocol: 'session-token-v1',
+  connectionId,
+  state,
+  reason,
+});
+const agentFrame = () =>
+  AgentEventMessage({
+    sessionId: SessionId('thread-1'),
+    event: {
+      type: 'message',
+      version: AGENT_WIRE_VERSION,
+      runId: RunId('run-1'),
+      turnId: 'turn-1',
+      delta: 'hi',
+    },
+  });
+
+describe('CloudConnector authorization gate', () => {
+  test.each(['authority_stale', 'authority_unavailable'] as const)(
+    'pauses protected use/delivery for %s while retaining the admitted socket',
+    async (reason) => {
+      const connector = await admit();
+      const ws = socket();
+      const received = mock(() => {});
+      connector.onEvent(received);
+      const pending = connector
+        .process(request('paused-work'))
+        .catch((error: unknown) => error);
+      ws.emitJson(authorization('paused', reason));
+      expect(connector.authorization).toEqual({ state: 'paused', reason });
+      expect(connector.ready?.connectionId).toBe('connection-1');
+      expect(ws.closeCodes).toEqual([]);
+      const sent = ws.sent.length;
+      await expect(connector.process(request())).rejects.toThrow(
+        'Session authority paused.',
+      );
+      await expect(connector.getHistory(SessionId('thread-1'))).rejects.toThrow(
+        'Session authority paused.',
+      );
+      await expect(
+        connector.addAssistantMessage({
+          id: MessageId('legacy'),
+          message: 'hello',
+        }),
+      ).rejects.toThrow('Session authority paused.');
+      await expect(
+        connector.addAssistantMessageAcknowledged({
+          id: MessageId('ack'),
+          message: 'hello',
+        }),
+      ).rejects.toThrow('Session authority paused.');
+      await expect(connector.sendInput(input())).rejects.toThrow(
+        'Session authority paused.',
+      );
+      emit(agentFrame());
+      expect(received).not.toHaveBeenCalled();
+      emit(
+        MaelstromResponseMessage({
+          requestId: MessageId('paused-work'),
+          response: response('paused-work'),
+        }),
+      );
+      expect(await pending).toMatchObject({
+        kind: 'transport',
+        message: 'Session authority paused.',
+      });
+      expect(ws.sent).toHaveLength(sent);
+      ws.emitJson(authorization('active', 'valid'));
+      expect(connector.authorization).toEqual({
+        state: 'active',
+        reason: 'valid',
+      });
+      expect(ws.sent).toHaveLength(sent);
+      const fresh = connector.process(request('new-explicit-work'));
+      emit(
+        MaelstromResponseMessage({
+          requestId: MessageId('new-explicit-work'),
+          response: response('new-explicit-work'),
+        }),
+      );
+      expect(await fresh).toEqual(response('new-explicit-work'));
+    },
+  );
+
+  test.each(['denied', 'expired'] as const)(
+    'latches current %s authority against later active controls',
+    async (reason) => {
+      const connector = await admit();
+      const ws = socket();
+      ws.emitJson(
+        authorization(reason === 'denied' ? 'denied' : 'paused', reason),
+      );
+      ws.emitJson(authorization('active', 'valid'));
+      expect(connector.authorization).toEqual(
+        reason === 'denied'
+          ? { state: 'denied', reason: 'denied' }
+          : { state: 'paused', reason: 'expired' },
+      );
+      const message =
+        reason === 'denied'
+          ? 'Session access denied.'
+          : 'Session authority expired.';
+      await expect(connector.sendInput(input())).rejects.toThrow(message);
+      expect(ws.closeCodes).toEqual([]);
+      const events = mock(() => {});
+      connector.subscribe(events);
+      ws.emitClose(1013, 'raw-secret');
+      expect(events).toHaveBeenCalledWith({
+        type: 'disconnected',
+        clean: false,
+        retryable: false,
+        message,
+      });
+      await expect(connector.connect(SessionId('thread-1'))).rejects.toThrow(
+        message,
+      );
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    },
+  );
+
+  test('local expiry pauses without closing, rejects pending work and remains sticky after clock rollback', async () => {
+    const connector = await admit(create({ timeout: 400_000 }));
+    const ws = socket();
+    let failure: unknown;
+    const pending = connector.process(request()).catch((error: unknown) => {
+      failure = error;
+      return error;
+    });
+    await clock.tickAsync(300_000);
+    expect(connector.authorization).toEqual({
+      state: 'paused',
+      reason: 'expired',
+    });
+    expect(connector.ready?.expiresAt).toBe(310_000);
+    expect(ws.closeCodes).toEqual([]);
+    expect(failure).toMatchObject({
+      kind: 'transport',
+      retryable: false,
+      message: 'Session authority expired.',
+    });
+    await pending;
+    clock.setSystemTime(10_000);
+    ws.emitJson(authorization('active', 'valid'));
+    await expect(connector.sendInput(input())).rejects.toThrow(
+      'Session authority expired.',
+    );
+    ws.emitClose(1006, 'raw-secret');
+    await expect(
+      connector.connect(SessionId('thread-1')),
+    ).rejects.toMatchObject({
+      retryable: false,
+      message: 'Session authority expired.',
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  test('ignores old-connection authorization and replacement controls', async () => {
+    const connector = await admit();
+    socket().emitJson(authorization('denied', 'denied', 'old-connection'));
+    socket().emitJson({
+      type: 'runtime.token.replaced',
+      connectionId: 'old-connection',
+      token: 'raw-secret',
+    });
+    expect(connector.authorization).toEqual({
+      state: 'active',
+      reason: 'valid',
+    });
+    await connector.sendInput(input());
+    expect(socket().sent).toHaveLength(2);
+  });
+
+  test.each([
+    authorization('active', 'denied'),
+    authorization('paused', 'valid'),
+    authorization('denied', 'expired'),
+    { ...authorization('active', 'valid'), extra: true },
+    { ...authorization('active', 'valid'), protocol: 'wrong' },
+    {
+      type: 'runtime.token.replaced',
+      connectionId: 'connection-1',
+      token: 'raw-secret',
+    },
+    {
+      type: 'runtime.token.replacement-rejected',
+      connectionId: 'connection-1',
+    },
+  ])(
+    'fails closed on malformed current authority or unsupported replacement controls',
+    async (control) => {
+      const connector = await admit();
+      const events = mock(() => {});
+      connector.subscribe(events);
+      socket().emitJson(control);
+      expect(connector.ready).toBeNull();
+      expect(events).toHaveBeenCalledWith({
+        type: 'disconnected',
+        clean: false,
+        retryable: false,
+        message: 'Invalid session admission.',
+      });
+      await expect(
+        connector.connect(SessionId('thread-1')),
+      ).rejects.toMatchObject({ code: 'invalid_request' });
+    },
+  );
+});
+
+describe('CloudConnector protected protocol', () => {
+  test('a foreign-session Engine error cannot settle the bound session request', async () => {
+    const connector = await admit();
+    let failed = false;
+    const pending = connector
+      .process(request('bound'))
+      .catch((error: unknown) => {
+        failed = true;
+        return error;
+      });
+    emit(
+      EngineErrorMessage({
+        requestId: MessageId('bound'),
+        sessionId: SessionId('foreign'),
+        error: 'Foreign failure',
+      }),
+    );
+    await clock.tickAsync(1);
+    expect(failed).toBe(false);
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId('bound'),
+        response: response('bound'),
+      }),
+    );
+    expect(await pending).toEqual(response('bound'));
+  });
+
+  test('preserves validated Engine errors and rejects malformed correlated responses without raw diagnostics', async () => {
+    const connector = await admit();
+    const chart = connector
+      .process(request('error'))
+      .catch((error: unknown) => error);
+    const assistant = connector
+      .addAssistantMessageAcknowledged({
+        id: MessageId('error'),
+        message: 'hello',
+      })
+      .catch((error: unknown) => error);
+    emit(
+      EngineErrorMessage({
+        requestId: MessageId('error'),
+        sessionId: SessionId('thread-1'),
+        error: 'Planner failed',
+        code: 'planner_failed',
+      }),
+    );
+    expect(await chart).toMatchObject({
+      name: 'WireEngineError',
+      message: 'Planner failed',
+      code: 'planner_failed',
+    });
+    expect(await assistant).toMatchObject({
+      name: 'WireEngineError',
+      message: 'Planner failed',
+      code: 'planner_failed',
+    });
+    const history = connector
+      .getHistory(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+    const id = JSON.parse(socket().sent.at(-1) as string).id as string;
+    socket().emitJson({
+      type: 'engine.history.response',
+      requestId: id,
+      entries: 'raw-secret',
+    });
+    expect(await history).toMatchObject({
+      kind: 'invalid_response',
+      message: 'Invalid Cloud response.',
+    });
+  });
+
+  test('close rejects every correlation class and never resends work on explicit transport reconnection', async () => {
+    const connector = await admit();
+    const chart = connector.process(request()).catch((error: unknown) => error);
+    const history = connector
+      .getHistory(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+    const assistant = connector
+      .addAssistantMessageAcknowledged({
+        id: MessageId('ack'),
+        message: 'hello',
+      })
+      .catch((error: unknown) => error);
+    socket().emitClose(1006, 'raw-secret');
+    for (const result of await Promise.all([chart, history, assistant]))
+      expect(result).toMatchObject({
+        kind: 'transport',
+        message: 'Cloud connection closed.',
+      });
+    const reconnect = connector.connect(SessionId('thread-1'));
+    socket().emitOpen();
+    socket().emitJson(ready({ connectionId: 'connection-2' }));
+    await reconnect;
+    expect(socket().sent).toHaveLength(1);
+  });
+
+  test('isolates throwing/rejecting observers without raw-error logging or delivery after retirement', async () => {
+    const connector = await admit();
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const error = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      connector.subscribeAuthorization(() => {
+        throw new Error('raw-secret');
+      });
+      connector.subscribeAuthorization(async () => {
+        throw new Error('raw-secret');
+      });
+      const auth = mock(() => {});
+      connector.subscribeAuthorization(auth);
+      socket().emitJson(authorization('paused', 'authority_stale'));
+      socket().emitJson(authorization('active', 'valid'));
+      expect(auth).toHaveBeenCalledTimes(2);
+      connector.onEvent(() => {
+        throw new Error('raw-secret');
+      });
+      connector.onEvent(async () => {
+        throw new Error('raw-secret');
+      });
+      const received = mock(() => {});
+      connector.onEvent(received);
+      emit(agentFrame());
+      await clock.tickAsync(1);
+      expect(received).toHaveBeenCalledTimes(1);
+      connector.onEvent(() => {
+        void connector.disconnect();
+      });
+      const retired = mock(() => {});
+      connector.onEvent(retired);
+      emit(agentFrame());
+      expect(retired).not.toHaveBeenCalled();
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  test('rejects all protected methods before readiness without queueing frames', async () => {
+    const connector = create();
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch(() => undefined);
+    socket().emitOpen();
+    await expect(connector.process(request())).rejects.toThrow(
+      'Cloud connection is not ready.',
+    );
+    await expect(connector.getHistory(SessionId('thread-1'))).rejects.toThrow(
+      'Cloud connection is not ready.',
+    );
+    await expect(
+      connector.addAssistantMessage({
+        id: MessageId('legacy'),
+        message: 'hello',
+      }),
+    ).rejects.toThrow('Cloud connection is not ready.');
+    await expect(
+      connector.addAssistantMessageAcknowledged({
+        id: MessageId('ack'),
+        message: 'hello',
+      }),
+    ).rejects.toThrow('Cloud connection is not ready.');
+    await expect(connector.sendInput(input())).rejects.toThrow(
+      'Cloud connection is not ready.',
+    );
+    expect(socket().sent).toHaveLength(1);
+    socket().emitJson(ready());
+    await pending;
+    expect(socket().sent).toHaveLength(1);
+  });
+
+  test('correlates chart, history and acknowledged assistant independently behind readiness', async () => {
+    const connector = await admit();
+    const chart = connector.process(request('shared'));
+    const history = connector.getHistory(SessionId('thread-1'));
+    const historyId = JSON.parse(socket().sent.at(-1) as string).id as string;
+    const assistant = connector.addAssistantMessageAcknowledged({
+      id: MessageId('shared'),
+      message: 'hello',
+    });
+    emit(
+      HistoryResponseMessage({ requestId: MessageId(historyId), entries: [] }),
+    );
+    expect(await history).toEqual([]);
+    emit(
+      AssistantMessageResultMessage({
+        requestId: MessageId('shared'),
+        sessionId: SessionId('thread-1'),
+        outcome: 'inserted',
+      }),
+    );
+    expect(await assistant).toBe('inserted');
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId('shared'),
+        response: response('shared'),
+      }),
+    );
+    expect(await chart).toEqual(response('shared'));
+    await connector.addAssistantMessage({
+      id: MessageId('legacy'),
+      message: 'hello',
+    });
+    expect(JSON.parse(socket().sent.at(-1) as string).type).toBe(
+      'assistant_message',
+    );
+  });
+
+  test('sends Agent input once and delivers validated current-session events without replay', async () => {
+    const connector = await admit();
+    const observed = mock(() => {});
+    connector.onEvent(observed);
+    await connector.sendInput(input());
+    expect(JSON.parse(socket().sent.at(-1) as string).type).toBe(
+      'client.agent.input',
+    );
+    const event = {
+      type: 'message' as const,
+      version: AGENT_WIRE_VERSION,
+      runId: RunId('run-1'),
+      turnId: 'turn-1',
+      delta: 'hi',
+    };
+    emit(AgentEventMessage({ sessionId: SessionId('other'), event }));
+    expect(observed).not.toHaveBeenCalled();
+    emit(AgentEventMessage({ sessionId: SessionId('thread-1'), event }));
+    expect(observed).toHaveBeenCalledWith(event);
+    const outstanding = connector
+      .process(request())
+      .catch((error: unknown) => error);
+    const old = socket();
+    old.emitClose(1006, 'raw-secret');
+    expect(await outstanding).toMatchObject({
+      kind: 'transport',
+      message: 'Cloud connection closed.',
+    });
+    const reconnect = connector.connect(SessionId('thread-1'));
+    socket().emitOpen();
+    socket().emitJson(ready({ connectionId: 'connection-2' }));
+    await reconnect;
+    expect(socket().sent).toHaveLength(1);
+    emit(AgentEventMessage({ sessionId: SessionId('thread-1'), event }), old);
+    expect(observed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CloudConnector recovery and ownership', () => {
+  test('observed pre-ready expiry settles the original admission even if timers have not run', async () => {
+    const connector = create();
+    let originalFailure: unknown;
+    const original = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => {
+        originalFailure = error;
+      });
+    socket().emitOpen();
+    clock.setSystemTime(310_000);
+    await expect(connector.connect(SessionId('thread-1'))).rejects.toThrow(
+      'Session authority expired.',
+    );
+    await Promise.resolve();
+    expect(originalFailure).toMatchObject({
+      kind: 'transport',
+      retryable: false,
+      message: 'Session authority expired.',
+    });
+    await original;
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(socket().closeCodes).toEqual([1000]);
+  });
+
+  test.each(['temporary_failure', 'bootstrap_timeout'] as const)(
+    'manager retries %s with identical retained authority and no lifecycle callback',
+    async (code) => {
+      const callback = mock(async () => token());
+      const retained = await prepareSessionToken(
+        { sessionId: 'thread-1', operation: 'create' },
+        callback,
+      );
+      const connector = create({ sessionToken: retained });
+      const manager = new ConnectionManager(connector, {
+        sessionId: SessionId('thread-1'),
+        maxRetries: 3,
+        initialDelayMs: 10,
+        maxDelayMs: 10,
+      });
+      try {
+        const connecting = manager.connect();
+        await clock.tickAsync(1);
+        const first = socket();
+        first.emitOpen();
+        if (code === 'temporary_failure') first.emitClose(1013, 'raw-secret');
+        else await clock.tickAsync(5_000);
+        await clock.tickAsync(20);
+        const next = socket();
+        expect(next).not.toBe(first);
+        next.emitOpen();
+        expect(next.sent).toEqual(first.sent);
+        next.emitJson(ready({ connectionId: 'connection-2' }));
+        await connecting;
+        expect(callback).toHaveBeenCalledTimes(1);
+        expect(manager.store.state.connectionStatus).toBe('connected');
+      } finally {
+        await manager.dispose();
+      }
+    },
+  );
+
+  test.each(['backoff', 'half-open'] as const)(
+    'expiry during %s stops before a new native dial without falsely reporting denial',
+    async (path) => {
+      const callback = mock(async () => ({ ...token(), expiresAt: 10_005 }));
+      const retained = await prepareSessionToken(
+        { sessionId: 'thread-1', operation: 'reopen' },
+        callback,
+      );
+      const connector = create({ sessionToken: retained });
+      const manager = new ConnectionManager(connector, {
+        sessionId: SessionId('thread-1'),
+        maxRetries: path === 'half-open' ? 1 : 3,
+        initialDelayMs: 20,
+        maxDelayMs: 20,
+        circuitBreakerTimeoutMs: 30,
+      });
+      try {
+        const connecting = manager.connect().catch(() => undefined);
+        await clock.tickAsync(1);
+        socket().emitClose(1013, 'raw-secret');
+        await clock.tickAsync(200);
+        await connecting;
+        expect(FakeWebSocket.instances).toHaveLength(1);
+        expect(callback).toHaveBeenCalledTimes(1);
+        expect(connector.authorization).toEqual({
+          state: 'paused',
+          reason: 'expired',
+        });
+        expect(manager.store.state.connectionError).toMatchObject({
+          kind: 'transport',
+          retryable: false,
+          message: 'Session authority expired.',
+        });
+        expect(manager.store.state.circuitBreakerStatus).toBe('open');
+        await clock.tickAsync(200);
+        expect(FakeWebSocket.instances).toHaveLength(1);
+      } finally {
+        await manager.dispose();
+      }
+    },
+  );
+
+  test.each(
+    (['initial', 'reconnect', 'half-open'] as const).flatMap((path) =>
+      (
+        ['denied', 'session_occupied', 'not_found', 'invalid_request'] as const
+      ).map((code) => [path, code] as const),
+    ),
+  )(
+    'actual terminal %s/%s rejection cannot redial after breaker reset',
+    async (path, code) => {
+      const connector = create();
+      const manager = new ConnectionManager(connector, {
+        sessionId: SessionId('thread-1'),
+        maxRetries: 1,
+        initialDelayMs: 10,
+        maxDelayMs: 10,
+        circuitBreakerTimeoutMs: 20,
+      });
+      try {
+        const connecting = manager.connect().catch(() => undefined);
+        await clock.tickAsync(1);
+        if (path === 'reconnect') {
+          socket().emitOpen();
+          socket().emitJson(ready());
+          await connecting;
+          socket().emitClose(1006);
+          await clock.tickAsync(11);
+        }
+        if (path === 'half-open') {
+          socket().emitClose(1013);
+          await clock.tickAsync(21);
+        }
+        socket().emitOpen();
+        socket().emitJson({
+          type: 'runtime.admission.rejected',
+          protocol: 'session-token-v1',
+          code,
+        });
+        await clock.tickAsync(200);
+        await connecting;
+        expect(manager.store.state.connectionError).toMatchObject({
+          code,
+          retryable: false,
+        });
+        expect(manager.store.state.circuitBreakerStatus).toBe('open');
+        expect(FakeWebSocket.instances).toHaveLength(
+          path === 'initial' ? 1 : 2,
+        );
+      } finally {
+        await manager.dispose();
+      }
+    },
+  );
+
+  test('ready then close in the actual promise/subscription gap cannot publish manager success', async () => {
+    const connector = create();
+    const manager = new ConnectionManager(connector, {
+      sessionId: SessionId('thread-1'),
+      circuitBreakerTimeoutMs: 10,
+    });
+    try {
+      const closed = mock(() => {});
+      manager.events.on('circuit_closed', closed);
+      const pending = manager.connect().then(
+        () => 'success',
+        () => 'failure',
+      );
+      await clock.tickAsync(1);
+      socket().emitOpen();
+      socket().emitJson(ready());
+      socket().emitClose(4409, 'raw-secret');
+      expect(await pending).toBe('failure');
+      await clock.tickAsync(100);
+      expect(closed).not.toHaveBeenCalled();
+      expect(manager.store.state.circuitBreakerStatus).toBe('open');
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  test('an explicit new owner/connector can retry occupied with the same token without claiming server vacancy', async () => {
+    const callback = mock(async () => token());
+    const retained = await prepareSessionToken(
+      { sessionId: 'thread-1', operation: 'create' },
+      callback,
+    );
+    const first = create({ sessionToken: retained });
+    const manager = new ConnectionManager(first, {
+      sessionId: SessionId('thread-1'),
+      maxRetries: 1,
+    });
+    const failed = manager.connect().catch(() => undefined);
+    await clock.tickAsync(1);
+    socket().emitClose(4409);
+    await failed;
+    const replacement = create({ sessionToken: retained });
+    manager.setConnector(replacement);
+    await expect(manager.connect()).rejects.toThrow('Circuit breaker is open');
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await manager.dispose();
+    const next = new ConnectionManager(replacement, {
+      sessionId: SessionId('thread-1'),
+      maxRetries: 1,
+    });
+    try {
+      const connecting = next.connect();
+      await clock.tickAsync(1);
+      socket().emitOpen();
+      socket().emitJson(ready());
+      await connecting;
+      expect(callback).toHaveBeenCalledTimes(1);
+    } finally {
+      await next.dispose();
+    }
+  });
+
+  test.each([
+    { projectId: 'other' },
+    { lifecycleGeneration: 2 },
+    { tokenGeneration: 2 },
+  ])(
+    'cannot adopt a conflicting binding for the same immutable token',
+    async (fields) => {
+      const connector = await admit();
+      socket().emitClose(1006);
+      const pending = connector.connect(SessionId('thread-1'));
+      socket().emitOpen();
+      socket().emitJson(ready({ connectionId: 'connection-2', ...fields }));
+      await expect(pending).rejects.toMatchObject({
+        code: 'invalid_request',
+        retryable: false,
+      });
+      expect(connector.ready).toBeNull();
+    },
+  );
+
+  test('retired events and bootstrap timers cannot affect a replacement admission', async () => {
+    const connector = create();
+    const oldPending = connector
+      .connect(SessionId('thread-1'))
+      .catch(() => undefined);
+    const old = socket();
+    await clock.tickAsync(1_000);
+    await connector.disconnect();
+    await oldPending;
+    const pending = connector.connect(SessionId('thread-1'));
+    const current = socket();
+    old.emitOpen();
+    old.emitJson(ready());
+    old.onerror?.();
+    old.emitClose(4403, 'raw-secret');
+    current.emitOpen();
+    await clock.tickAsync(4_001);
+    expect(connector.ready).toBeNull();
+    current.emitJson(ready({ connectionId: 'connection-2' }));
+    await pending;
+    expect(old.sent).toEqual([]);
+    expect(current.sent).toHaveLength(1);
+    expect(connector.authorization).toEqual({
+      state: 'active',
+      reason: 'valid',
+    });
+  });
+
+  test('wrong session calls do not disrupt the valid pending or admitted connection', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    await expect(connector.connect(SessionId('wrong'))).rejects.toMatchObject({
+      code: 'invalid_request',
+    });
+    socket().emitOpen();
+    socket().emitJson(ready());
+    await pending;
+    await expect(
+      connector.process({ ...request(), sessionId: SessionId('wrong') }),
+    ).rejects.toMatchObject({ code: 'invalid_request' });
+    await expect(
+      connector.getHistory(SessionId('wrong')),
+    ).rejects.toMatchObject({ code: 'invalid_request' });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(socket().sent).toHaveLength(1);
+    expect(connector.ready?.sessionId).toBe('thread-1');
+  });
+});
+
+describe('CloudConnector admission', () => {
+  test('expiry observed after a failed native dial is local nonretryable expiry, not reusable transport authority', async () => {
+    const previous = globalThis.WebSocket;
+    const connector = create();
+    try {
+      globalThis.WebSocket = class extends FakeWebSocket {
+        constructor(url: string) {
+          super(url);
+          clock.setSystemTime(310_000);
+          throw new Error('raw-secret');
+        }
+      } as unknown as typeof WebSocket;
+      await expect(
+        connector.connect(SessionId('thread-1')),
+      ).rejects.toMatchObject({
+        kind: 'transport',
+        retryable: false,
+        message: 'Session authority expired.',
+      });
+      expect(connector.authorization).toEqual({
+        state: 'paused',
+        reason: 'expired',
+      });
+    } finally {
+      globalThis.WebSocket = previous;
+    }
+  });
+
+  test('a native authentication send failure is sanitized transport evidence, not a permanent protocol rejection', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    socket().send = () => {
+      throw new Error('raw-secret');
+    };
+    socket().emitOpen();
+    await expect(pending).rejects.toMatchObject({
+      kind: 'transport',
+      retryable: true,
+      message: 'Cloud send failed.',
+    });
+    const retry = connector.connect(SessionId('thread-1'));
+    socket().emitOpen();
+    socket().emitJson(ready());
+    await retry;
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  test('ready parsing cannot overrun the complete-bootstrap deadline even when the timer is stalled', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    socket().emitOpen();
+    const original = JSON.parse;
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+    const parse = spyOn(JSON, 'parse').mockImplementation((raw: string) => {
+      const value: unknown = original(raw);
+      monotonic.mockReturnValue(5_001);
+      return value;
+    });
+    try {
+      socket().emitJson(ready());
+    } finally {
+      parse.mockRestore();
+      monotonic.mockRestore();
+    }
+    await expect(pending).rejects.toMatchObject({ code: 'bootstrap_timeout' });
+    expect(connector.ready).toBeNull();
+  });
+
+  test('snapshots mutable options/authority and never reads browser persistence', async () => {
+    const forbidden = mock(() => {
+      throw new Error('raw-secret');
+    });
+    const descriptors = new Map<string, PropertyDescriptor | undefined>();
+    try {
+      for (const name of ['localStorage', 'sessionStorage', 'indexedDB']) {
+        descriptors.set(
+          name,
+          Object.getOwnPropertyDescriptor(globalThis, name),
+        );
+        Object.defineProperty(globalThis, name, {
+          configurable: true,
+          get: forbidden,
+        });
+      }
+      const original = token();
+      const options = {
+        url: 'wss://runtime.example/connect',
+        sessionId: 'thread-1',
+        sessionToken: original,
+      };
+      const connector = create(options);
+      options.url = 'wss://other.example/connect';
+      options.sessionId = 'wrong';
+      original.sessionId = 'wrong';
+      original.token = 'B'.repeat(43);
+      original.expiresAt = 1;
+      const pending = connector.connect(SessionId('thread-1'));
+      socket().emitOpen();
+      expect(socket().url).toBe('wss://runtime.example/connect');
+      expect(JSON.parse(socket().sent[0] as string)).toMatchObject({
+        sessionId: 'thread-1',
+        token: 'A'.repeat(43),
+      });
+      socket().emitJson(ready());
+      await pending;
+      expect(forbidden).not.toHaveBeenCalled();
+    } finally {
+      for (const [name, descriptor] of descriptors) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  });
+
+  test.each(['é'.repeat(1983), '\ud800'.repeat(661), `x${'\n'.repeat(1982)}y`])(
+    'enforces complete 4096/4097 UTF-8 serialized-byte limits through the actual socket',
+    async (id) => {
+      const connector = create({
+        sessionId: id,
+        sessionToken: { ...token(), sessionId: id },
+      });
+      const pending = connector.connect(SessionId(id));
+      socket().emitOpen();
+      expect(
+        new TextEncoder().encode(socket().sent[0] as string).byteLength,
+      ).toBe(4096);
+      expect(JSON.parse(socket().sent[0] as string).sessionId).toBe(id);
+      socket().emitJson(ready({ sessionId: id }));
+      await pending;
+      const oversized = create({
+        sessionId: `${id}x`,
+        sessionToken: { ...token(), sessionId: `${id}x` },
+      });
+      const rejected = oversized.connect(SessionId(`${id}x`));
+      socket().emitOpen();
+      await expect(rejected).rejects.toMatchObject({
+        code: 'invalid_request',
+        retryable: false,
+      });
+      expect(socket().sent).toEqual([]);
+    },
+  );
+
+  test.each([
+    'ws://remote.example/connect',
+    'wss://user:secret@runtime.example/connect',
+    'wss://runtime.example/connect?token=secret',
+    'wss://runtime.example/connect?',
+    'wss://runtime.example/connect#secret',
+    'wss://runtime.example/other',
+    '/connect',
+    'https://runtime.example/connect',
+    'ws://localhost.attacker/connect',
+    'ws://localhost./connect',
+  ])('rejects an unsafe URL without exposing its contents', (url) => {
+    expect(() => create({ url })).toThrow('Invalid session admission.');
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  test.each([
+    'wss://runtime.example/connect',
+    'ws://localhost/connect',
+    'ws://127.0.0.1:8787/connect',
+    'ws://[::1]/connect',
+  ])('allows WSS or parsed loopback WS', async (url) => {
+    const connector = create({ url });
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch(() => undefined);
+    expect(socket().url).toBe(url);
+    await connector.disconnect();
+    await pending;
+  });
+
+  test.each([
+    { sessionId: 'wrong' },
+    { protocol: 'wrong' },
+    { expiresAt: 310_001 },
+    { expiresAt: 9_999 },
+    { projectId: '' },
+    { projectId: 'x'.repeat(257) },
+    { connectionId: ' ' },
+    { connectionId: 'x'.repeat(257) },
+    { lifecycleGeneration: 0 },
+    { tokenGeneration: -1 },
+    { bindingRevision: Number.MAX_SAFE_INTEGER + 1 },
+    { resume: 'true' },
+    { extra: true },
+    { type: 'engine.history.response' },
+    { type: 'heartbeat.pong' },
+  ])('fails closed on a noncanonical or mismatched ready', async (fields) => {
+    const connector = create();
+    let failure: unknown;
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    socket().emitOpen();
+    socket().emitJson(ready(fields));
+    await clock.tickAsync(1);
+    expect(failure).toBeInstanceOf(CloudAdmissionError);
+    expect(failure).toMatchObject({
+      code: 'invalid_request',
+      kind: 'invalid_response',
+      retryable: false,
+      message: 'Invalid session admission.',
+    });
+    expect(connector.ready).toBeNull();
+    await pending;
+  });
+
+  test.each(['binary', 'malformed'] as const)(
+    'rejects %s bootstrap data without raw error leakage',
+    async (kind) => {
+      const connector = create();
+      let failure: unknown;
+      const pending = connector
+        .connect(SessionId('thread-1'))
+        .catch((error: unknown) => {
+          failure = error;
+        });
+      socket().emitOpen();
+      if (kind === 'binary') socket().emitBinary(new ArrayBuffer(8));
+      else socket().onmessage?.({ data: 'raw-secret-not-json' });
+      await clock.tickAsync(1);
+      expect(failure).toMatchObject({
+        code: 'invalid_request',
+        message: 'Invalid session admission.',
+      });
+      expect((failure as Error).cause).toBeUndefined();
+      await pending;
+    },
+  );
+
+  test.each(['never-open', 'no-ready', 'late-open'] as const)(
+    'keeps one 5000ms complete-bootstrap deadline for %s',
+    async (mode) => {
+      const connector = create();
+      let failure: unknown;
+      const pending = connector
+        .connect(SessionId('thread-1'))
+        .catch((error: unknown) => {
+          failure = error;
+        });
+      if (mode === 'no-ready') socket().emitOpen();
+      await clock.tickAsync(4_000);
+      if (mode === 'late-open') socket().emitOpen();
+      await clock.tickAsync(1_000);
+      expect(failure).toMatchObject({
+        code: 'bootstrap_timeout',
+        kind: 'timeout',
+        retryable: true,
+      });
+      socket().emitJson(ready());
+      expect(connector.ready).toBeNull();
+      await pending;
+    },
+  );
+
+  test('rejects a late ready even while the timeout callback is stalled', async () => {
+    const connector = create();
+    let failure: unknown;
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    socket().emitOpen();
+    const monotonic = spyOn(performance, 'now').mockReturnValue(5_001);
+    try {
+      socket().emitJson(ready());
+    } finally {
+      monotonic.mockRestore();
+    }
+    await clock.tickAsync(1);
+    expect(failure).toMatchObject({ code: 'bootstrap_timeout' });
+    expect(connector.ready).toBeNull();
+    await pending;
+  });
+
+  test('rejects locally expired authority as paused/expired before dialing', async () => {
+    const connector = create({
+      sessionToken: { ...token(), expiresAt: 9_999 },
+    });
+    let failure: unknown;
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    await clock.tickAsync(1);
+    expect(failure).toMatchObject({
+      kind: 'transport',
+      retryable: false,
+      message: 'Session authority expired.',
+    });
+    expect(failure).not.toBeInstanceOf(CloudAdmissionError);
+    expect(connector.authorization).toEqual({
+      state: 'paused',
+      reason: 'expired',
+    });
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    await pending;
+  });
+
+  test.each([
+    ['denied', 4403],
+    ['session_occupied', 4409],
+    ['not_found', 4404],
+    ['invalid_request', 4400],
+    ['temporary_failure', 1013],
+    ['bootstrap_timeout', 4408],
+  ] as const)(
+    'classifies %s close fallback without raw close reasons',
+    async (code, close) => {
+      const connector = create();
+      let failure: unknown;
+      const pending = connector
+        .connect(SessionId('thread-1'))
+        .catch((error: unknown) => {
+          failure = error;
+        });
+      socket().emitClose(close, 'raw-secret');
+      await clock.tickAsync(1);
+      expect(failure).toBeInstanceOf(CloudAdmissionError);
+      expect((failure as CloudAdmissionError).code).toBe(code);
+      expect((failure as Error).message).not.toContain('raw-secret');
+      await pending;
+    },
+  );
+
+  test('a validated rejection wins over its later close and cannot be retried on the same connector', async () => {
+    const connector = create();
+    let failure: unknown;
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    socket().emitOpen();
+    socket().emitJson({
+      type: 'runtime.admission.rejected',
+      protocol: 'session-token-v1',
+      code: 'session_occupied',
+    });
+    socket().emitClose(1013, 'raw-secret');
+    await clock.tickAsync(1);
+    expect(failure).toMatchObject({
+      code: 'session_occupied',
+      retryable: false,
+    });
+    await expect(
+      connector.connect(SessionId('thread-1')),
+    ).rejects.toMatchObject({ code: 'session_occupied' });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    await pending;
+  });
+
+  test('OPEN sends only authentication and stays pending until strict matching ready', async () => {
+    const connector = create();
+    const first = connector.connect(SessionId('thread-1'));
+    expect(connector.connect(SessionId('thread-1'))).toBe(first);
+    let settled = false;
+    void first.then(() => {
+      settled = true;
+    });
+    socket().emitOpen();
+    await clock.tickAsync(100);
+    expect(settled).toBe(false);
+    expect(connector.ready).toBeNull();
+    expect(socket().sent.map((raw) => JSON.parse(raw as string))).toEqual([
+      {
+        type: 'runtime.authenticate',
+        protocol: 'session-token-v1',
+        sessionId: 'thread-1',
+        token: 'A'.repeat(43),
+      },
+    ]);
+    socket().emitJson(ready());
+    await first;
+    expect(connector.ready).toEqual(ready());
+    expect(Object.isFrozen(connector.ready)).toBe(true);
+    expect(connector.authorization).toEqual({
+      state: 'active',
+      reason: 'valid',
+    });
+    expect(await connector.connect(SessionId('thread-1'))).toBeUndefined();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+});
