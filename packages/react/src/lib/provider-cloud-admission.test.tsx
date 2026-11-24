@@ -1,0 +1,601 @@
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from 'bun:test';
+
+import {
+  CloudConnector,
+  prepareSessionToken,
+  SessionId,
+} from '@maelstrom-co/client';
+import { createTestConnector } from '@maelstrom-co/client/_testing';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { Activity, StrictMode } from 'react';
+
+import { createMaelstrom } from './create-maelstrom.js';
+
+class AdmissionSocket {
+  static OPEN = 1;
+  static instances: AdmissionSocket[] = [];
+  readyState = 0;
+  sent: string[] = [];
+  closeCodes: (number | undefined)[] = [];
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: ((event: { code: number }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  private openListener?: () => void;
+  constructor(readonly url: string) {
+    AdmissionSocket.instances.push(this);
+  }
+  addEventListener(type: string, listener: () => void) {
+    if (type === 'open') this.openListener = listener;
+  }
+  send(data: string) {
+    this.sent.push(data);
+  }
+  close(code?: number) {
+    this.closeCodes.push(code);
+    this.readyState = 3;
+  }
+  open() {
+    this.readyState = 1;
+    this.openListener?.();
+  }
+  receive(value: unknown) {
+    this.onmessage?.({ data: JSON.stringify(value) });
+  }
+}
+
+const originalWebSocket = globalThis.WebSocket;
+const connectors: CloudConnector[] = [];
+beforeEach(() => {
+  globalThis.WebSocket = AdmissionSocket as unknown as typeof WebSocket;
+  AdmissionSocket.instances = [];
+});
+afterEach(async () => {
+  cleanup();
+  await act(async () => {
+    await Promise.all(
+      connectors.splice(0).map((connector) => connector.disconnect()),
+    );
+  });
+  globalThis.WebSocket = originalWebSocket;
+});
+
+async function explicitIntent(sessionId = 'caller-session') {
+  const callback = mock(async () => ({
+    sessionId,
+    token: 'A'.repeat(43),
+    expiresAt: Date.now() + 300_000,
+  }));
+  const prepared = prepareSessionToken(
+    { operation: 'create', sessionId },
+    callback,
+  );
+  const authority = await prepared;
+  const connector = () => {
+    const value = new CloudConnector({
+      url: 'ws://127.0.0.1/connect',
+      sessionId,
+      sessionToken: authority,
+    });
+    connectors.push(value);
+    return value;
+  };
+  return { callback, prepared, authority, connector, sessionId };
+}
+
+function lastSocket() {
+  const socket = AdmissionSocket.instances.at(-1);
+  if (!socket) throw new Error('Expected admission socket');
+  return socket;
+}
+
+function ready(
+  sessionId: string,
+  expiresAt: number,
+  connectionId = 'connection-1',
+) {
+  return {
+    type: 'runtime.ready',
+    protocol: 'session-token-v1',
+    projectId: 'project-1',
+    sessionId,
+    lifecycleGeneration: 1,
+    connectionId,
+    bindingRevision: 1,
+    tokenGeneration: 1,
+    expiresAt,
+    resume: false,
+  };
+}
+
+describe('Provider Cloud admission', () => {
+  it('rejects a missing caller ID before exposing a generated-ID Cloud owner', async () => {
+    const owner = await explicitIntent();
+    const m = createMaelstrom({ vessels: [] });
+    const onError = mock();
+    const view = render(
+      <m.Provider connector={owner.connector()} onError={onError}>
+        <span>admission owner</span>
+      </m.Provider>,
+    );
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls[0]?.[0].message).toBe(
+      'CloudConnector requires an explicit sessionId.',
+    );
+    expect(view.queryByText('admission owner')).toBeNull();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a Cloud swap without disposing the generic auto-ID owner', async () => {
+    const owner = await explicitIntent();
+    const disconnect = mock(async () => {});
+    const generic = createTestConnector({ disconnect });
+    const m = createMaelstrom({ vessels: [] });
+    const onError = mock();
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const view = render(
+      <m.Provider connector={generic} onError={onError}>
+        <Status />
+      </m.Provider>,
+    );
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    view.rerender(
+      <m.Provider connector={owner.connector()} onError={onError}>
+        <Status />
+      </m.Provider>,
+    );
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls[0]?.[0].message).toBe(
+      'CloudConnector requires an explicit sessionId.',
+    );
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(view.getByRole('status').textContent).toBe('connected');
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not accept a later ID prop as the original caller identity for a Cloud swap', async () => {
+    const owner = await explicitIntent();
+    const disconnect = mock(async () => {});
+    const generic = createTestConnector({ disconnect });
+    const m = createMaelstrom({ vessels: [] });
+    const onError = mock();
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const view = render(
+      <m.Provider connector={generic} onError={onError}>
+        <Status />
+      </m.Provider>,
+    );
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    view.rerender(
+      <m.Provider
+        connector={owner.connector()}
+        sessionId={owner.sessionId}
+        onError={onError}
+      >
+        <Status />
+      </m.Provider>,
+    );
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+  });
+
+  it('retains the exact explicit intent through actual StrictMode teardown/reactivation', async () => {
+    const owner = await explicitIntent(' caller-session ');
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const view = render(
+      <StrictMode>
+        <m.Provider connector={connector} sessionId={owner.sessionId}>
+          <Status />
+        </m.Provider>
+      </StrictMode>,
+    );
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    await act(async () => lastSocket().open());
+    expect(JSON.parse(lastSocket().sent[0]!)).toMatchObject({
+      type: 'runtime.authenticate',
+      sessionId: owner.sessionId,
+    });
+    expect(view.getByRole('status').textContent).not.toBe('connected');
+    await act(async () =>
+      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt)),
+    );
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+    expect(lastSocket().sent).toHaveLength(1);
+  });
+
+  it('keeps occupied truthful after real unmount/remount with retained application authority', async () => {
+    const owner = await explicitIntent();
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    const onError = mock();
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const tree = () => (
+      <m.Provider
+        connector={connector}
+        sessionId={owner.sessionId}
+        onError={onError}
+      >
+        <Status />
+      </m.Provider>
+    );
+    const first = render(tree());
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    const obsolete = lastSocket();
+    await act(async () => {
+      obsolete.open();
+      obsolete.receive(ready(owner.sessionId, owner.authority.expiresAt));
+    });
+    await waitFor(() =>
+      expect(first.getByRole('status').textContent).toBe('connected'),
+    );
+    first.unmount();
+    expect(obsolete.closeCodes).toHaveLength(1);
+    const next = render(tree());
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(2));
+    await act(async () => {
+      lastSocket().open();
+      obsolete.receive(
+        ready(owner.sessionId, owner.authority.expiresAt, 'obsolete'),
+      );
+      obsolete.onclose?.({ code: 1000 });
+      lastSocket().onclose?.({ code: 4409 });
+    });
+    await waitFor(() =>
+      expect(next.getByRole('status').textContent).toBe('error'),
+    );
+    expect(onError.mock.calls.at(-1)?.[0].code).toBe('session_occupied');
+    await act(async () => {
+      window.dispatchEvent(new window.Event('pageshow'));
+    });
+    expect(AdmissionSocket.instances).toHaveLength(2);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+    expect(lastSocket().sent).toHaveLength(1);
+  });
+
+  it('does not redial on rerender and retires pending history without replay on a valid connector swap', async () => {
+    const owner = await explicitIntent();
+    const old = owner.connector();
+    const next = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const tree = (connector: CloudConnector) => (
+      <m.Provider connector={connector} sessionId={owner.sessionId}>
+        <Status />
+      </m.Provider>
+    );
+    const view = render(tree(old));
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    const obsolete = lastSocket();
+    await act(async () => {
+      obsolete.open();
+      obsolete.receive(ready(owner.sessionId, owner.authority.expiresAt));
+    });
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    view.rerender(tree(old));
+    expect(AdmissionSocket.instances).toHaveLength(1);
+    const history = old
+      .getHistory(SessionId(owner.sessionId))
+      .catch((error: unknown) => error);
+    expect(obsolete.sent).toHaveLength(2);
+    view.rerender(tree(next));
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(2));
+    expect(await history).toBeInstanceOf(Error);
+    await act(async () => {
+      lastSocket().open();
+      lastSocket().receive(
+        ready(owner.sessionId, owner.authority.expiresAt, 'next'),
+      );
+      obsolete.onclose?.({ code: 4403 });
+    });
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    expect(lastSocket().sent).toHaveLength(1);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('reactivates Activity with the retained promise, ignoring late ready from the disposed admission', async () => {
+    const owner = await explicitIntent();
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const tree = (mode: 'visible' | 'hidden') => (
+      <Activity mode={mode}>
+        <m.Provider connector={connector} sessionId={owner.sessionId}>
+          <Status />
+        </m.Provider>
+      </Activity>
+    );
+    const view = render(tree('visible'));
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    const obsolete = lastSocket();
+    await act(async () => obsolete.open());
+    view.rerender(tree('hidden'));
+    await waitFor(() => expect(obsolete.closeCodes).toHaveLength(1));
+    view.rerender(tree('visible'));
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(2));
+    await act(async () =>
+      obsolete.receive(
+        ready(owner.sessionId, owner.authority.expiresAt, 'late'),
+      ),
+    );
+    expect(connector.ready).toBeNull();
+    await act(async () => {
+      lastSocket().open();
+      lastSocket().receive(
+        ready(owner.sessionId, owner.authority.expiresAt, 'current'),
+      );
+    });
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    expect(connector.ready?.connectionId).toBe('current');
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+    expect(await owner.prepared).toBe(owner.authority);
+    expect(lastSocket().sent).toHaveLength(1);
+  });
+
+  it('retries only transport with the retained authority after temporary admission failure', async () => {
+    const owner = await explicitIntent();
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const view = render(
+      <m.Provider connector={connector} sessionId={owner.sessionId}>
+        <Status />
+      </m.Provider>,
+    );
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    await act(async () => {
+      lastSocket().open();
+      lastSocket().onclose?.({ code: 1013 });
+    });
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(2), {
+      timeout: 4000,
+    });
+    await act(async () => {
+      lastSocket().open();
+      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+    });
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+    expect(lastSocket().sent).toHaveLength(1);
+  });
+
+  it('preserves terminal denial through page restoration and real provider remount', async () => {
+    const owner = await explicitIntent();
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const tree = () => (
+      <m.Provider connector={connector} sessionId={owner.sessionId}>
+        <Status />
+      </m.Provider>
+    );
+    const first = render(tree());
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    await act(async () => {
+      lastSocket().open();
+      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+    });
+    await waitFor(() =>
+      expect(first.getByRole('status').textContent).toBe('connected'),
+    );
+    await act(async () => {
+      lastSocket().receive({
+        type: 'runtime.authorization',
+        protocol: 'session-token-v1',
+        connectionId: 'connection-1',
+        state: 'denied',
+        reason: 'denied',
+      });
+      lastSocket().receive({
+        type: 'runtime.authorization',
+        protocol: 'session-token-v1',
+        connectionId: 'connection-1',
+        state: 'active',
+        reason: 'valid',
+      });
+      window.dispatchEvent(new window.Event('pageshow'));
+    });
+    expect(connector.authorization?.state).toBe('denied');
+    first.unmount();
+    const next = render(tree());
+    await waitFor(() =>
+      expect(next.getByRole('status').textContent).toBe('error'),
+    );
+    expect(AdmissionSocket.instances).toHaveLength(1);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('gates expired authority immediately on restored-page protected use without a renewal', async () => {
+    const owner = await explicitIntent();
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    const view = render(
+      <m.Provider connector={connector} sessionId={owner.sessionId}>
+        <span>owner</span>
+      </m.Provider>,
+    );
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    await act(async () => {
+      lastSocket().open();
+      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+    });
+    const sent = lastSocket().sent.length;
+    const now = spyOn(Date, 'now').mockReturnValue(owner.authority.expiresAt);
+    try {
+      await act(async () => window.dispatchEvent(new window.Event('pageshow')));
+      await expect(
+        connector.getHistory(SessionId(owner.sessionId)),
+      ).rejects.toThrow('Session authority expired.');
+      expect(lastSocket().sent).toHaveLength(sent);
+      view.unmount();
+      render(
+        <m.Provider connector={connector} sessionId={owner.sessionId}>
+          <span>remounted</span>
+        </m.Provider>,
+      );
+      await act(async () => {});
+      expect(AdmissionSocket.instances).toHaveLength(1);
+      expect(owner.callback).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('never dials for a supplied ID that differs from the retained authority', async () => {
+    const owner = await explicitIntent();
+    const m = createMaelstrom({ vessels: [] });
+    const onError = mock();
+    render(
+      <m.Provider
+        connector={owner.connector()}
+        sessionId="different-session"
+        onError={onError}
+      >
+        <span>owner</span>
+      </m.Provider>,
+    );
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    expect(onError.mock.calls[0]?.[0].code).toBe('invalid_request');
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not attach a delayed ready arriving at token expiry', async () => {
+    const owner = await explicitIntent();
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    const onError = mock();
+    render(
+      <m.Provider
+        connector={connector}
+        sessionId={owner.sessionId}
+        onError={onError}
+      >
+        <span>owner</span>
+      </m.Provider>,
+    );
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    await act(async () => lastSocket().open());
+    const now = spyOn(Date, 'now').mockReturnValue(owner.authority.expiresAt);
+    try {
+      await act(async () =>
+        lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt)),
+      );
+      await waitFor(() => expect(onError).toHaveBeenCalled());
+      expect(connector.ready).toBeNull();
+      expect(AdmissionSocket.instances).toHaveLength(1);
+      expect(owner.callback).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('does not replay history or refresh authority on pageshow while the admitted socket is paused', async () => {
+    const owner = await explicitIntent();
+    const connector = owner.connector();
+    const m = createMaelstrom({ vessels: [] });
+    render(
+      <m.Provider connector={connector} sessionId={owner.sessionId}>
+        <span>owner</span>
+      </m.Provider>,
+    );
+    await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+    await act(async () => {
+      lastSocket().open();
+      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+    });
+    const history = connector
+      .getHistory(SessionId(owner.sessionId))
+      .catch((error: unknown) => error);
+    await act(async () => {
+      lastSocket().receive({
+        type: 'runtime.authorization',
+        protocol: 'session-token-v1',
+        connectionId: 'connection-1',
+        state: 'paused',
+        reason: 'authority_unavailable',
+      });
+      window.dispatchEvent(new window.Event('pageshow'));
+    });
+    expect(await history).toBeInstanceOf(Error);
+    await expect(
+      connector.getHistory(SessionId(owner.sessionId)),
+    ).rejects.toThrow('Session authority paused.');
+    expect(lastSocket().closeCodes).toHaveLength(0);
+    expect(connector.ready?.connectionId).toBe('connection-1');
+    await act(async () =>
+      lastSocket().receive({
+        type: 'runtime.authorization',
+        protocol: 'session-token-v1',
+        connectionId: 'connection-1',
+        state: 'active',
+        reason: 'valid',
+      }),
+    );
+    expect(lastSocket().sent).toHaveLength(2);
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains a wrong-ID preparation failure without attaching authority; an app with no retained intent stays idle', async () => {
+    const callback = mock(async () => ({
+      sessionId: 'wrong',
+      token: 'A'.repeat(43),
+      expiresAt: Date.now() + 300_000,
+    }));
+    const retained = prepareSessionToken(
+      { operation: 'create', sessionId: 'caller-session' },
+      callback,
+    );
+    await expect(retained).rejects.toMatchObject({ code: 'outcome_unknown' });
+    await expect(retained).rejects.toMatchObject({ code: 'outcome_unknown' });
+    function ReloadedApplication() {
+      return <button type="button">Explicit create required</button>;
+    }
+    render(<ReloadedApplication />);
+    await act(async () => window.dispatchEvent(new window.Event('pageshow')));
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+});
