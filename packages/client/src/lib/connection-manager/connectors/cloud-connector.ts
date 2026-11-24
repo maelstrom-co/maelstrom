@@ -454,7 +454,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     if (!this.#deliverable(attempt)) return;
     if (isErr(decoded)) {
       try {
-        const value = JSON.parse(raw) as { requestId?: unknown };
+        const value = JSON.parse(raw) as {
+          requestId?: unknown;
+          sessionId?: unknown;
+        };
+        if (
+          value?.sessionId !== undefined &&
+          value.sessionId !== this.#token.sessionId
+        )
+          return;
         if (
           value &&
           typeof value.requestId === 'string' &&
@@ -477,6 +485,18 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     const envelope = decoded.value;
     switch (envelope.type) {
       case 'engine.maelstrom.response':
+        if (
+          envelope.sessionId !== undefined &&
+          envelope.sessionId !== this.#token.sessionId
+        )
+          return;
+        if (envelope.response.requestId !== envelope.requestId) {
+          this.#chart.reject(
+            envelope.requestId,
+            new ConnectorError('invalid_response', 'Invalid Cloud response.'),
+          );
+          return;
+        }
         this.#chart.resolve(envelope.requestId, envelope.response);
         return;
       case 'engine.history.response':

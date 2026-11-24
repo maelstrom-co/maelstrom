@@ -18,7 +18,9 @@ import {
   HistoryResponseMessage,
   AssistantMessageResultMessage,
   EngineErrorMessage,
+  decodeServerEnvelope,
   encodeEnvelope,
+  isErr,
   type MaelstromResponse,
   type AgentInput,
 } from '@maelstrom-co/protocol';
@@ -327,6 +329,78 @@ describe('CloudConnector authorization gate', () => {
 });
 
 describe('CloudConnector protected protocol', () => {
+  test('a foreign-session chart response cannot settle the bound request even with mismatched nested identity', async () => {
+    const connector = await admit();
+    let settled = false;
+    const pending = connector.process(request('bound-chart')).then(
+      (value) => {
+        settled = true;
+        return value;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
+    for (const innerId of ['bound-chart', 'foreign-chart']) {
+      const frame = MaelstromResponseMessage({
+        requestId: MessageId('bound-chart'),
+        sessionId: SessionId('foreign'),
+        response: response(innerId),
+      });
+      expect(isErr(decodeServerEnvelope(encodeEnvelope(frame)))).toBe(false);
+      emit(frame);
+      await clock.tickAsync(1);
+      expect(settled).toBe(false);
+    }
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId('bound-chart'),
+        response: response('bound-chart'),
+      }),
+    );
+    expect(await pending).toEqual(response('bound-chart'));
+  });
+
+  test.each([undefined, 'thread-1'])(
+    'rejects a chart response with mismatched nested request identity and session %s',
+    async (sessionId) => {
+      const connector = await admit();
+      const pending = connector
+        .process(request('outer-chart'))
+        .catch((error: unknown) => error);
+      const frame = MaelstromResponseMessage({
+        requestId: MessageId('outer-chart'),
+        ...(sessionId === undefined ? {} : { sessionId: SessionId(sessionId) }),
+        response: response('different-chart'),
+      });
+      expect(isErr(decodeServerEnvelope(encodeEnvelope(frame)))).toBe(false);
+      emit(frame);
+      expect(await pending).toMatchObject({
+        kind: 'invalid_response',
+        message: 'Invalid Cloud response.',
+      });
+    },
+  );
+
+  test.each([undefined, 'thread-1'])(
+    'accepts a chart response with matching request identity and session %s',
+    async (sessionId) => {
+      const connector = await admit();
+      const pending = connector.process(request('matching-chart'));
+      emit(
+        MaelstromResponseMessage({
+          requestId: MessageId('matching-chart'),
+          ...(sessionId === undefined
+            ? {}
+            : { sessionId: SessionId(sessionId) }),
+          response: response('matching-chart'),
+        }),
+      );
+      expect(await pending).toEqual(response('matching-chart'));
+    },
+  );
+
   test('a foreign-session Engine error cannot settle the bound session request', async () => {
     const connector = await admit();
     let failed = false;
@@ -352,6 +426,115 @@ describe('CloudConnector protected protocol', () => {
       }),
     );
     expect(await pending).toEqual(response('bound'));
+  });
+
+  test.each(['engine.error', 'engine.assistant_message.result'] as const)(
+    'a malformed foreign-session %s cannot settle any bound correlation',
+    async (type) => {
+      const connector = await admit();
+      const history = connector.getHistory(SessionId('thread-1'));
+      const id = JSON.parse(socket().sent.at(-1) as string).id as string;
+      const chart = connector.process(request(id));
+      const assistant = connector.addAssistantMessageAcknowledged({
+        id: MessageId(id),
+        message: 'hello',
+      });
+      const settled = mock(() => {});
+      const pending = [history, chart, assistant].map((operation) =>
+        operation.then(
+          (value) => {
+            settled();
+            return value;
+          },
+          (error: unknown) => {
+            settled();
+            return error;
+          },
+        ),
+      );
+      const frame =
+        type === 'engine.error'
+          ? EngineErrorMessage({
+              requestId: MessageId(id),
+              sessionId: SessionId('foreign'),
+              error: 'Foreign failure',
+            })
+          : AssistantMessageResultMessage({
+              requestId: MessageId(id),
+              sessionId: SessionId('foreign'),
+              outcome: 'inserted',
+            });
+      expect(isErr(decodeServerEnvelope(encodeEnvelope(frame)))).toBe(false);
+      const malformed =
+        frame.type === 'engine.error'
+          ? { ...frame, error: 123 }
+          : { ...frame, outcome: 123 };
+      expect(isErr(decodeServerEnvelope(JSON.stringify(malformed)))).toBe(true);
+      socket().emitJson(malformed);
+      await clock.tickAsync(1);
+      expect(settled).not.toHaveBeenCalled();
+      emit(HistoryResponseMessage({ requestId: MessageId(id), entries: [] }));
+      emit(
+        MaelstromResponseMessage({
+          requestId: MessageId(id),
+          response: response(id),
+        }),
+      );
+      emit(
+        AssistantMessageResultMessage({
+          requestId: MessageId(id),
+          sessionId: SessionId('thread-1'),
+          outcome: 'inserted',
+        }),
+      );
+      expect(await Promise.all(pending)).toEqual([
+        [],
+        response(id),
+        'inserted',
+      ]);
+    },
+  );
+
+  test.each([undefined, 'thread-1'])(
+    'rejects a malformed correlated Engine error with session %s',
+    async (sessionId) => {
+      const connector = await admit();
+      const pending = connector
+        .process(request('malformed-bound-error'))
+        .catch((error: unknown) => error);
+      const frame = EngineErrorMessage({
+        requestId: MessageId('malformed-bound-error'),
+        ...(sessionId === undefined ? {} : { sessionId: SessionId(sessionId) }),
+        error: 'Planner failed',
+      });
+      expect(isErr(decodeServerEnvelope(encodeEnvelope(frame)))).toBe(false);
+      socket().emitJson({ ...frame, error: 123 });
+      expect(await pending).toMatchObject({
+        kind: 'invalid_response',
+        message: 'Invalid Cloud response.',
+      });
+    },
+  );
+
+  test('rejects a malformed bound-session assistant result', async () => {
+    const connector = await admit();
+    const pending = connector
+      .addAssistantMessageAcknowledged({
+        id: MessageId('malformed-bound-assistant'),
+        message: 'hello',
+      })
+      .catch((error: unknown) => error);
+    const frame = AssistantMessageResultMessage({
+      requestId: MessageId('malformed-bound-assistant'),
+      sessionId: SessionId('thread-1'),
+      outcome: 'inserted',
+    });
+    expect(isErr(decodeServerEnvelope(encodeEnvelope(frame)))).toBe(false);
+    socket().emitJson({ ...frame, outcome: 123 });
+    expect(await pending).toMatchObject({
+      kind: 'invalid_response',
+      message: 'Invalid Cloud response.',
+    });
   });
 
   test('preserves validated Engine errors and rejects malformed correlated responses without raw diagnostics', async () => {
