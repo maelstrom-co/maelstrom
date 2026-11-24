@@ -130,6 +130,13 @@ export { HttpConnector } from './lib/connection-manager/connectors/http-connecto
 export type { WebSocketConnectorOptions } from './lib/connection-manager/connectors/web-socket-connector.js';
 export { WebSocketConnector } from './lib/connection-manager/connectors/web-socket-connector.js';
 export type {
+  GetSessionToken,
+  SessionTokenErrorCode,
+  SessionTokenRequest,
+  SessionTokenResult,
+} from './lib/connection-manager/session-token.js';
+export { SessionTokenError } from './lib/connection-manager/session-token.js';
+export type {
   DiagnosticMetadataObserver,
   DiagnosticObservation,
 } from './lib/diagnostic-channel.js';
