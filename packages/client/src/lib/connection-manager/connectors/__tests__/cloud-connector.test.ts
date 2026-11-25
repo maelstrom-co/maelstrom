@@ -137,6 +137,82 @@ const agentFrame = () =>
     },
   });
 
+describe('CloudConnector routing', () => {
+  test('rejects ready from a project other than the configured routing scope', async () => {
+    const connector = create({ projectId: 'project-1' });
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+    socket().emitOpen();
+    socket().emitJson(ready({ projectId: 'different-project' }));
+    expect(await pending).toMatchObject({
+      code: 'invalid_request',
+      retryable: false,
+    });
+    expect(connector.ready).toBeNull();
+    expect(socket().sent).toHaveLength(1);
+  });
+
+  test('accepts an 8192-byte encoded request target and rejects 8193 before dialing', async () => {
+    const sessionId = 'x'.repeat(8149);
+    const connector = create({
+      projectId: 'p',
+      sessionId,
+      sessionToken: { ...token(), sessionId },
+    });
+    const pending = connector
+      .connect(SessionId(sessionId))
+      .catch((error: unknown) => error);
+    const url = new URL(socket().url);
+    expect(new TextEncoder().encode(url.pathname + url.search).byteLength).toBe(
+      8192,
+    );
+    await connector.disconnect();
+    await pending;
+    const tooLong = sessionId + 'x';
+    let error: unknown;
+    try {
+      create({
+        projectId: 'p',
+        sessionId: tooLong,
+        sessionToken: { ...token(), sessionId: tooLong },
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({
+      code: 'invalid_request',
+      retryable: false,
+      message: 'Invalid session admission.',
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  test('generates exact canonical project/session routing without moving bearer authority out of the first frame', async () => {
+    const sessionId = ' café\ud800 %2F+ ';
+    const connector = create({
+      projectId: 'project-1',
+      sessionId,
+      sessionToken: { ...token(), sessionId },
+    });
+    const pending = connector.connect(SessionId(sessionId));
+    expect(socket().url).toBe(
+      'wss://runtime.example/connect?projectId=%22project-1%22&sessionId=%22+caf%5Cu00e9%5Cud800+%252F%2B+%22',
+    );
+    expect(socket().url).not.toContain(token().token);
+    socket().emitOpen();
+    expect(JSON.parse(socket().sent[0] as string)).toEqual({
+      type: 'runtime.authenticate',
+      protocol: 'session-token-v1',
+      sessionId,
+      token: token().token,
+    });
+    socket().emitJson(ready({ sessionId }));
+    await pending;
+    expect(connector.ready?.sessionId).toBe(sessionId);
+  });
+});
+
 describe('CloudConnector authorization gate', () => {
   test.each(['authority_stale', 'authority_unavailable'] as const)(
     'pauses protected use/delivery for %s while retaining the admitted socket',

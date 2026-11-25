@@ -36,8 +36,10 @@ import {
 
 /** Token-only Cloud transport configuration; lifecycle authorization happens explicitly before construction. */
 export interface CloudConnectorOptions {
-  /** Absolute /connect WSS URL; cleartext WS is limited to parsed loopback hosts. */
+  /** Absolute, query-free /connect WSS base URL; cleartext WS is limited to parsed loopback hosts. */
   url: string;
+  /** Public routing scope, required by native Cloud ingress; omission preserves query-free transport compatibility. Resource IDs may appear in URL logs. */
+  readonly projectId?: string;
   /** Exact caller-owned identity independently matched against retained authority. */
   sessionId: string;
   /** Retained in-memory authority; never sent through URL, subprotocol or cookie options. */
@@ -158,6 +160,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   readonly #assistant = new RequestCorrelator<AssistantMessageOutcome>();
   readonly #agentHandlers = new Set<(event: AgentEvent) => void>();
   readonly #url: string;
+  readonly #projectId: string | undefined;
   readonly #token: Readonly<SessionTokenResult>;
   #attempt: Attempt | null = null;
   #ready: Readonly<CloudReady> | null = null;
@@ -180,16 +183,27 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         !options ||
         Object.keys(options).some(
           (key) =>
-            !['url', 'sessionId', 'sessionToken', 'timeout'].includes(key),
+            ![
+              'url',
+              'projectId',
+              'sessionId',
+              'sessionToken',
+              'timeout',
+            ].includes(key),
         )
       )
         throw new Error();
-      const { url, sessionId, sessionToken, timeout } = options;
-      this.#url = validateUrl(url);
+      const { url, projectId, sessionId, sessionToken, timeout } = options;
+      const baseUrl = validateUrl(url);
       if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0))
         throw new Error();
       const token = readSessionTokenResult(sessionToken, sessionId, 0);
       if (!token) throw new Error();
+      this.#url =
+        projectId === undefined
+          ? baseUrl
+          : routingUrl(baseUrl, projectId, sessionId);
+      this.#projectId = projectId;
       this.#token = token;
       this.#timeout = timeout ?? 30_000;
     } catch {
@@ -722,6 +736,8 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         !attempt.sent ||
         !isReady(value) ||
         value.sessionId !== this.#token.sessionId ||
+        (this.#projectId !== undefined &&
+          value.projectId !== this.#projectId) ||
         value.expiresAt !== this.#token.expiresAt ||
         (this.#binding &&
           (value.projectId !== this.#binding.projectId ||
@@ -818,6 +834,30 @@ function validateUrl(value: string): string {
     throw new Error();
   return url.href;
 }
+function routingUrl(
+  baseUrl: string,
+  projectId: string,
+  sessionId: string,
+): string {
+  if (!identifier(projectId)) throw new Error();
+  const url = new URL(baseUrl);
+  url.search = new URLSearchParams({
+    projectId: asciiJson(projectId),
+    sessionId: asciiJson(sessionId),
+  }).toString();
+  if (new TextEncoder().encode(url.pathname + url.search).byteLength > 8_192)
+    throw new Error();
+  return url.href;
+}
+
+// ASCII_JSON preserves UTF-16 code units, including paired and lone surrogates.
+function asciiJson(value: string): string {
+  return JSON.stringify(value).replace(
+    /[\u007f-\uffff]/g,
+    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
 function strictKeys(
   value: unknown,
   keys: readonly string[],
