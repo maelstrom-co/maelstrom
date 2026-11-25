@@ -138,7 +138,7 @@ nonretryable `invalid_request` before dialing; native HTTP upgrade rejection doe
 not guarantee a canonical admission error code in a browser.
 
 Only the noncredential resource IDs appear in the routing URL. The token remains
-exclusively in the first authentication frame, never in URL/cookie/subprotocol
+in the authentication or opt-in replacement control, never in URL/cookie/subprotocol
 configuration. Native CP authority must match routing and frame scope, and the
 connector rejects a ready receipt for a different configured project. Neither a
 matching hint nor a ready receipt proves ongoing server authority freshness.
@@ -155,5 +155,162 @@ After a full reload the in-memory promise is gone. Render an idle explicit-actio
 UI, not a mount effect that calls the backend again. Do not store the token in
 localStorage, sessionStorage, cookies, URLs, or a persisted application store.
 Expired/denied authority and terminal transport outcomes do not automatically
-invoke explicit recovery. Renewal, reopening, and general recovery are outside
-this admission example.
+invoke explicit recovery. Reopening and general recovery are outside this
+admission example.
+
+## Opt-in same-connection renewal
+
+Applications may explicitly call `connector.startRenewal(getSessionToken)` after
+constructing their retained connector, **above the Provider's lifetime**. Do this
+in the application-authorized ownership path, not render, an effect, Provider
+retry, or a restoration handler. Existing applications that do not opt in keep
+retained-authority-only behavior. The callback/result and five sanitized
+`SessionTokenError` codes are unchanged.
+
+```ts
+// Inside the explicit application action, after preparing initial authority:
+const connector = new CloudConnector({
+  url: runtimeUrl,
+  projectId,
+  sessionId,
+  sessionToken: authority,
+});
+const renewal = connector.startRenewal(getSessionToken);
+const unsubscribe = renewal.subscribe((status) => {
+  if (status.state === 'denied') showApplicationRecovery(status.error);
+});
+const resume = () => renewal.resume();
+window.addEventListener('pageshow', resume);
+
+// Retain connector + renewal together above Provider. On application teardown:
+function releaseApplicationOwnership() {
+  window.removeEventListener('pageshow', resume);
+  unsubscribe();
+  renewal.stop();
+}
+```
+
+The example's `showApplicationRecovery` is application UI, not an SDK helper.
+The owner must also remove any visibility listeners it chooses to install.
+`resume()` only checks real absolute expiry, acknowledgement and retry deadlines;
+it never acquires initial authority, replays work, or clears denial. `stop()` is
+permanent for that handle and leaves the socket/acknowledged authority alone.
+An old stopped handle cannot affect a newer installation. Disconnect retires the
+installation, including one waiting for initial admission. It is **not** reused
+on a replacement connection; any new installation is a separate explicit
+application ownership action, not a manager or Provider callback.
+
+An installation can wait for initial admission without calling the backend.
+After valid admission it captures that exact socket/project/session/lifecycle
+and invokes only `renew`, at acknowledged `expiresAt - 60_000`. There is one
+acquisition and at most one usable candidate per live policy. Repeated
+`startRenewal` calls return the current handle without replacing its callback or
+multiplying workers. Changing callback identity does not clear denial.
+
+The immutable replacement control is sent on the **same socket**. Its derived
+SHA-256 replacement ID and per-fresh-exchange `exchangeId` are correlation, not
+authority; do not log or persist either. Retries retain both IDs and the exact
+serialized control. Only a strict, applicable, unexpired matching acknowledgement installs the new
+token/binding and next absolute renewal boundary. Ordinary renewal preserves the
+Orchestrator, Chart, requests and Agent input correlations. Text and voice use
+the same protected submission gates; no request, mutation, Action, lifecycle
+operation or conversation work is automatically resent.
+
+Each send has a 5000-ms ACK deadline, followed by increasing
+backoff of 1, 2, 4, 8, 16, then 30 seconds, capped at 30 seconds. Silence and temporary rejection resend the exact
+same unexpired candidate/control without invoking the backend again.
+Superseded/expired candidates retire; a fresh `renew` acquisition follows
+backoff. A fresh acquisition returning the identical already-acknowledged token
+and expiry is nonadvancing: it sends no replacement and uses sanitized
+`temporary_failure` acquisition backoff without resetting the already-due
+boundary or extending incumbent validity. This does not change retransmission
+or installed-match ACK recovery for an unacknowledged pending candidate.
+Callback temporary/unknown failures use sanitized renew-only backoff.
+Other callback failures and candidate denial stop automatic renewal and expose
+only sanitized `status`/observations. A candidate denial does not revoke a
+still-valid incumbent. After restoring permission, the application may
+explicitly call `renewal.retry()` for candidate-denial recovery on the same
+eligible connection. This is not an instruction to retry from an observer.
+Confirmed incumbent denial remains terminal for protected use and automatic
+renewal: `retry()`, `resume()`, active controls and replacement callbacks cannot
+clear it; preserve the existing separately explicit fresh-owner recovery
+boundary. Invalid replacement requests are terminal sanitized connector errors.
+Observer exceptions/rejected promises are isolated.
+
+Incumbent and candidate expiries are independent. Incumbent expiry pauses all
+protected sends **and delivery** without closing replacement recovery transport.
+A still-valid matching late ACK may install replacement authority, but never
+replays requests rejected while paused. A stale/unavailable remote authorization
+pause survives expiry and ACK; neither ACK nor ready establishes a fresh CP
+read. The 5-second ACK deadline is distinct from Runtime's authoritative-evidence
+age requirement and its refresh target.
+
+### Amended planned replacement wire
+
+Both sides must implement the required `exchangeId: string` amendment to the
+planned `session-token-v1` replacement controls. Bootstrap authentication, ready,
+authorization and the backend callback remain unchanged. Old replacement controls
+without `exchangeId` are **not interoperable**: missing/malformed IDs fail closed,
+with no silent old-wire fallback. This is not server deployment or activation.
+
+```ts
+// Client → Runtime
+{ type: 'runtime.token.replace', protocol: 'session-token-v1',
+  sessionId, connectionId, exchangeId, replacementId, token }
+
+// Runtime → Client
+{ type: 'runtime.token.replaced', protocol: 'session-token-v1',
+  projectId, sessionId, lifecycleGeneration, connectionId, exchangeId,
+  replacementId, bindingRevision, tokenGeneration, expiresAt }
+
+{ type: 'runtime.token.replacement-rejected', protocol: 'session-token-v1',
+  sessionId, connectionId, exchangeId, replacementId, code }
+```
+
+`exchangeId` is a canonical positive base-10 integer **string**, from `"1"`
+through `"9007199254740991"` inclusive. Zero, leading zeros, signs, fractions,
+exponents, whitespace and values beyond the safe-integer boundary are invalid.
+The bounded allocator belongs to the admitted connection capture, not a handle,
+token or binding revision. Each fresh usable exchange reserves a new value before
+async digest continuation; retries reuse it. Same-socket stop/reinstall, successful
+ACK, expiry, resume and clock rollback never reset or reuse reservations. Discarded
+reservations may leave gaps. Only retirement of that connection releases its
+allocator; old-socket controls are independently fenced. No retired-ID ledger,
+watermark or quarantine is kept.
+
+Both IDs and the existing project/session/connection/lifecycle/expiry and
+nonregressing binding checks must match before an ACK can install authority.
+Rejections must match both IDs and their session/connection before changing the
+pending exchange. A fresh acquisition of retired token B therefore receives a
+new exchange ID: old B ACKs/denials cannot affect it even when the derived
+replacement ID is identical. The unchanged derivation is:
+
+```text
+replacementId = base64url(SHA256(UTF8(JSON.stringify([connectionId, sessionId, token]))))
+```
+
+Runtime's required counterpart still validates the derived binding and looks up
+an installed match before newer-generation rejection. For an installed match,
+it must verify that authority is **currently applicable and unexpired**, then
+construct a reply echoing the **current request's exchangeId**. Replaying a cached
+old serialized ACK with an old exchange ID is not recovery. This contract needs
+no durable nonce ledger and does not prove a fresh CP read or lifecycle permission.
+The Runtime counterpart is not implemented by this SDK slice.
+
+At allocator exhaustion, renewal stops with sanitized
+`{ state: 'stopped', error: 'invalid_request' }`. This is an SDK renewal integration
+failure, **not a new backend callback error code or incumbent denial**. It cannot
+wrap/reset/reconnect, invoke another automatic acquisition, extend incumbent
+expiry or replay application work. A still-valid incumbent and its independent
+protected-use gate remain unchanged. The last reserved pending exchange may
+still retry and accept its matching ACK before renewal stops; same-socket handle
+replacement cannot evade exhaustion.
+
+**SDK-only boundary:** these deterministic tests do not enable server renewal or
+text/native execution. The trusted backend must authorize `renew` against the
+verified current-open captured lifecycle generation, and Runtime must enforce
+that binding, issuance eligibility, enrollment, fresh authority and native
+fences. The callback deliberately has no lifecycle-generation field. Browser
+ready/ACK receipts cannot prove current backend eligibility or actual remote
+freshness. T06 correction remains deferred, T07 partial, and full T08/native
+journey and release gates remain unproved.

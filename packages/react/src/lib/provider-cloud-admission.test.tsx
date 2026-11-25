@@ -13,7 +13,23 @@ import {
   prepareSessionToken,
   SessionId,
 } from '@maelstrom-co/client';
-import { createTestConnector } from '@maelstrom-co/client/_testing';
+import {
+  agentAcceptedEvent,
+  agentFinishedEvent,
+  createTestConnector,
+} from '@maelstrom-co/client/_testing';
+import {
+  AgentEventMessage,
+  defineVessel,
+  InstanceId,
+  VesselId,
+  VariantName,
+  tilingLeafToken,
+  HistoryResponseMessage,
+  MaelstromResponseMessage,
+  MessageId,
+  RunId,
+} from '@maelstrom-co/protocol';
 import {
   act,
   cleanup,
@@ -31,6 +47,7 @@ import {
 } from 'react';
 
 import { createMaelstrom } from './create-maelstrom.js';
+import { vessel } from './vessel.js';
 
 class AdmissionSocket {
   static OPEN = 1;
@@ -130,6 +147,192 @@ function ready(
 }
 
 describe('Provider Cloud admission', () => {
+  it('renews above Provider while retaining the actual Orchestrator, Chart, context and outstanding text/voice correlations', async () => {
+    let now = 10_000;
+    const time = spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const owner = await explicitIntent();
+      const connector = owner.connector();
+      const renew = mock(async () => ({
+        sessionId: owner.sessionId,
+        token: 'B'.repeat(42) + 'A',
+        expiresAt: 550_000,
+      }));
+      const renewal = connector.startRenewal(renew);
+      const definition = defineVessel({
+        id: 'retained',
+        name: 'Retained',
+        description: 'Retained Chart state',
+        defaultVariant: 'summary',
+        variants: {
+          summary: { props: {}, minSize: { width: 1, height: 1 }, actions: [] },
+        },
+      });
+      const instanceId = InstanceId('retained-instance');
+      const initialLayout = {
+        type: 'tiling' as const,
+        tree: [tilingLeafToken(instanceId)],
+        instances: [
+          {
+            instanceId,
+            vesselId: VesselId('retained'),
+            variant: VariantName('summary'),
+          },
+        ],
+      };
+      const m = createMaelstrom({
+        vessels: [vessel(definition, () => <section>Retained</section>)],
+      }).with((context) => ({
+        useAdmissionContext: context.useMaelstromContext,
+      }));
+      let observed: ReturnType<typeof m.useAdmissionContext> | undefined;
+      function Status() {
+        observed = m.useAdmissionContext();
+        return <output>{m.useMaelstrom().connectionStatus}</output>;
+      }
+      const tree = () => (
+        <m.Provider
+          connector={connector}
+          sessionId={owner.sessionId}
+          initialLayout={initialLayout}
+        >
+          <Status />
+        </m.Provider>
+      );
+      const view = render(tree());
+      await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
+      const socket = lastSocket();
+      await act(async () => {
+        socket.open();
+        socket.receive(ready(owner.sessionId, owner.authority.expiresAt));
+      });
+      await waitFor(() =>
+        expect(view.getByRole('status').textContent).toBe('connected'),
+      );
+      const context = observed!;
+      const orchestrator = context.orchestrator;
+      const chart = orchestrator.chartManager;
+      const chartState = chart.store.state;
+      const structuralState = orchestrator.getStructuralSnapshot();
+      expect(JSON.stringify(structuralState)).toContain('retained-instance');
+      const chartResult = orchestrator.processIntent('show typed intent');
+      const history = connector.getHistory(SessionId(owner.sessionId));
+      const text = orchestrator.sendMessage('typed input', { source: 'text' });
+      const voice = orchestrator.sendMessage('spoken input', {
+        source: 'voice',
+      });
+      await waitFor(() =>
+        expect(
+          socket.sent.filter(
+            (raw) => JSON.parse(raw).type === 'client.agent.input',
+          ),
+        ).toHaveLength(2),
+      );
+      const requests = socket.sent.map((raw) => JSON.parse(raw));
+      const chartRequest = requests.find(
+        (frame) => frame.type === 'chart_request',
+      );
+      const historyRequest = requests.find(
+        (frame) => frame.type === 'client.history.get',
+      );
+      expect(chartRequest).toBeDefined();
+      expect(historyRequest).toBeDefined();
+      now = 250_000;
+      await act(async () => {
+        renewal.resume();
+      });
+      await waitFor(() =>
+        expect(
+          socket.sent.filter(
+            (raw) => JSON.parse(raw).type === 'runtime.token.replace',
+          ),
+        ).toHaveLength(1),
+      );
+      const replacement = JSON.parse(socket.sent.at(-1)!);
+      await act(async () => {
+        socket.receive({
+          type: 'runtime.token.replaced',
+          protocol: 'session-token-v1',
+          projectId: 'project-1',
+          sessionId: owner.sessionId,
+          lifecycleGeneration: 1,
+          connectionId: 'connection-1',
+          exchangeId: replacement.exchangeId,
+          replacementId: replacement.replacementId,
+          bindingRevision: 2,
+          tokenGeneration: 2,
+          expiresAt: 550_000,
+        });
+        view.rerender(tree());
+        window.dispatchEvent(new window.Event('pageshow'));
+      });
+      expect(observed).toBe(context);
+      expect(observed!.orchestrator).toBe(orchestrator);
+      expect(orchestrator.chartManager).toBe(chart);
+      expect(chart.store.state).toBe(chartState);
+      expect(orchestrator.getStructuralSnapshot()).toEqual(structuralState);
+      expect(AdmissionSocket.instances).toHaveLength(1);
+      expect(socket.closeCodes).toHaveLength(0);
+      expect(owner.callback).toHaveBeenCalledTimes(1);
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(renew).toHaveBeenCalledWith({
+        operation: 'renew',
+        sessionId: owner.sessionId,
+      });
+      await act(async () => {
+        socket.receive(
+          HistoryResponseMessage({
+            requestId: MessageId(historyRequest.id),
+            entries: [],
+          }),
+        );
+        socket.receive(
+          MaelstromResponseMessage({
+            requestId: MessageId(chartRequest.id),
+            sessionId: SessionId(owner.sessionId),
+            response: {
+              type: 'maelstrom_response',
+              requestId: MessageId(chartRequest.id),
+              userMessage: 'done',
+              rationale: '',
+              executionPlan: [],
+              layout: { type: 'tiling', tree: [], instances: [] },
+            },
+          }),
+        );
+        for (const [index, submitted] of [text, voice].entries()) {
+          const runId = RunId(`run-${index}`);
+          socket.receive(
+            AgentEventMessage({
+              sessionId: SessionId(owner.sessionId),
+              event: agentAcceptedEvent(submitted.inputId, runId),
+            }),
+          );
+          socket.receive(
+            AgentEventMessage({
+              sessionId: SessionId(owner.sessionId),
+              event: agentFinishedEvent(runId),
+            }),
+          );
+        }
+      });
+      expect(await history).toEqual([]);
+      expect((await chartResult).userMessage).toBe('done');
+      expect((await text.result).status).toBe('finished');
+      expect((await voice.result).status).toBe('finished');
+      expect(
+        socket.sent.filter((raw) => JSON.parse(raw).type === 'chart_request'),
+      ).toHaveLength(1);
+      expect(
+        socket.sent.filter(
+          (raw) => JSON.parse(raw).type === 'client.agent.input',
+        ),
+      ).toHaveLength(2);
+      renewal.stop();
+    } finally {
+      time.mockRestore();
+    }
+  });
   it('lets an explicit action display synchronous preparation failure without calling the backend', async () => {
     const callback = mock(async () => ({
       sessionId: '',

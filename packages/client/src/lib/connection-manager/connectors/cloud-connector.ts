@@ -28,11 +28,20 @@ import {
   type AssistantMessage,
   type AssistantMessageOutcome,
 } from '../connector.types.js';
+import { prepareSessionToken } from '../session-token-preparation.js';
 import {
+  sanitizeSessionTokenError,
+  SessionTokenError,
+  type SessionTokenErrorCode,
   readSessionTokenResult,
   serializeSessionAuthentication,
   type SessionTokenResult,
+  type GetSessionToken,
 } from '../session-token.js';
+import {
+  isReplacementExchangeId,
+  reserveReplacementExchangeId,
+} from './replacement-exchange-id.js';
 
 /** Token-only Cloud transport configuration; lifecycle authorization happens explicitly before construction. */
 export interface CloudConnectorOptions {
@@ -127,7 +136,57 @@ export class CloudAdmissionError extends ConnectorError {
   }
 }
 
+/** Sanitized renewal observation; no bearer or replacement correlation is exposed. */
+export interface CloudRenewalStatus {
+  /** Local policy phase, independent of the protected-use authorization gate. */
+  readonly state:
+    | 'waiting'
+    | 'scheduled'
+    | 'acquiring'
+    | 'pending'
+    | 'backoff'
+    | 'denied'
+    | 'stopped';
+  /** Fixed callback outcome, or renewal-only terminal integration failure; callback codes are unchanged. */
+  readonly error?: SessionTokenErrorCode | 'invalid_request';
+}
+/** Application-owned installation; resume checks deadlines, never restarts a stopped owner. */
+export interface CloudRenewal {
+  /** Current sanitized policy observation. */
+  readonly status: Readonly<CloudRenewalStatus>;
+  /** Observes subsequent policy changes; observer failures cannot affect authority. */
+  subscribe(
+    handler: (status: Readonly<CloudRenewalStatus>) => void,
+  ): Unsubscribe;
+  /** Permanently retires this installation without disconnecting or replaying work. */
+  stop(): void;
+  /** Checks absolute deadlines after suspension; does not clear denial. */
+  resume(): void;
+  /** Explicit application recovery for candidate denial, never incumbent denial. */
+  retry(): void;
+}
+type RenewalCandidate = Readonly<{
+  exchangeId: string;
+  token: Readonly<SessionTokenResult>;
+  exchange: Readonly<{ replacementId: string; raw: string }> | null;
+}>;
+type Renewal = {
+  handle: CloudRenewal;
+  callback: GetSessionToken | null;
+  attempt: Attempt | null;
+  binding: Readonly<CloudReady> | null;
+  status: Readonly<CloudRenewalStatus>;
+  observers: Set<(status: Readonly<CloudRenewalStatus>) => void>;
+  timer: ReturnType<typeof setTimeout> | null;
+  due: number;
+  busy: boolean;
+  deadline: number | null;
+  retries: number;
+  candidate: RenewalCandidate | null;
+};
+
 type Attempt = {
+  nextExchangeId: number | null;
   socket: WebSocket | null;
   promise: Promise<void>;
   resolve: () => void;
@@ -161,11 +220,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   readonly #agentHandlers = new Set<(event: AgentEvent) => void>();
   readonly #url: string;
   readonly #projectId: string | undefined;
-  readonly #token: Readonly<SessionTokenResult>;
+  #token: Readonly<SessionTokenResult>;
+  #renewal: Renewal | null = null;
+  #renewalDenied = false;
+  #renewalInstalled = false;
   #attempt: Attempt | null = null;
   #ready: Readonly<CloudReady> | null = null;
   #binding: Readonly<CloudReady> | null = null;
   #authorization: Readonly<CloudAuthorization> | null = null;
+  #remotePause: 'authority_stale' | 'authority_unavailable' | null = null;
   #expired = false;
   #denied = false;
   #terminal: ConnectorError | null = null;
@@ -210,6 +273,329 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       throw new CloudAdmissionError('invalid_request');
     }
   }
+  /**
+   * Explicitly installs renew-only scheduling above consumer lifetimes, waiting
+   * for admission before acquiring authority. Repeated installation returns the
+   * live handle without replacing its callback or clearing denial. Disconnect
+   * retires the handle; a new connection never inherits its policy.
+   * @throws If no installation exists and the callback is not a function.
+   */
+  startRenewal(getSessionToken: GetSessionToken): CloudRenewal {
+    if (this.#renewal) return this.#renewal.handle;
+    if (typeof getSessionToken !== 'function')
+      throw new CloudAdmissionError('invalid_request');
+    const handle: CloudRenewal = Object.freeze({
+      get status() {
+        return owner.status;
+      },
+      subscribe: (handler: (status: Readonly<CloudRenewalStatus>) => void) => {
+        if (this.#renewal === owner) owner.observers.add(handler);
+        return () => {
+          owner.observers.delete(handler);
+        };
+      },
+      stop: () => this.#stopRenewal(owner),
+      resume: () => this.#renewalTick(owner),
+      retry: () => {
+        if (
+          !this.#renewalCurrent(owner) ||
+          this.#denied ||
+          this.#terminal ||
+          owner.status.state !== 'denied'
+        )
+          return;
+        this.#renewalDenied = false;
+        owner.due = Date.now();
+        this.#renewalStatus(owner, { state: 'scheduled' });
+        this.#renewalTick(owner);
+      },
+    });
+    const owner: Renewal = {
+      handle,
+      callback: getSessionToken,
+      attempt: this.#attempt?.admitted ? this.#attempt : null,
+      binding: this.#attempt?.admitted ? this.#ready : null,
+      status: Object.freeze({
+        state: this.#renewalDenied || this.#denied ? 'denied' : 'waiting',
+      }),
+      observers: new Set(),
+      timer: null,
+      due: this.#ready ? this.#ready.expiresAt - 60_000 : Infinity,
+      busy: false,
+      deadline: null,
+      retries: 0,
+      candidate: null,
+    };
+    this.#renewal = owner;
+    this.#renewalInstalled = true;
+    this.#renewalTick(owner);
+    return owner.handle;
+  }
+  #renewalCurrent(owner: Renewal): boolean {
+    return (
+      this.#renewal === owner &&
+      !!owner.attempt &&
+      this.#current(owner.attempt) &&
+      owner.attempt.admitted &&
+      owner.attempt.socket?.readyState === WebSocket.OPEN &&
+      this.#ready?.connectionId === owner.binding?.connectionId &&
+      this.#ready?.lifecycleGeneration === owner.binding?.lifecycleGeneration
+    );
+  }
+  #renewalStatus(owner: Renewal, status: CloudRenewalStatus): void {
+    if (
+      owner.status.state === status.state &&
+      owner.status.error === status.error
+    )
+      return;
+    owner.status = Object.freeze(status);
+    const snapshot = owner.status;
+    notify(
+      owner.observers,
+      snapshot,
+      () => this.#renewal === owner && owner.status === snapshot,
+    );
+  }
+  #stopRenewal(owner: Renewal, error?: 'invalid_request'): void {
+    if (this.#renewal !== owner) return;
+    this.#renewal = null;
+    if (owner.timer !== null) clearTimeout(owner.timer);
+    owner.timer = null;
+    owner.candidate = null;
+    owner.callback = null;
+    owner.attempt = null;
+    owner.binding = null;
+    owner.busy = false;
+    owner.deadline = null;
+    owner.due = Infinity;
+    owner.status = Object.freeze(
+      error ? { state: 'stopped', error } : { state: 'stopped' },
+    );
+    const snapshot = owner.status;
+    notify(owner.observers, snapshot, () => owner.status === snapshot);
+    owner.observers.clear();
+  }
+  #renewalTick(owner: Renewal): void {
+    if (
+      !this.#renewalCurrent(owner) ||
+      this.#denied ||
+      this.#terminal ||
+      this.#renewalDenied
+    )
+      return;
+    this.#authorityError();
+    if (!this.#renewalCurrent(owner)) return;
+    if (owner.timer !== null) clearTimeout(owner.timer);
+    owner.timer = null;
+    if (owner.candidate && owner.candidate.token.expiresAt <= Date.now()) {
+      owner.candidate = null;
+      owner.busy = false;
+      this.#renewalBackoff(owner);
+      return;
+    }
+    if (owner.busy) {
+      if (owner.candidate)
+        this.#armRenewal(owner, owner.candidate.token.expiresAt);
+      return;
+    }
+    if (owner.deadline !== null) {
+      if (Date.now() >= owner.deadline)
+        this.#renewalBackoff(owner, owner.deadline);
+      else this.#armRenewal(owner, owner.deadline);
+      return;
+    }
+    if (owner.candidate) {
+      if (Date.now() >= owner.due) this.#sendReplacement(owner);
+      else this.#armRenewal(owner, owner.due);
+      return;
+    }
+    if (owner.attempt?.nextExchangeId === null) {
+      this.#stopRenewal(owner, 'invalid_request');
+      return;
+    }
+    if (Date.now() < owner.due) {
+      if (owner.status.state !== 'backoff')
+        this.#renewalStatus(owner, { state: 'scheduled' });
+      this.#armRenewal(owner, owner.due);
+      return;
+    }
+    owner.busy = true;
+    this.#renewalStatus(owner, { state: 'acquiring' });
+    if (!this.#renewalCurrent(owner)) return;
+    void this.#acquireRenewal(owner);
+  }
+  #armRenewal(owner: Renewal, deadline: number): void {
+    if (
+      !this.#renewalCurrent(owner) ||
+      this.#denied ||
+      this.#terminal ||
+      this.#renewalDenied
+    )
+      return;
+    if (owner.timer !== null) clearTimeout(owner.timer);
+    const due = Math.min(
+      deadline,
+      owner.candidate?.token.expiresAt ?? Infinity,
+    );
+    if (due <= Date.now()) {
+      this.#renewalTick(owner);
+      return;
+    }
+    owner.timer = setTimeout(
+      () => this.#renewalTick(owner),
+      Math.min(Math.max(1, due - Date.now()), 2_147_483_647),
+    );
+  }
+  #renewalBackoff(owner: Renewal, at = Date.now()): void {
+    owner.deadline = null;
+    owner.due = at + Math.min(1_000 * 2 ** owner.retries, 30_000);
+    owner.retries = Math.min(owner.retries + 1, 5);
+    this.#renewalStatus(owner, { state: 'backoff' });
+    if (!this.#renewalCurrent(owner)) return;
+    if (owner.due <= Date.now()) this.#renewalTick(owner);
+    else this.#armRenewal(owner, owner.due);
+  }
+  #sendReplacement(owner: Renewal): void {
+    const candidate = owner.candidate;
+    const exchange = candidate?.exchange;
+    if (
+      !candidate ||
+      !exchange ||
+      !this.#renewalCurrent(owner) ||
+      this.#denied ||
+      this.#terminal ||
+      this.#renewalDenied
+    )
+      return;
+    if (candidate.token.expiresAt <= Date.now()) {
+      this.#renewalTick(owner);
+      return;
+    }
+    owner.busy = true;
+    this.#renewalStatus(owner, { state: 'pending' });
+    owner.busy = false;
+    if (
+      !this.#renewalCurrent(owner) ||
+      owner.candidate !== candidate ||
+      this.#denied ||
+      this.#terminal ||
+      this.#renewalDenied
+    )
+      return;
+    if (candidate.token.expiresAt <= Date.now()) {
+      this.#renewalTick(owner);
+      return;
+    }
+    owner.deadline = Date.now() + 5_000;
+    try {
+      if (owner.attempt?.socket?.readyState !== WebSocket.OPEN)
+        throw new Error();
+      owner.attempt.socket.send(exchange.raw);
+    } catch {
+      if (this.#renewalCurrent(owner) && owner.candidate === candidate)
+        this.#renewalBackoff(owner);
+      return;
+    }
+    if (this.#renewalCurrent(owner) && owner.candidate === candidate)
+      this.#armRenewal(owner, owner.deadline ?? owner.due);
+  }
+  async #acquireRenewal(owner: Renewal): Promise<void> {
+    let preparing: RenewalCandidate | null = null;
+    try {
+      const token = await prepareSessionToken(
+        { operation: 'renew', sessionId: this.#token.sessionId },
+        (request) => {
+          if (!this.#renewalCurrent(owner) || !owner.callback)
+            throw new Error();
+          return owner.callback(request);
+        },
+      );
+      if (!this.#renewalCurrent(owner) || this.#denied) return;
+      if (token.expiresAt <= Date.now()) throw new Error();
+      if (
+        token.token === this.#token.token &&
+        token.expiresAt === this.#token.expiresAt
+      )
+        throw new SessionTokenError('temporary_failure');
+      const binding = owner.binding;
+      const attempt = owner.attempt;
+      if (!binding || !attempt) return;
+      const reservation = reserveReplacementExchangeId(attempt.nextExchangeId);
+      if (!reservation) {
+        this.#stopRenewal(owner, 'invalid_request');
+        return;
+      }
+      attempt.nextExchangeId = reservation.next;
+      const exchangeId = reservation.exchangeId;
+      preparing = Object.freeze({ token, exchangeId, exchange: null });
+      owner.candidate = preparing;
+      this.#armRenewal(owner, token.expiresAt);
+      if (
+        !this.#renewalCurrent(owner) ||
+        owner.candidate !== preparing ||
+        this.#denied
+      )
+        return;
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(
+          JSON.stringify([binding.connectionId, token.sessionId, token.token]),
+        ),
+      );
+      if (
+        !this.#renewalCurrent(owner) ||
+        this.#denied ||
+        owner.candidate !== preparing
+      )
+        return;
+      if (token.expiresAt <= Date.now()) {
+        this.#renewalTick(owner);
+        return;
+      }
+      const replacementId = btoa(String.fromCharCode(...new Uint8Array(digest)))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      const raw = JSON.stringify({
+        type: 'runtime.token.replace',
+        protocol: 'session-token-v1',
+        sessionId: token.sessionId,
+        connectionId: binding.connectionId,
+        exchangeId,
+        replacementId,
+        token: token.token,
+      });
+      owner.candidate = Object.freeze({
+        token,
+        exchangeId,
+        exchange: Object.freeze({ replacementId, raw }),
+      });
+      owner.busy = false;
+      this.#sendReplacement(owner);
+    } catch (error) {
+      if (
+        !this.#renewalCurrent(owner) ||
+        this.#denied ||
+        this.#terminal ||
+        (preparing && owner.candidate !== preparing)
+      )
+        return;
+      if (preparing) owner.candidate = null;
+      owner.busy = false;
+      const sanitized = sanitizeSessionTokenError(error, 'renew');
+      if (!this.#renewalCurrent(owner) || this.#denied || this.#terminal)
+        return;
+      if (
+        sanitized.code === 'temporary_failure' ||
+        sanitized.code === 'outcome_unknown'
+      )
+        this.#renewalBackoff(owner);
+      else {
+        this.#renewalDenied = true;
+        this.#renewalStatus(owner, { state: 'denied', error: sanitized.code });
+      }
+    }
+  }
   /** Current token-free native admission metadata, or null before/after admission. */
   get ready(): Readonly<CloudReady> | null {
     return this.#ready;
@@ -250,6 +636,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       reject = fail;
     });
     const attempt: Attempt = {
+      nextExchangeId: 1,
       socket: null,
       promise,
       resolve,
@@ -307,6 +694,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Retires local ownership and pending admission; this is not remote termination/vacancy evidence. */
   async disconnect(): Promise<void> {
+    if (this.#renewal) this.#stopRenewal(this.#renewal);
     const attempt = this.#attempt;
     if (attempt)
       this.#fail(
@@ -680,6 +1068,18 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         control.connectionId !== this.#ready?.connectionId
       )
         return;
+      if (control.type === 'runtime.token.replaced') {
+        if (!isReplacementAck(value) || !this.#renewalInstalled)
+          this.#fail(attempt, new CloudAdmissionError('invalid_request'));
+        else this.#replacementAck(attempt, value);
+        return;
+      }
+      if (control.type === 'runtime.token.replacement-rejected') {
+        if (!isReplacementRejection(value) || !this.#renewalInstalled)
+          this.#fail(attempt, new CloudAdmissionError('invalid_request'));
+        else this.#replacementRejected(attempt, value);
+        return;
+      }
       if (!isAuthorization(value)) {
         this.#fail(attempt, new CloudAdmissionError('invalid_request'));
         return;
@@ -688,8 +1088,19 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       if (value.state === 'denied') {
         this.#denied = true;
         this.#terminal = new CloudAdmissionError('denied');
+        const owner = this.#renewal;
+        if (owner) {
+          if (owner.timer !== null) clearTimeout(owner.timer);
+          owner.timer = null;
+          owner.candidate = null;
+          owner.callback = null;
+          owner.deadline = null;
+          this.#renewalStatus(owner, { state: 'denied', error: 'denied' });
+        }
         this.#setAuthorization({ state: 'denied', reason: 'denied' });
       } else {
+        if (value.state === 'active') this.#remotePause = null;
+        else if (value.reason !== 'expired') this.#remotePause = value.reason;
         if (value.reason === 'expired') this.#expired = true;
         if (this.#authorityError()) return;
         this.#setAuthorization(
@@ -701,6 +1112,96 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       return;
     }
     this.#application(attempt, raw);
+  }
+  #replacementRejected(attempt: Attempt, value: ReplacementRejection): void {
+    const owner = this.#renewal;
+    const candidate = owner?.candidate;
+    if (
+      !owner ||
+      !candidate ||
+      !this.#renewalCurrent(owner) ||
+      this.#denied ||
+      this.#terminal ||
+      this.#renewalDenied ||
+      value.sessionId !== this.#token.sessionId ||
+      value.connectionId !== owner.binding?.connectionId ||
+      value.exchangeId !== candidate.exchangeId ||
+      value.replacementId !== candidate.exchange?.replacementId
+    )
+      return;
+    if (candidate.token.expiresAt <= Date.now()) {
+      this.#renewalTick(owner);
+      return;
+    }
+    if (value.code === 'invalid_request') {
+      this.#fail(attempt, new CloudAdmissionError('invalid_request'));
+      return;
+    }
+    if (value.code === 'denied') {
+      owner.candidate = null;
+      owner.deadline = null;
+      if (owner.timer !== null) clearTimeout(owner.timer);
+      owner.timer = null;
+      this.#renewalDenied = true;
+      this.#renewalStatus(owner, { state: 'denied', error: 'denied' });
+      return;
+    }
+    if (value.code === 'temporary_failure' && owner.deadline === null) return;
+    if (value.code !== 'temporary_failure') owner.candidate = null;
+    this.#renewalBackoff(owner);
+  }
+  #replacementAck(attempt: Attempt, value: ReplacementAck): void {
+    const owner = this.#renewal;
+    const candidate = owner?.candidate;
+    const current = this.#ready;
+    if (
+      !owner ||
+      !candidate ||
+      !current ||
+      !this.#renewalCurrent(owner) ||
+      this.#denied ||
+      this.#terminal ||
+      this.#renewalDenied
+    )
+      return;
+    if (
+      value.projectId !== current.projectId ||
+      value.sessionId !== current.sessionId ||
+      value.connectionId !== current.connectionId ||
+      value.exchangeId !== candidate.exchangeId ||
+      value.replacementId !== candidate.exchange?.replacementId ||
+      value.expiresAt !== candidate.token.expiresAt ||
+      value.lifecycleGeneration !== current.lifecycleGeneration ||
+      value.bindingRevision < current.bindingRevision ||
+      value.tokenGeneration < current.tokenGeneration
+    )
+      return;
+    if (candidate.token.expiresAt <= Date.now()) {
+      this.#renewalTick(owner);
+      return;
+    }
+    if (owner.timer !== null) clearTimeout(owner.timer);
+    owner.timer = null;
+    owner.candidate = null;
+    owner.deadline = null;
+    owner.retries = 0;
+    this.#token = candidate.token;
+    this.#ready = Object.freeze({
+      ...current,
+      bindingRevision: value.bindingRevision,
+      tokenGeneration: value.tokenGeneration,
+      expiresAt: value.expiresAt,
+    });
+    this.#binding = this.#ready;
+    this.#expired = false;
+    if (attempt.expiryTimer !== null) clearTimeout(attempt.expiryTimer);
+    this.#scheduleExpiry(attempt);
+    owner.due = value.expiresAt - 60_000;
+    if (this.#remotePause)
+      this.#setAuthorization({ state: 'paused', reason: this.#remotePause });
+    else if (this.#authorization?.reason === 'expired')
+      this.#setAuthorization({ state: 'active', reason: 'valid' });
+    if (this.#renewalCurrent(owner)) this.#renewalTick(owner);
   }
   #receive(attempt: Attempt, raw: unknown): void {
     if (!this.#current(attempt)) return;
@@ -758,6 +1259,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         return;
       }
       this.#ready = Object.freeze({ ...value });
+      this.#remotePause = null;
       this.#setAuthorization({ state: 'active', reason: 'valid' });
       if (!this.#current(attempt)) return;
       const finalExpiry = this.#authorityError();
@@ -773,6 +1275,13 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
       attempt.bootstrapTimer = null;
       attempt.resolve();
+      const owner = this.#renewal;
+      if (owner && !owner.attempt) {
+        owner.attempt = attempt;
+        owner.binding = this.#ready;
+        owner.due = this.#token.expiresAt - 60_000;
+        this.#renewalTick(owner);
+      }
     } catch {
       this.#fail(attempt, new CloudAdmissionError('invalid_request'));
     }
@@ -781,6 +1290,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     if (!this.#current(attempt)) return;
     this.#attempt = null;
     this.#ready = null;
+    if (this.#renewal) this.#stopRenewal(this.#renewal);
     if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
     if (attempt.expiryTimer !== null) clearTimeout(attempt.expiryTimer);
     if (error instanceof CloudAdmissionError && error.code === 'denied') {
@@ -899,6 +1409,82 @@ function isReady(value: unknown): value is CloudReady {
     positive(value.tokenGeneration) &&
     positive(value.expiresAt) &&
     typeof value.resume === 'boolean'
+  );
+}
+type ReplacementAck = Omit<CloudReady, 'type' | 'resume'> & {
+  type: 'runtime.token.replaced';
+  exchangeId: string;
+  replacementId: string;
+};
+function isReplacementAck(value: unknown): value is ReplacementAck {
+  return (
+    strictKeys(value, [
+      'type',
+      'protocol',
+      'projectId',
+      'sessionId',
+      'lifecycleGeneration',
+      'connectionId',
+      'exchangeId',
+      'replacementId',
+      'bindingRevision',
+      'tokenGeneration',
+      'expiresAt',
+    ]) &&
+    value.type === 'runtime.token.replaced' &&
+    value.protocol === 'session-token-v1' &&
+    identifier(value.projectId) &&
+    typeof value.sessionId === 'string' &&
+    value.sessionId.trim().length > 0 &&
+    identifier(value.connectionId) &&
+    typeof value.replacementId === 'string' &&
+    /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value.replacementId) &&
+    positive(value.lifecycleGeneration) &&
+    positive(value.bindingRevision) &&
+    positive(value.tokenGeneration) &&
+    positive(value.expiresAt) &&
+    isReplacementExchangeId(value.exchangeId)
+  );
+}
+type ReplacementRejection = {
+  sessionId: string;
+  connectionId: string;
+  exchangeId: string;
+  replacementId: string;
+  code:
+    | 'denied'
+    | 'temporary_failure'
+    | 'superseded'
+    | 'expired'
+    | 'invalid_request';
+};
+function isReplacementRejection(value: unknown): value is ReplacementRejection {
+  return (
+    strictKeys(value, [
+      'type',
+      'protocol',
+      'sessionId',
+      'connectionId',
+      'exchangeId',
+      'replacementId',
+      'code',
+    ]) &&
+    value.type === 'runtime.token.replacement-rejected' &&
+    value.protocol === 'session-token-v1' &&
+    typeof value.sessionId === 'string' &&
+    value.sessionId.trim().length > 0 &&
+    identifier(value.connectionId) &&
+    typeof value.replacementId === 'string' &&
+    /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value.replacementId) &&
+    isReplacementExchangeId(value.exchangeId) &&
+    typeof value.code === 'string' &&
+    [
+      'denied',
+      'temporary_failure',
+      'superseded',
+      'expired',
+      'invalid_request',
+    ].includes(value.code)
   );
 }
 function isRejection(
