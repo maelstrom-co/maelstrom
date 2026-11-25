@@ -94,6 +94,7 @@ async function explicitIntent(sessionId = 'caller-session') {
   const connector = () => {
     const value = new CloudConnector({
       url: 'ws://127.0.0.1/connect',
+      projectId: 'project-1',
       sessionId,
       sessionToken: authority,
     });
@@ -166,6 +167,66 @@ describe('Provider Cloud admission', () => {
     }
     const view = render(<Application />);
     fireEvent.click(view.getByText('Create explicitly'));
+    await waitFor(() =>
+      expect(view.getByRole('alert').textContent).toBe(
+        'Explicit session creation did not produce usable authority.',
+      ),
+    );
+    expect(callback).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+  });
+
+  it('requires native public project configuration before explicit preparation or dialing', async () => {
+    const callback = mock(async () => ({
+      sessionId: 'caller-session',
+      token: 'A'.repeat(43),
+      expiresAt: Date.now() + 300_000,
+    }));
+    function Application({ projectId }: { projectId?: string }) {
+      const prepared = useRef<ReturnType<typeof prepareSessionToken> | null>(
+        null,
+      );
+      const [failure, setFailure] = useState<string | null>(null);
+      async function createExplicitly() {
+        if (prepared.current) return;
+        try {
+          if (
+            typeof projectId !== 'string' ||
+            projectId.trim().length === 0 ||
+            projectId.length > 256
+          )
+            throw new Error('Public Cloud project configuration is required.');
+          const intent = prepareSessionToken(
+            { operation: 'create', sessionId: 'caller-session' },
+            callback,
+          );
+          prepared.current = intent;
+          const authority = await intent;
+          connectors.push(
+            new CloudConnector({
+              url: 'ws://127.0.0.1/connect',
+              projectId,
+              sessionId: 'caller-session',
+              sessionToken: authority,
+            }),
+          );
+        } catch {
+          setFailure(
+            'Explicit session creation did not produce usable authority.',
+          );
+        }
+      }
+      return (
+        <>
+          <button type="button" onClick={createExplicitly}>
+            Create native session
+          </button>
+          {failure && <p role="alert">{failure}</p>}
+        </>
+      );
+    }
+    const view = render(<Application />);
+    fireEvent.click(view.getByText('Create native session'));
     await waitFor(() =>
       expect(view.getByRole('alert').textContent).toBe(
         'Explicit session creation did not produce usable authority.',

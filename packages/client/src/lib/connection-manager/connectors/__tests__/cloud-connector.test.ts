@@ -138,6 +138,225 @@ const agentFrame = () =>
   });
 
 describe('CloudConnector routing', () => {
+  test.each([
+    {
+      label: 'ASCII controls and quoting',
+      identity: 'a"\\\b\f\n\r\t',
+      ascii: '"a\\"\\\\\\b\\f\\n\\r\\t"',
+    },
+    {
+      label: 'DEL and non-ASCII units',
+      identity: '~\u007f\u0080é雪',
+      ascii: '"~\\u007f\\u0080\\u00e9\\u96ea"',
+    },
+    {
+      label: 'paired and lone surrogates',
+      identity: '😀\ud800X\udfff',
+      ascii: '"\\ud83d\\ude00\\ud800X\\udfff"',
+    },
+    {
+      label: 'literal percent sequences and query delimiters',
+      identity: ' %2F%252F+&=?#%22 ',
+      ascii: '" %2F%252F+&=?#%22 "',
+    },
+    {
+      label: 'retained whitespace',
+      identity: ' \tname\r\n ',
+      ascii: '" \\tname\\r\\n "',
+    },
+    {
+      label: 'decomposed Unicode without normalization',
+      identity: 'e\u0301',
+      ascii: '"e\\u0301"',
+    },
+  ])(
+    'preserves $label using one URL decode and one JSON parse for both routing identities',
+    async ({ identity, ascii }) => {
+      const connector = create({
+        projectId: identity,
+        sessionId: identity,
+        sessionToken: { ...token(), sessionId: identity },
+      });
+      const pending = connector.connect(SessionId(identity));
+      const query = new URL(socket().url).searchParams;
+      expect([...query.keys()]).toEqual(['projectId', 'sessionId']);
+      for (const key of ['projectId', 'sessionId']) {
+        expect(query.getAll(key)).toEqual([ascii]);
+        expect(JSON.parse(query.get(key)!)).toBe(identity);
+      }
+      socket().emitOpen();
+      expect(JSON.parse(socket().sent[0] as string).sessionId).toBe(identity);
+      socket().emitJson(ready({ projectId: identity, sessionId: identity }));
+      await pending;
+    },
+  );
+
+  test('counts non-ASCII routing expansion at the inclusive target budget without changing the independent bootstrap budget', async () => {
+    const sessionId = '雪'.repeat(1018) + 'x'.repeat(5);
+    const connector = create({
+      projectId: 'p',
+      sessionId,
+      sessionToken: { ...token(), sessionId },
+    });
+    const pending = connector.connect(SessionId(sessionId));
+    const url = new URL(socket().url);
+    expect(new TextEncoder().encode(url.pathname + url.search).byteLength).toBe(
+      8192,
+    );
+    socket().emitOpen();
+    expect(
+      new TextEncoder().encode(socket().sent[0] as string).byteLength,
+    ).toBeLessThanOrEqual(4096);
+    socket().emitJson(ready({ projectId: 'p', sessionId }));
+    await pending;
+    expect(() =>
+      create({
+        projectId: 'p',
+        sessionId: sessionId + 'x',
+        sessionToken: { ...token(), sessionId: sessionId + 'x' },
+      }),
+    ).toThrow('Invalid session admission.');
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  test.each(['', ' ', '\n', 'p'.repeat(257), null, 7, {}])(
+    'rejects invalid project configuration before dialing without exposing input',
+    (projectId) => {
+      let error: unknown;
+      try {
+        create({ projectId: projectId as string });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toMatchObject({
+        code: 'invalid_request',
+        message: 'Invalid session admission.',
+        retryable: false,
+      });
+      expect((error as Error).cause).toBeUndefined();
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    },
+  );
+
+  test.each([
+    '?projectId=%22p%22&sessionId=%22thread-1%22',
+    '?projectId=%22p%22&projectId=%22q%22&sessionId=%22thread-1%22',
+    '?unknown=value',
+    '?%70rojectId=%22p%22&sessionId=%22thread-1%22',
+    '?projectId=%2522p%2522&sessionId=%2522thread-1%2522',
+    '?projectId=%22p%22%26sessionId%3D%22other%22',
+    '?token=raw-secret',
+  ])(
+    'rejects caller query rather than decoding or merging it before dial',
+    (query) => {
+      expect(() =>
+        create({
+          url: 'wss://runtime.example/connect' + query,
+          projectId: 'project-1',
+        }),
+      ).toThrow('Invalid session admission.');
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    },
+  );
+
+  test('sanitizes routing encoding failure before dialing', () => {
+    const encode = spyOn(
+      URLSearchParams.prototype,
+      'toString',
+    ).mockImplementation(() => {
+      throw new Error('raw-routing-secret');
+    });
+    try {
+      let error: unknown;
+      try {
+        create({ projectId: 'project-1' });
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toMatchObject({
+        code: 'invalid_request',
+        message: 'Invalid session admission.',
+        retryable: false,
+      });
+      expect((error as Error).cause).toBeUndefined();
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  test('sanitizes a throwing project getter before dialing', () => {
+    let error: unknown;
+    try {
+      new CloudConnector({
+        url: 'wss://runtime.example/connect',
+        sessionId: 'thread-1',
+        sessionToken: token(),
+        get projectId(): string {
+          throw new Error('raw-project-secret');
+        },
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toMatchObject({
+      code: 'invalid_request',
+      message: 'Invalid session admission.',
+      retryable: false,
+    });
+    expect((error as Error).cause).toBeUndefined();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+
+  test('accepts the existing 256-unit project limit without extending it to session identity', async () => {
+    const projectId = 'p'.repeat(256);
+    const sessionId = 's'.repeat(257);
+    const connector = create({
+      projectId,
+      sessionId,
+      sessionToken: { ...token(), sessionId },
+    });
+    const pending = connector.connect(SessionId(sessionId));
+    socket().emitOpen();
+    socket().emitJson(ready({ projectId, sessionId }));
+    await pending;
+    expect(connector.ready?.projectId).toBe(projectId);
+    expect(connector.ready?.sessionId).toBe(sessionId);
+  });
+
+  test('snapshots public project configuration and its encoded target independently of mutable options', async () => {
+    const options = {
+      url: 'wss://runtime.example/connect',
+      projectId: ' project-1 ',
+      sessionId: 'thread-1',
+      sessionToken: token(),
+    };
+    const connector = new CloudConnector(options);
+    connectors.push(connector);
+    options.projectId = 'different-project';
+    options.url = 'wss://other.example/connect';
+    const pending = connector.connect(SessionId('thread-1'));
+    expect(socket().url).toBe(
+      'wss://runtime.example/connect?projectId=%22+project-1+%22&sessionId=%22thread-1%22',
+    );
+    socket().emitOpen();
+    socket().emitJson(ready({ projectId: ' project-1 ' }));
+    await pending;
+    expect(connector.ready?.projectId).toBe(' project-1 ');
+  });
+
+  test('preserves query-free compatibility when project configuration is omitted or explicitly undefined', async () => {
+    for (const options of [{}, { projectId: undefined }]) {
+      const connector = create(options);
+      const pending = connector.connect(SessionId('thread-1'));
+      expect(socket().url).toBe('wss://runtime.example/connect');
+      socket().emitOpen();
+      socket().emitJson(ready({ projectId: 'server-assigned-project' }));
+      await pending;
+      await connector.disconnect();
+    }
+  });
+
   test('rejects ready from a project other than the configured routing scope', async () => {
     const connector = create({ projectId: 'project-1' });
     const pending = connector
@@ -865,7 +1084,10 @@ describe('CloudConnector recovery and ownership', () => {
         { sessionId: 'thread-1', operation: 'create' },
         callback,
       );
-      const connector = create({ sessionToken: retained });
+      const connector = create({
+        projectId: 'project-1',
+        sessionToken: retained,
+      });
       const manager = new ConnectionManager(connector, {
         sessionId: SessionId('thread-1'),
         maxRetries: 3,
@@ -882,6 +1104,10 @@ describe('CloudConnector recovery and ownership', () => {
         await clock.tickAsync(20);
         const next = socket();
         expect(next).not.toBe(first);
+        expect(next.url).toBe(first.url);
+        expect(new URL(next.url).searchParams.get('projectId')).toBe(
+          '"project-1"',
+        );
         next.emitOpen();
         expect(next.sent).toEqual(first.sent);
         next.emitJson(ready({ connectionId: 'connection-2' }));

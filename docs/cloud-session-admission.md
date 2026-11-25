@@ -19,10 +19,12 @@ const m = createMaelstrom({ vessels: [] });
 
 function Application({
   sessionId,
+  projectId,
   runtimeUrl,
   getSessionToken,
 }: {
   sessionId: string;
+  projectId: string;
   runtimeUrl: string;
   getSessionToken: GetSessionToken;
 }) {
@@ -39,6 +41,13 @@ function Application({
     // Capture the customer's exact ID for this intent, without normalization.
     const requestedId = sessionId;
     try {
+      if (
+        typeof projectId !== 'string' ||
+        projectId.trim().length === 0 ||
+        projectId.length > 256
+      ) {
+        throw new Error('Public Cloud project configuration is required.');
+      }
       const intent = prepareSessionToken(
         { operation: 'create', sessionId: requestedId },
         getSessionToken,
@@ -49,6 +58,7 @@ function Application({
         sessionId: requestedId,
         connector: new CloudConnector({
           url: runtimeUrl,
+          projectId,
           sessionId: requestedId,
           sessionToken: authority,
         }),
@@ -78,6 +88,14 @@ function Application({
 }
 ```
 
+For native Cloud admission, obtain `projectId` and the query-free `/connect`
+`runtimeUrl` from explicit public application configuration. For example, the
+customer backend reads the authenticated application's authorized Cloud project
+association and returns only its public project ID and runtime base URL to the
+application. Do not expose the entire lifecycle/original-operation binding or
+project key. A caller-provided project hint is not authorization; the backend
+must independently authorize the session against that association.
+
 The backend callback keeps the application-owned project key server-side and
 returns only `{ sessionId, token, expiresAt }`. The returned ID must exactly match
 the request. Pass that same caller ID to the Provider. Cloud admission refuses an
@@ -97,6 +115,41 @@ gates still apply immediately after restoration, even before a delayed timer
 runs. Paused authorization does not mean a vacant slot. Retry is transport-only;
 no chart request, history request, voice/text input, or assistant mutation is
 replayed. This admission example submits no work and enables no text execution.
+
+## Routing metadata and compatibility
+
+The connector snapshots optional `projectId` configuration. Native Cloud ingress
+requires it: the example validates it before preparation, and native integration
+must not dial without it. Omission remains source/API-compatible for general
+query-free CloudConnector consumers, but the native admission server has **no
+route-less fallback**. Do not infer native interoperability from that legacy
+transport behavior.
+
+Always supply an absolute, query-free `/connect` base URL: WSS, or WS only for
+parsed loopback hosts. Caller query parameters, credentials and fragments remain
+invalid. The SDK alone generates exactly `projectId` and `sessionId` parameters,
+using canonical ASCII_JSON strings followed by URLSearchParams encoding. It
+preserves exact UTF-16 identities, including whitespace and lone surrogates;
+consumers must not percent-decode twice, normalize IDs or build their own query.
+The encoded `/connect?...` request target is limited to 8192 UTF-8 bytes inclusive,
+independently of the 4096-byte first authentication frame and fixed 5000-ms
+bootstrap deadline. Invalid local config/encoding/target size fails with sanitized,
+nonretryable `invalid_request` before dialing; native HTTP upgrade rejection does
+not guarantee a canonical admission error code in a browser.
+
+Only the noncredential resource IDs appear in the routing URL. The token remains
+exclusively in the first authentication frame, never in URL/cookie/subprotocol
+configuration. Native CP authority must match routing and frame scope, and the
+connector rejects a ready receipt for a different configured project. Neither a
+matching hint nor a ready receipt proves ongoing server authority freshness.
+
+**URL privacy:** project/session IDs can identify resources and may appear in
+platform/proxy/browser URL logs. Do not log full URLs, targets, these IDs, bearer
+authority or raw errors. Configure request logging and browser/network captures
+to omit/redact routing metadata; SDK fixed-message errors alone cannot suppress
+platform logs. Local deterministic tests use synthetic identifiers with network
+blocked and no real browser capture. Deployment/platform logging exposure must
+be assessed separately; universal absence is not promised.
 
 After a full reload the in-memory promise is gone. Render an idle explicit-action
 UI, not a mount effect that calls the backend again. Do not store the token in
