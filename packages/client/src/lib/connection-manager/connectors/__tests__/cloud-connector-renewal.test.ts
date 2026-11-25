@@ -116,6 +116,81 @@ async function firstReplacement(
   return { connector, getSessionToken, handle, ws };
 }
 
+test('same-function disconnect re-registration receives the committed receipt only once', async () => {
+  const { connector, ws } = await firstReplacement();
+  const handler = mock();
+  let unsubscribe = connector.subscribe(handler);
+  let replayedDuringAuthorization = 0;
+  connector.subscribeAuthorization((value) => {
+    if (value.state !== 'denied') return;
+    unsubscribe();
+    unsubscribe = connector.subscribe(handler);
+    replayedDuringAuthorization = handler.mock.calls.length;
+  });
+  ws.emitClose(4403);
+  expect(replayedDuringAuthorization).toBe(1);
+  expect(handler).toHaveBeenCalledTimes(1);
+  expect(handler.mock.calls[0]?.[0]).toMatchObject({
+    type: 'disconnected',
+    retryable: false,
+  });
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toMatchObject({
+    code: 'denied',
+    retryable: false,
+  });
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  unsubscribe();
+});
+
+test('same active disconnect function replay replaces its pending captured registration', async () => {
+  const { connector, ws } = await firstReplacement();
+  const handler = mock();
+  const unchanged = mock();
+  connector.subscribe(handler);
+  connector.subscribe(unchanged);
+  let replayedDuringAuthorization = 0;
+  connector.subscribeAuthorization((value) => {
+    if (value.state !== 'denied') return;
+    connector.subscribe(handler);
+    replayedDuringAuthorization = handler.mock.calls.length;
+  });
+  ws.emitClose(4403);
+  expect(replayedDuringAuthorization).toBe(1);
+  expect(handler).toHaveBeenCalledTimes(1);
+  expect(unchanged).toHaveBeenCalledTimes(1);
+  expect(handler.mock.calls[0]?.[0]).toBe(unchanged.mock.calls[0]?.[0]);
+});
+
+test('disconnect registration preserves deduplication, unsubscription and explicit receipt replay', async () => {
+  const { connector, ws } = await firstReplacement();
+  const repeated = mock();
+  const removed = mock();
+  const retained = mock();
+  const unsubscribe = connector.subscribe(repeated);
+  connector.subscribe(repeated);
+  const remove = connector.subscribe(removed);
+  connector.subscribe(retained);
+  remove();
+  ws.emitClose(1013);
+  expect(repeated).toHaveBeenCalledTimes(1);
+  expect(removed).not.toHaveBeenCalled();
+  expect(retained).toHaveBeenCalledTimes(1);
+  unsubscribe();
+  const late = mock();
+  connector.subscribe(late);
+  expect(late).toHaveBeenCalledTimes(1);
+  const next = await admit(connector, { connectionId: 'connection-2' });
+  next.emitClose(1013);
+  expect(repeated).toHaveBeenCalledTimes(1);
+  expect(removed).not.toHaveBeenCalled();
+  expect(retained).toHaveBeenCalledTimes(2);
+  expect(late).toHaveBeenCalledTimes(2);
+  connector.subscribe(repeated);
+  expect(repeated).toHaveBeenCalledTimes(2);
+  connector.subscribe(repeated);
+  expect(repeated).toHaveBeenCalledTimes(3);
+});
+
 test('terminal replacement failure is committed before a stopped observer reconnects', async () => {
   const { connector, ws, handle } = await firstReplacement();
   const disconnected = mock();

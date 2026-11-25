@@ -234,7 +234,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   #terminal: ConnectorError | null = null;
   #lastDisconnect: Extract<ConnectorEvent, { type: 'disconnected' }> | null =
     null;
-  #handlers = new Set<(event: ConnectorEvent) => void>();
+  #handlers = new Map<(event: ConnectorEvent) => void, symbol>();
   #authorizationHandlers = new Set<
     (authorization: Readonly<CloudAuthorization>) => void
   >();
@@ -623,7 +623,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Replays only a current transport disconnect across the readiness/subscription handoff gap. */
   subscribe(handler: (event: ConnectorEvent) => void): Unsubscribe {
-    this.#handlers.add(handler);
+    this.#handlers.set(handler, Symbol());
     if (this.#lastDisconnect) notify(new Set([handler]), this.#lastDisconnect);
     return () => {
       this.#handlers.delete(handler);
@@ -1330,14 +1330,14 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       /* Native close errors carry no authority evidence. */
     }
     if (event) {
-      for (const handler of handlers) {
+      for (const [handler, registration] of handlers) {
         notify(
           new Set([handler]),
           event,
           () =>
             this.#lastDisconnect === event &&
             this.#attempt === null &&
-            this.#handlers.has(handler),
+            this.#handlers.get(handler) === registration,
         );
       }
     }
