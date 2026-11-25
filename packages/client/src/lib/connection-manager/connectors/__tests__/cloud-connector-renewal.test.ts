@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import {
   AGENT_WIRE_VERSION,
   AgentEventMessage,
+  HistoryResponseMessage,
   MessageId,
   RunId,
   SessionId,
@@ -12,6 +13,7 @@ import FakeTimers from '@sinonjs/fake-timers';
 
 import {
   CloudConnector,
+  CloudAdmissionError,
   SessionTokenError,
   type GetSessionToken,
 } from '../../../../index.js';
@@ -113,6 +115,209 @@ async function firstReplacement(
   expect(ws.sent).toHaveLength(2);
   return { connector, getSessionToken, handle, ws };
 }
+
+test('terminal replacement failure is committed before a stopped observer reconnects', async () => {
+  const { connector, ws, handle } = await firstReplacement();
+  const disconnected = mock();
+  connector.subscribe(disconnected);
+  let reconnect: Promise<unknown> | undefined;
+  handle.subscribe((status) => {
+    if (status.state === 'stopped') {
+      reconnect = connector.connect(SessionId('thread-1')).then(
+        () => 'connected',
+        (error: unknown) => error,
+      );
+    }
+  });
+  ws.emitJson(rejection('invalid_request'));
+  const reentrant = FakeWebSocket.instances.at(-1)!;
+  if (reentrant !== ws) {
+    reentrant.emitOpen();
+    reentrant.emitJson(ready({ connectionId: 'connection-2' }));
+  }
+  expect(reconnect).toBeDefined();
+  const outcome = await reconnect;
+  expect({
+    outcome:
+      outcome instanceof CloudAdmissionError
+        ? { code: outcome.code, retryable: outcome.retryable }
+        : outcome,
+    sockets: FakeWebSocket.instances.length,
+    disconnects: disconnected.mock.calls.map((call) => call[0]),
+  }).toEqual({
+    outcome: { code: 'invalid_request', retryable: false },
+    sockets: 1,
+    disconnects: [
+      {
+        type: 'disconnected',
+        clean: false,
+        message: 'Invalid session admission.',
+        retryable: false,
+      },
+    ],
+  });
+  const late = mock();
+  connector.subscribe(late);
+  expect(late).toHaveBeenCalledTimes(1);
+  expect(late.mock.calls[0]?.[0]).toBe(disconnected.mock.calls[0]?.[0]);
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toMatchObject({
+    code: 'invalid_request',
+    retryable: false,
+  });
+});
+
+test('retryable failure publishes retirement before a stopped observer starts a new attempt', async () => {
+  const { connector, ws: old, handle } = await firstReplacement();
+  const disconnected = mock();
+  connector.subscribe(disconnected);
+  const previous = connector
+    .getHistory(SessionId('thread-1'))
+    .catch((error: unknown) => error);
+  const fresh = mock(async () => candidate());
+  let reconnect: Promise<void> | undefined;
+  let history: Promise<unknown> | undefined;
+  let next: FakeWebSocket | undefined;
+  let nextRenewal: ReturnType<CloudConnector['startRenewal']> | undefined;
+  handle.subscribe((status) => {
+    if (status.state !== 'stopped') return;
+    reconnect = connector.connect(SessionId('thread-1'));
+    next = FakeWebSocket.instances.at(-1)!;
+    next.emitOpen();
+    next.emitJson(ready({ connectionId: 'connection-2' }));
+    nextRenewal = connector.startRenewal(fresh);
+    history = connector
+      .getHistory(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+  });
+  old.onerror?.();
+  await reconnect;
+  expect(await previous).toBeInstanceOf(Error);
+  expect(disconnected).toHaveBeenCalledTimes(1);
+  expect(disconnected.mock.calls[0]?.[0]).toMatchObject({
+    type: 'disconnected',
+    retryable: true,
+  });
+  expect(connector.ready?.connectionId).toBe('connection-2');
+  const late = mock();
+  connector.subscribe(late);
+  expect(late).not.toHaveBeenCalled();
+  old.emitClose(4400);
+  old.emitJson(ack());
+  expect(connector.ready?.connectionId).toBe('connection-2');
+  await clock.tickAsync(0);
+  for (let i = 0; i < 100 && next?.sent.length !== 3; i++) await Bun.sleep(1);
+  expect(fresh).toHaveBeenCalledTimes(1);
+  expect(nextRenewal?.status.state).toBe('pending');
+  const request = next!.sent
+    .map((raw) => JSON.parse(raw as string))
+    .find((frame) => frame.type === 'client.history.get');
+  expect(request).toBeDefined();
+  next!.onmessage?.({
+    data: encodeEnvelope(
+      HistoryResponseMessage({ requestId: MessageId(request.id), entries: [] }),
+    ),
+  });
+  expect(await history).toEqual([]);
+  expect(late).not.toHaveBeenCalled();
+  expect(FakeWebSocket.instances).toHaveLength(2);
+});
+
+test('synchronous retired-socket close reentry cannot overwrite a newer attempt or renewal owner', async () => {
+  const { connector, ws: old, handle } = await firstReplacement();
+  const stopped = mock();
+  handle.subscribe(stopped);
+  const fresh = mock(async () => candidate());
+  let reconnect: Promise<void> | undefined;
+  let next: FakeWebSocket | undefined;
+  let nextRenewal: ReturnType<CloudConnector['startRenewal']> | undefined;
+  spyOn(old, 'close').mockImplementationOnce(() => {
+    old.emitClose(1000);
+    reconnect = connector.connect(SessionId('thread-1'));
+    next = FakeWebSocket.instances.at(-1)!;
+    next.emitOpen();
+    next.emitJson(ready({ connectionId: 'connection-2' }));
+    nextRenewal = connector.startRenewal(fresh);
+    throw new Error('synthetic close failure');
+  });
+  old.onerror?.();
+  await reconnect;
+  expect(stopped).toHaveBeenCalledTimes(1);
+  expect(stopped.mock.calls[0]?.[0]).toEqual({ state: 'stopped' });
+  const late = mock();
+  connector.subscribe(late);
+  expect(late).not.toHaveBeenCalled();
+  await clock.tickAsync(0);
+  for (let i = 0; i < 100 && next?.sent.length !== 2; i++) await Bun.sleep(1);
+  expect(nextRenewal?.status.state).toBe('pending');
+  expect(nextRenewal).toBe(connector.startRenewal(fresh));
+  expect(fresh).toHaveBeenCalledTimes(1);
+  old.emitClose(4403);
+  expect(connector.ready?.connectionId).toBe('connection-2');
+  expect(connector.authorization?.state).toBe('active');
+  await connector.addAssistantMessage({
+    message: 'current work',
+    id: MessageId('current-work'),
+  });
+  expect(next!.sent).toHaveLength(3);
+  expect(late).not.toHaveBeenCalled();
+});
+
+test('native denial commits event and authority state before authorization and stopped observers', async () => {
+  const { connector, ws, handle } = await firstReplacement();
+  const existing = mock();
+  const late = mock();
+  connector.subscribe(existing);
+  let replayedDuringAuthorization = 0;
+  let renewalDuringAuthorization: string | undefined;
+  let reconnect: Promise<unknown> | undefined;
+  connector.subscribeAuthorization((value) => {
+    if (value.state !== 'denied') return;
+    connector.subscribe(late);
+    replayedDuringAuthorization = late.mock.calls.length;
+    renewalDuringAuthorization = handle.status.state;
+  });
+  handle.subscribe((status) => {
+    if (status.state === 'stopped')
+      reconnect = connector
+        .connect(SessionId('thread-1'))
+        .catch((error: unknown) => error);
+  });
+  ws.emitClose(4403);
+  expect(await reconnect).toMatchObject({ code: 'denied', retryable: false });
+  expect(connector.authorization).toEqual({
+    state: 'denied',
+    reason: 'denied',
+  });
+  expect(replayedDuringAuthorization).toBe(1);
+  expect(renewalDuringAuthorization).toBe('stopped');
+  expect(existing).toHaveBeenCalledTimes(1);
+  expect(late).toHaveBeenCalledTimes(1);
+  expect(existing.mock.calls[0]?.[0]).toBe(late.mock.calls[0]?.[0]);
+  expect(FakeWebSocket.instances).toHaveLength(1);
+});
+
+test('explicit renewal stop keeps incumbent socket and pending application correlations intact', async () => {
+  const { connector, ws, handle } = await firstReplacement();
+  const history = connector.getHistory(SessionId('thread-1'));
+  const request = JSON.parse(ws.sent.at(-1) as string);
+  handle.stop();
+  expect(handle.status).toEqual({ state: 'stopped' });
+  expect(ws.closeCodes).toHaveLength(0);
+  expect(connector.ready?.expiresAt).toBe(310_000);
+  expect(connector.authorization?.state).toBe('active');
+  ws.onmessage?.({
+    data: encodeEnvelope(
+      HistoryResponseMessage({ requestId: MessageId(request.id), entries: [] }),
+    ),
+  });
+  expect(await history).toEqual([]);
+  await connector.addAssistantMessage({
+    message: 'still authorized',
+    id: MessageId('after-stop'),
+  });
+  expect(ws.sent).toHaveLength(4);
+  expect(FakeWebSocket.instances).toHaveLength(1);
+});
 
 test('explicit renewal waits for admission and the acknowledged 60-second boundary', async () => {
   const connector = create();

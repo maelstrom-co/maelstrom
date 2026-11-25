@@ -357,7 +357,13 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     );
   }
   #stopRenewal(owner: Renewal, error?: 'invalid_request'): void {
-    if (this.#renewal !== owner) return;
+    this.#retireRenewal(owner, error)?.();
+  }
+  #retireRenewal(
+    owner: Renewal,
+    error?: 'invalid_request',
+  ): (() => void) | null {
+    if (this.#renewal !== owner) return null;
     this.#renewal = null;
     if (owner.timer !== null) clearTimeout(owner.timer);
     owner.timer = null;
@@ -372,8 +378,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       error ? { state: 'stopped', error } : { state: 'stopped' },
     );
     const snapshot = owner.status;
-    notify(owner.observers, snapshot, () => owner.status === snapshot);
-    owner.observers.clear();
+    return () => {
+      notify(owner.observers, snapshot, () => owner.status === snapshot);
+      owner.observers.clear();
+    };
   }
   #renewalTick(owner: Renewal): void {
     if (
@@ -1290,35 +1298,50 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     if (!this.#current(attempt)) return;
     this.#attempt = null;
     this.#ready = null;
-    if (this.#renewal) this.#stopRenewal(this.#renewal);
+    const notifyRenewal = this.#renewal
+      ? this.#retireRenewal(this.#renewal)
+      : null;
     if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
     if (attempt.expiryTimer !== null) clearTimeout(attempt.expiryTimer);
-    if (error instanceof CloudAdmissionError && error.code === 'denied') {
-      this.#denied = true;
-      this.#setAuthorization({ state: 'denied', reason: 'denied' });
-    }
+    attempt.bootstrapTimer = null;
+    attempt.expiryTimer = null;
+    const denied =
+      error instanceof CloudAdmissionError && error.code === 'denied';
+    if (denied) this.#denied = true;
     if (error.retryable === false) this.#terminal = error;
+    const event = attempt.admitted
+      ? Object.freeze({
+          type: 'disconnected' as const,
+          clean,
+          message: error.message,
+          retryable:
+            error.retryable !== false && !this.#expired && !this.#denied,
+        })
+      : null;
+    // Later subscribers replay the committed disconnect and must not receive it twice.
+    const handlers = [...this.#handlers];
+    if (event) this.#lastDisconnect = event;
     attempt.reject(error);
     this.#rejectPending(error);
+    if (denied) this.#setAuthorization({ state: 'denied', reason: 'denied' });
     try {
       attempt.socket?.close(1000);
     } catch {
       /* Native close errors carry no authority evidence. */
     }
-    if (attempt.admitted) {
-      const event = Object.freeze({
-        type: 'disconnected' as const,
-        clean,
-        message: error.message,
-        retryable: error.retryable !== false && !this.#expired && !this.#denied,
-      });
-      this.#lastDisconnect = event;
-      notify(
-        this.#handlers,
-        event,
-        () => this.#lastDisconnect === event && this.#attempt === null,
-      );
+    if (event) {
+      for (const handler of handlers) {
+        notify(
+          new Set([handler]),
+          event,
+          () =>
+            this.#lastDisconnect === event &&
+            this.#attempt === null &&
+            this.#handlers.has(handler),
+        );
+      }
     }
+    notifyRenewal?.();
   }
 }
 
