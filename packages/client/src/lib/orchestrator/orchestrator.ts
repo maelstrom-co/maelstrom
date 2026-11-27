@@ -19,6 +19,7 @@ import {
   readCapabilitySnapshot,
   type SessionHistoryEntry,
   type SessionId,
+  type SessionRecoverySnapshot,
   type TilingLayout,
   TilingLayoutSchema,
   tilingLeafInstanceId,
@@ -1150,6 +1151,20 @@ export class Orchestrator {
       );
     }
     return this.#connector.addAssistantMessageAcknowledged(args);
+  }
+
+  /** Reads completed history and permanent unknown outcomes separately, with no execution replay. */
+  async getRecoverySnapshot(
+    sessionId: SessionId,
+  ): Promise<SessionRecoverySnapshot> {
+    if (this.#isDisposed) throw new Error('Orchestrator is disposed');
+    const connector = this.#connector;
+    if (!connector.getRecoverySnapshot)
+      throw new Error('Recovery snapshot unavailable');
+    const snapshot = await connector.getRecoverySnapshot(sessionId);
+    if (this.#isDisposed || connector !== this.#connector)
+      throw new Error('Recovery snapshot unavailable');
+    return snapshot;
   }
 
   /**

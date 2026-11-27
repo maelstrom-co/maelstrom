@@ -46,6 +46,7 @@ import type {
   MessageId,
   SessionHistoryEntry,
   SessionId,
+  SessionRecoverySnapshot,
 } from '@maelstrom-co/protocol';
 
 import type { Unsubscribe } from '../types.js';
@@ -446,6 +447,8 @@ export interface EngineConnector {
    */
   addAssistantMessage(message: AssistantMessage): Promise<void>;
 
+  /** Optional Cloud recovery read; absent support is unavailable, never empty history. */
+  getRecoverySnapshot?(sessionId: SessionId): Promise<SessionRecoverySnapshot>;
   /**
    * Fetch the engine-recorded history for the given session.
    *

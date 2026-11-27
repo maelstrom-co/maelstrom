@@ -9,26 +9,26 @@ import {
 } from 'bun:test';
 
 import {
-  SessionId,
-  MessageId,
-  RunId,
   AGENT_WIRE_VERSION,
   AgentEventMessage,
-  MaelstromResponseMessage,
-  HistoryResponseMessage,
+  type AgentInput,
   AssistantMessageResultMessage,
-  EngineErrorMessage,
   decodeServerEnvelope,
+  EngineErrorMessage,
   encodeEnvelope,
+  HistoryResponseMessage,
   isErr,
   type MaelstromResponse,
-  type AgentInput,
+  MaelstromResponseMessage,
+  MessageId,
+  RunId,
+  SessionId,
 } from '@maelstrom-co/protocol';
 import FakeTimers from '@sinonjs/fake-timers';
 
 import {
-  CloudConnector,
   CloudAdmissionError,
+  CloudConnector,
   ConnectionManager,
   prepareSessionToken,
 } from '../../../../index.js';
@@ -138,6 +138,38 @@ const agentFrame = () =>
   });
 
 describe('CloudConnector routing', () => {
+  test('reads recorded unknown outcomes without replay and retires pending recovery on disconnect', async () => {
+    const connector = await admit();
+    const snapshot = {
+      entries: [],
+      unknownAttempts: [{ inputId: 'input-1', outcome: 'unknown' }],
+    };
+    for (let read = 0; read < 2; read++) {
+      const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+      const frame = JSON.parse(socket().sent.at(-1) as string);
+      expect(frame.type).toBe('client.recovery.get');
+      socket().emitJson({
+        type: 'engine.recovery.response',
+        sessionId: 'thread-1',
+        requestId: frame.id,
+        ...snapshot,
+      });
+      await expect(pending).resolves.toEqual(snapshot);
+    }
+    const interrupted = connector
+      .getRecoverySnapshot(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+    await connector.disconnect();
+    expect(await interrupted).toBeInstanceOf(Error);
+    expect(
+      socket().sent.map((frame) => JSON.parse(frame as string).type),
+    ).toEqual([
+      'runtime.authenticate',
+      'client.recovery.get',
+      'client.recovery.get',
+      'client.recovery.get',
+    ]);
+  });
   test.each([
     {
       label: 'ASCII controls and quoting',

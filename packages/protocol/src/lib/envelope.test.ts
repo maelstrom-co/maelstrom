@@ -535,8 +535,8 @@ describe('EngineMessage ↔ ClientEnvelope', () => {
   test('the direction schemas are the same discriminated-union contract', () => {
     // Guards against a member silently dropping out of a union: the schema a
     // host would safeParse against must accept exactly what the codec accepts.
-    expect(ClientEnvelopeSchema.options).toHaveLength(6);
-    expect(ServerEnvelopeSchema.options).toHaveLength(6);
+    expect(ClientEnvelopeSchema.options).toHaveLength(7);
+    expect(ServerEnvelopeSchema.options).toHaveLength(7);
   });
 
   test('diagnostic subscriptions remain transport control and diagnostic events retain request correlation', () => {
