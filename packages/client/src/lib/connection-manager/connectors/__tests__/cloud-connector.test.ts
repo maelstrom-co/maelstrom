@@ -12,6 +12,7 @@ import {
   AGENT_WIRE_VERSION,
   AgentEventMessage,
   type AgentInput,
+  type SessionRecoverySnapshot,
   AssistantMessageResultMessage,
   decodeServerEnvelope,
   EngineErrorMessage,
@@ -140,9 +141,9 @@ const agentFrame = () =>
 describe('CloudConnector routing', () => {
   test('reads recorded unknown outcomes without replay and retires pending recovery on disconnect', async () => {
     const connector = await admit();
-    const snapshot = {
+    const snapshot: SessionRecoverySnapshot = {
       entries: [],
-      unknownAttempts: [{ inputId: 'input-1', outcome: 'unknown' }],
+      unknownAttempts: [{ inputId: MessageId('input-1'), outcome: 'unknown' }],
     };
     for (let read = 0; read < 2; read++) {
       const pending = connector.getRecoverySnapshot(SessionId('thread-1'));

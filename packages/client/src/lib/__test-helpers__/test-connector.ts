@@ -1,15 +1,15 @@
 import type { EngineConnector } from '../connection-manager/connector.types.js';
 
 /**
- * Builds a complete {@link EngineConnector} for tests.
+ * Builds the required {@link EngineConnector} contract for tests.
  *
- * Every member has an inert default: capabilities are all false, lifecycle and
+ * Every required member has an inert default: capabilities are all false, lifecycle and
  * messaging methods resolve, subscriptions return a no-op unsubscribe and
  * `process` rejects because it has no sensible default. Pass `overrides` to
  * replace any member.
  *
  * @param overrides - Members that replace the defaults.
- * @returns A connector implementing every `EngineConnector` member.
+ * @returns A connector with required members; optional Cloud recovery remains unsupported unless overridden.
  */
 export function createTestConnector(
   overrides: Partial<EngineConnector> = {},

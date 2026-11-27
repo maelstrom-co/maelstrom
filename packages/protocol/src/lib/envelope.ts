@@ -32,7 +32,7 @@ import {
 } from './session-recovery.ts';
 import { type SessionId, SessionIdSchema } from './session.ts';
 
-/** Read-only recovery request; never resumes Agent execution. */
+/** Cloud-only recovery request; not dispatched by the generic Engine envelope. */
 export interface RecoveryGetMessage {
   /** Recovery read discriminator. */
   readonly type: 'client.recovery.get';
@@ -268,7 +268,6 @@ export type ClientEnvelope =
   | AssistantInjectionMessage
   | AcknowledgedAssistantMessage
   | HistoryGetMessage
-  | RecoveryGetMessage
   | DiagnosticSubscription
   | AgentInputMessage;
 
@@ -282,7 +281,6 @@ export const ClientEnvelopeSchema = z.discriminatedUnion('type', [
   ...EngineMessageSchema.options,
   AcknowledgedAssistantMessageSchema,
   HistoryGetMessageSchema,
-  RecoveryGetMessageSchema,
   DiagnosticSubscriptionSchema,
   AgentInputMessageSchema,
 ]);
@@ -597,8 +595,9 @@ export class EnvelopeError extends MaelstromError {
  * ws.send(encodeEnvelope(EngineErrorMessage({ error: 'boom', requestId })));
  * ```
  */
-export const encodeEnvelope = (env: ClientEnvelope | ServerEnvelope): string =>
-  JSON.stringify(env);
+export const encodeEnvelope = (
+  env: ClientEnvelope | RecoveryGetMessage | ServerEnvelope,
+): string => JSON.stringify(env);
 
 const decodeJson = (text: string): Result<unknown, EnvelopeError> => {
   try {
