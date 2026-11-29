@@ -703,6 +703,16 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     }
     return promise;
   }
+  /** Permanently fences this installation before any remote close callback; never proves remote termination. */
+  retireSession(sessionId: string): void {
+    if (sessionId !== this.#token.sessionId)
+      throw new CloudAdmissionError('invalid_request');
+    this.#terminal ??= new ConnectorError(
+      'cancelled',
+      'Session installation retired.',
+    );
+    void this.disconnect().catch(() => {});
+  }
   /** Retires local ownership and pending admission; this is not remote termination/vacancy evidence. */
   async disconnect(): Promise<void> {
     if (this.#renewal) this.#stopRenewal(this.#renewal);
