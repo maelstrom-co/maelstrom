@@ -711,7 +711,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       'cancelled',
       'Session installation retired.',
     );
-    void this.disconnect().catch(() => {});
+    // Notify teardown observers only after the caller can fence its output owner.
+    void Promise.resolve()
+      .then(() => this.disconnect())
+      .catch(() => {});
   }
   /** Retires local ownership and pending admission; this is not remote termination/vacancy evidence. */
   async disconnect(): Promise<void> {
@@ -976,6 +979,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     return this.#attempt === attempt;
   }
   #authorityError(): ConnectorError | null {
+    if (this.#terminal) return this.#terminal;
     if (this.#denied) return new CloudAdmissionError('denied');
     if (this.#expired || this.#token.expiresAt <= Date.now()) {
       this.#expired = true;
