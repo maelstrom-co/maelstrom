@@ -100,7 +100,9 @@ function receipt(
       : value.resultLifecycleGeneration !== null ||
         (e.lifecycle === 'unknown'
           ? e.accessFence !== 'unknown'
-          : e.accessFence !== 'not_applicable' || e.history === 'pending')
+          : e.accessFence !== 'not_applicable' ||
+            e.history === 'pending' ||
+            e.history === 'deleted')
   )
     throw Error('Invalid delete receipt');
   if (

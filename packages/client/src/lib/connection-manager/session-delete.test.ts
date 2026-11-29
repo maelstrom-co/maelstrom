@@ -83,6 +83,7 @@ test.each([
   'retained',
   'token',
   'incomplete',
+  'not-started-deleted',
   'lost',
   'getter',
 ] as const)('rejects %s completion without replay', async (fault) => {
@@ -103,6 +104,17 @@ test.each([
     if (fault === 'token') Object.assign(value.effects, { token: 'issued' });
     if (fault === 'incomplete')
       Object.assign(value.effects, { accessFence: 'pending' });
+    if (fault === 'not-started-deleted')
+      Object.assign(value, {
+        resultLifecycleGeneration: null,
+        state: 'rejected',
+        effects: {
+          lifecycle: 'not_started',
+          accessFence: 'not_applicable',
+          history: 'deleted',
+          token: 'not_applicable',
+        },
+      });
     return value;
   });
   const owner = createSessionDeleteOwner(binding, local(), callback);
