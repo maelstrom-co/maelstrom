@@ -1,0 +1,112 @@
+import { expect, test, mock } from 'bun:test';
+
+import { SessionId } from '@maelstrom-co/protocol';
+
+import {
+  CloudConnector,
+  Orchestrator,
+  createSessionDeleteOwner,
+} from '../../index.js';
+
+const binding = {
+  projectId: 'project',
+  sessionId: 'session',
+  operationId: '00000000-0000-4000-8000-000000000001',
+  operation: 'delete' as const,
+  expectedLifecycleGeneration: 1,
+};
+const deleted = {
+  ...binding,
+  resultLifecycleGeneration: 2,
+  state: 'completed' as const,
+  effects: {
+    lifecycle: 'confirmed' as const,
+    token: 'not_applicable' as const,
+    accessFence: 'confirmed' as const,
+    history: 'deleted' as const,
+  },
+};
+function local() {
+  const connector = new CloudConnector({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'session',
+    sessionToken: {
+      sessionId: 'session',
+      token: 'A'.repeat(43),
+      expiresAt: Date.now() + 300000,
+    },
+  });
+  const orchestrator = new Orchestrator(connector, {
+    sessionId: SessionId('session'),
+  });
+  return { connector, orchestrator };
+}
+test('explicit delete retires work, output and renewal before exactly one callback', async () => {
+  const installation = local();
+  const callback = mock(async () => {
+    await expect(
+      installation.orchestrator.processIntent('late'),
+    ).rejects.toThrow('disposed');
+    await expect(
+      installation.connector.connect(SessionId('session')),
+    ).rejects.toThrow();
+    return deleted;
+  });
+  const owner = createSessionDeleteOwner(binding, installation, callback);
+  expect(callback).not.toHaveBeenCalled();
+  const outcome = owner.delete();
+  expect(owner.delete()).toBe(outcome);
+  expect(await outcome).toEqual(deleted);
+  expect(await owner.delete()).toEqual(deleted);
+  expect(callback).toHaveBeenCalledTimes(1);
+});
+test.each(['pending', 'unknown'] as const)(
+  'preserves independent %s facts, without replay or remount reset',
+  async (state) => {
+    const callback = mock(async () => ({
+      ...deleted,
+      state,
+      effects: { ...deleted.effects, accessFence: 'unknown' as const },
+    }));
+    const owner = createSessionDeleteOwner(binding, local(), callback);
+    expect(await owner.delete()).toMatchObject({
+      state,
+      effects: { history: 'deleted', accessFence: 'unknown' },
+    });
+    await owner.delete();
+    expect(callback).toHaveBeenCalledTimes(1);
+  },
+);
+test.each([
+  'foreign',
+  'generation',
+  'retained',
+  'token',
+  'incomplete',
+  'lost',
+  'getter',
+] as const)('rejects %s completion without replay', async (fault) => {
+  const value = structuredClone(deleted);
+  const callback = mock(async () => {
+    if (fault === 'lost') throw Error('lost');
+    if (fault === 'getter')
+      Object.defineProperty(value, 'effects', {
+        get() {
+          throw Error('getter');
+        },
+      });
+    if (fault === 'foreign')
+      value.operationId = '00000000-0000-4000-8000-000000000002';
+    if (fault === 'generation') value.resultLifecycleGeneration = 1;
+    if (fault === 'retained')
+      Object.assign(value.effects, { history: 'retained' });
+    if (fault === 'token') Object.assign(value.effects, { token: 'issued' });
+    if (fault === 'incomplete')
+      Object.assign(value.effects, { accessFence: 'pending' });
+    return value;
+  });
+  const owner = createSessionDeleteOwner(binding, local(), callback);
+  expect((await owner.delete()).state).toBe('unknown');
+  await owner.delete();
+  expect(callback).toHaveBeenCalledTimes(1);
+});

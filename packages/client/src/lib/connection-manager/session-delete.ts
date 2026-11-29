@@ -1,0 +1,201 @@
+import type { Orchestrator } from '../orchestrator/orchestrator.js';
+import type { CloudConnector } from './connectors/cloud-connector.js';
+
+/** Immutable, separately customer-authorized deletion; never a token operation. */
+export interface SessionDeleteBinding {
+  /** Authoritative project selected by the customer backend. */ readonly projectId: string;
+  /** Exact permanently reserved identity. */ readonly sessionId: string;
+  /** Original UUID retained across uncertain outcomes. */ readonly operationId: string;
+  /** Explicit deletion only. */ readonly operation: 'delete';
+  /** Captured generation, never refreshed for a retry. */ readonly expectedLifecycleGeneration: number;
+}
+/** Independent positive remote facts, not inferred from local retirement or absence. */
+export interface SessionDeleteReceipt extends SessionDeleteBinding {
+  /** Acknowledged next generation, or null when unknown. */ readonly resultLifecycleGeneration:
+    | number
+    | null;
+  /** Uncertainty never authorizes replay. */ readonly state:
+    | 'pending'
+    | 'unknown'
+    | 'completed'
+    | 'rejected';
+  /** Independently acknowledged required effects. */ readonly effects: {
+    /** Runtime lifecycle acknowledgement. */ readonly lifecycle:
+      | 'not_started'
+      | 'confirmed'
+      | 'unknown';
+    /** Deletion never issues a token. */ readonly token: 'not_applicable';
+    /** Positive remote termination/fencing acknowledgement. */ readonly accessFence:
+      | 'not_applicable'
+      | 'confirmed'
+      | 'pending'
+      | 'unknown';
+    /** Fenced retained-content removal acknowledgement. */ readonly history:
+      | 'deleted'
+      | 'pending'
+      | 'unknown';
+  };
+}
+/** Retain above renders; creating another owner represents a new explicit intent. */
+export interface SessionDeleteOwner {
+  /** Permanently retires local work before one customer callback; never retries. */ delete(): Promise<
+    Readonly<SessionDeleteReceipt>
+  >;
+}
+const fields = [
+  'projectId',
+  'sessionId',
+  'operationId',
+  'operation',
+  'expectedLifecycleGeneration',
+] as const;
+function exact(
+  value: unknown,
+  names: readonly string[],
+): value is Record<string, unknown> {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length === names.length &&
+    names.every((k) => Object.hasOwn(value, k))
+  );
+}
+const positive = (v: unknown): v is number =>
+  Number.isSafeInteger(v) && Number(v) > 0;
+function receipt(
+  value: unknown,
+  binding: Readonly<SessionDeleteBinding>,
+): Readonly<SessionDeleteReceipt> {
+  if (
+    !exact(value, [
+      ...fields,
+      'resultLifecycleGeneration',
+      'state',
+      'effects',
+    ]) ||
+    !fields.every((k) => value[k] === binding[k]) ||
+    !['pending', 'unknown', 'completed', 'rejected'].includes(
+      String(value.state),
+    ) ||
+    !exact(value.effects, ['lifecycle', 'token', 'accessFence', 'history'])
+  )
+    throw Error('Invalid delete receipt');
+  const e = value.effects;
+  if (
+    e.token !== 'not_applicable' ||
+    !['not_started', 'confirmed', 'unknown'].includes(String(e.lifecycle)) ||
+    !['not_applicable', 'confirmed', 'pending', 'unknown'].includes(
+      String(e.accessFence),
+    ) ||
+    !['deleted', 'pending', 'unknown'].includes(String(e.history))
+  )
+    throw Error('Invalid delete receipt');
+  if (
+    e.lifecycle === 'confirmed'
+      ? !positive(value.resultLifecycleGeneration) ||
+        value.resultLifecycleGeneration !==
+          binding.expectedLifecycleGeneration + 1 ||
+        e.accessFence === 'not_applicable'
+      : value.resultLifecycleGeneration !== null ||
+        (e.lifecycle === 'unknown'
+          ? e.accessFence !== 'unknown'
+          : e.accessFence !== 'not_applicable' || e.history === 'pending')
+  )
+    throw Error('Invalid delete receipt');
+  if (
+    (value.state === 'completed' &&
+      (e.lifecycle !== 'confirmed' ||
+        e.accessFence !== 'confirmed' ||
+        e.history !== 'deleted')) ||
+    (value.state === 'rejected' && e.lifecycle !== 'not_started')
+  )
+    throw Error('Invalid delete receipt');
+  return Object.freeze({
+    ...binding,
+    resultLifecycleGeneration: value.resultLifecycleGeneration,
+    state: value.state,
+    effects: Object.freeze({ ...e }),
+  }) as Readonly<SessionDeleteReceipt>;
+}
+/**
+ * Prepare explicit deletion without executing it. Supply only the matching local
+ * installation and a separately authorized customer backend callback. Never call
+ * from mount/unmount, renewal, reconnect or token-acquisition callbacks. Retain
+ * the owner across renders; pending/unknown outcomes cannot reset local authority.
+ * @throws If the immutable capture or callback is invalid.
+ */
+export function createSessionDeleteOwner(
+  input: SessionDeleteBinding,
+  local: {
+    /** Matching installation to retire permanently. */ connector: CloudConnector;
+    /** Local work/output owner. */ orchestrator: Orchestrator;
+  },
+  deleteSession: (
+    binding: Readonly<SessionDeleteBinding>,
+  ) => Promise<SessionDeleteReceipt>,
+): SessionDeleteOwner {
+  if (
+    !exact(input, fields) ||
+    input.operation !== 'delete' ||
+    typeof input.projectId !== 'string' ||
+    !input.projectId.length ||
+    input.projectId.length > 256 ||
+    typeof input.sessionId !== 'string' ||
+    !input.sessionId.trim().length ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      input.operationId,
+    ) ||
+    !positive(input.expectedLifecycleGeneration) ||
+    typeof deleteSession !== 'function'
+  )
+    throw Error('Invalid delete intent');
+  const binding = Object.freeze({ ...input });
+  const connector = local.connector,
+    orchestrator = local.orchestrator;
+  let outcome: Promise<Readonly<SessionDeleteReceipt>> | undefined;
+  function unknown(): Readonly<SessionDeleteReceipt> {
+    return Object.freeze({
+      ...binding,
+      resultLifecycleGeneration: null,
+      state: 'unknown',
+      effects: Object.freeze({
+        lifecycle: 'unknown',
+        token: 'not_applicable',
+        accessFence: 'unknown',
+        history: 'unknown',
+      }),
+    });
+  }
+  return Object.freeze({
+    delete() {
+      if (outcome) return outcome;
+      let resolve!: (value: Readonly<SessionDeleteReceipt>) => void;
+      let reject!: (error: unknown) => void;
+      outcome = new Promise((done, fail) => {
+        resolve = done;
+        reject = fail;
+      });
+      try {
+        connector.retireSession(binding.sessionId);
+        orchestrator.retireSession(connector);
+      } catch (error) {
+        reject(error);
+        return outcome;
+      }
+      void Promise.resolve()
+        .then(() => deleteSession(binding))
+        .then(
+          (value) => {
+            try {
+              resolve(receipt(value, binding));
+            } catch {
+              resolve(unknown());
+            }
+          },
+          () => resolve(unknown()),
+        );
+      return outcome;
+    },
+  });
+}
