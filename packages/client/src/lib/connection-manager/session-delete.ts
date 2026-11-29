@@ -75,20 +75,22 @@ function receipt(
       'effects',
     ]) ||
     !fields.every((k) => value[k] === binding[k]) ||
-    !['pending', 'unknown', 'completed', 'rejected'].includes(
-      String(value.state),
-    ) ||
+    typeof value.state !== 'string' ||
+    !['pending', 'unknown', 'completed', 'rejected'].includes(value.state) ||
     !exact(value.effects, ['lifecycle', 'token', 'accessFence', 'history'])
   )
     throw Error('Invalid delete receipt');
   const e = value.effects;
   if (
     e.token !== 'not_applicable' ||
-    !['not_started', 'confirmed', 'unknown'].includes(String(e.lifecycle)) ||
+    typeof e.lifecycle !== 'string' ||
+    !['not_started', 'confirmed', 'unknown'].includes(e.lifecycle) ||
+    typeof e.accessFence !== 'string' ||
     !['not_applicable', 'confirmed', 'pending', 'unknown'].includes(
-      String(e.accessFence),
+      e.accessFence,
     ) ||
-    !['deleted', 'pending', 'unknown'].includes(String(e.history))
+    typeof e.history !== 'string' ||
+    !['deleted', 'pending', 'unknown'].includes(e.history)
   )
     throw Error('Invalid delete receipt');
   if (

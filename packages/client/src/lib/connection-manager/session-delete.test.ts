@@ -60,6 +60,71 @@ test('explicit delete retires work, output and renewal before exactly one callba
   expect(await owner.delete()).toEqual(deleted);
   expect(callback).toHaveBeenCalledTimes(1);
 });
+const canonicalUnknown = {
+  ...binding,
+  resultLifecycleGeneration: null,
+  state: 'unknown' as const,
+  effects: {
+    lifecycle: 'unknown' as const,
+    token: 'not_applicable' as const,
+    accessFence: 'unknown' as const,
+    history: 'unknown' as const,
+  },
+};
+const malformedEnums = (
+  ['state', 'lifecycle', 'token', 'accessFence', 'history'] as const
+).flatMap((field) =>
+  (['array', 'object', 'null'] as const).map((form) => [field, form] as const),
+);
+test.each(malformedEnums)(
+  'rejects non-primitive %s enum (%s) as canonical unknown without replay',
+  async (field, form) => {
+    const installation = local();
+    const value = structuredClone(canonicalUnknown);
+    Object.assign(value, { state: 'pending' });
+    if (field === 'lifecycle')
+      Object.assign(value.effects, { accessFence: 'not_applicable' });
+    if (field === 'accessFence')
+      Object.assign(value, {
+        resultLifecycleGeneration: 2,
+        effects: {
+          ...value.effects,
+          lifecycle: 'confirmed',
+          history: 'deleted',
+        },
+      });
+    const primitive =
+      field === 'state'
+        ? 'completed'
+        : field === 'token'
+          ? 'not_applicable'
+          : 'unknown';
+    const malformed =
+      form === 'array'
+        ? [primitive]
+        : form === 'object'
+          ? { toString: () => primitive }
+          : null;
+    if (field === 'state') Object.assign(value, { state: malformed });
+    else Object.assign(value.effects, { [field]: malformed });
+    const callback = mock(async () => {
+      await expect(
+        installation.orchestrator.processIntent('late'),
+      ).rejects.toThrow('disposed');
+      await expect(
+        installation.connector.connect(SessionId('session')),
+      ).rejects.toThrow();
+      return value;
+    });
+    const owner = createSessionDeleteOwner(binding, installation, callback);
+    const outcome = owner.delete();
+    expect(owner.delete()).toBe(outcome);
+    expect(await outcome).toEqual(canonicalUnknown);
+    expect(await owner.delete()).toBe(await outcome);
+    expect(callback).toHaveBeenCalledTimes(1);
+  },
+);
+
 test.each(['pending', 'unknown'] as const)(
   'preserves independent %s facts, without replay or remount reset',
   async (state) => {
