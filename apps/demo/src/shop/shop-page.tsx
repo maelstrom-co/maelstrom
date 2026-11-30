@@ -29,6 +29,7 @@ import { selectShopLayout } from './default-layout';
 import { shopM } from './maelstrom';
 import { ShopAgentReply } from './shop-agent-reply';
 import { ShopHeader } from './shop-header';
+import { ShopHistoryPanel } from './shop-history-panel';
 import { ShopIntentForm } from './shop-intent-form';
 import { ShopKeylessPreview } from './shop-keyless-preview';
 import { ShopOptionSync } from './shop-option-sync';
@@ -115,6 +116,7 @@ export function ShopPage() {
         >
           <ShopOptionSync />
           <ShopWorkspace
+            sessionId={sessionId}
             onRequireKey={requireKey}
             onBlockedSubmit={handleBlockedSubmit}
             onMintError={handleMintError}
@@ -180,6 +182,7 @@ export function ShopPage() {
 }
 
 interface ShopWorkspaceProps {
+  readonly sessionId: SessionId;
   readonly onRequireKey: () => void;
   readonly onBlockedSubmit: () => void;
   readonly onMintError: (message: string) => void;
@@ -192,6 +195,7 @@ interface ShopWorkspaceProps {
 }
 
 function ShopWorkspace({
+  sessionId,
   onRequireKey,
   onBlockedSubmit,
   onMintError,
@@ -288,13 +292,14 @@ function ShopWorkspace({
         <ConnectionStatus />
       </ShopHeader>
 
-      <main className="demo-main relative">
+      <main className="demo-main shop-main relative">
         <div
           className="chart-wrapper"
           data-thinking={thinking ? 'true' : undefined}
         >
           <shopM.Chart />
         </div>
+        <ShopHistoryPanel sessionId={sessionId} />
       </main>
 
       <footer className="shop-dock border-t bg-bg-1">

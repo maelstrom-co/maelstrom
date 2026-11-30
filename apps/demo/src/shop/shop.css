@@ -186,6 +186,95 @@
   justify-content: center;
 }
 
+/* The conversation panel holds a fixed column beside the Chart, so new
+   entries scroll inside it and never resize the Chart host. */
+.shop-app {
+  --shop-history-width: 288px;
+}
+
+.shop-app .shop-main .chart-wrapper {
+  right: var(--shop-history-width);
+  width: auto;
+}
+
+.shop-app .shop-history {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: var(--shop-history-width);
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  overflow-y: auto;
+  border-left: 1px solid var(--line);
+  background: var(--color-bg-1);
+}
+
+.shop-app .shop-history-heading {
+  margin: 0;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.shop-app .shop-history-empty,
+.shop-app .shop-history-error {
+  margin: 0;
+  color: var(--color-ink-3);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.shop-app .shop-history-error {
+  color: var(--color-pink);
+}
+
+.shop-app .shop-history-list {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  flex-direction: column;
+  gap: 12px;
+  list-style: none;
+}
+
+.shop-app .shop-history-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.shop-app .shop-history-line {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.shop-app .shop-history-line[data-role='assistant'] {
+  color: var(--color-ink-2);
+}
+
+.shop-app .shop-history-line[data-role='screen'] {
+  color: var(--color-ink-3);
+  font-style: italic;
+}
+
+.shop-app .shop-history-speaker {
+  display: block;
+  color: var(--color-ink-3);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-style: normal;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
 /* Stacked, the input row sits above the launcher and the orb row stays at
    the left of the band the launcher covers. */
 @media (max-width: 819px) {
@@ -217,6 +306,25 @@
 
   .shop-app .shop-voice-orb-wrap {
     grid-row: 2;
+  }
+
+  .shop-app {
+    --shop-history-height: 160px;
+  }
+
+  .shop-app .shop-main .chart-wrapper {
+    right: 0;
+    bottom: var(--shop-history-height);
+    height: auto;
+  }
+
+  .shop-app .shop-history {
+    top: auto;
+    width: auto;
+    left: 0;
+    height: var(--shop-history-height);
+    border-top: 1px solid var(--line);
+    border-left: 0;
   }
 
   /* The status row stops short of the launcher below it. */

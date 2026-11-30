@@ -79,14 +79,28 @@ describe('shop instance', () => {
     ]);
   });
 
-  it('installs realtime, then its own demo telemetry, then devtools', () => {
+  it('installs realtime, then its own demo telemetry, then the orchestrator reader, then devtools', () => {
     expect(state.installedExtensions).toEqual([
       state.realtimeExtension,
       state.telemetryOwner.extension,
+      expect.any(Function),
       state.devtoolsExtension,
     ]);
     expect(state.realtimeOptions).toHaveLength(1);
     expect(state.telemetryOwners).toBe(1);
+  });
+
+  it('reads the Orchestrator of the surrounding Provider', () => {
+    const orchestrator = { name: 'orchestrator' };
+    const extension = state.installedExtensions[2] as (context: {
+      useMaelstromContext: () => { orchestrator: unknown };
+    }) => { useShopOrchestrator: () => unknown };
+
+    const { useShopOrchestrator } = extension({
+      useMaelstromContext: () => ({ orchestrator }),
+    });
+
+    expect(useShopOrchestrator()).toBe(orchestrator);
   });
 
   it('offers GPT-Live and OpenAI Realtime with no spoken opening', () => {

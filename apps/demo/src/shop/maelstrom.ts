@@ -39,6 +39,9 @@ export const shopM = createMaelstrom({
     }),
   )
   .with(shopTelemetry.extension)
+  .with((context) => ({
+    useShopOrchestrator: () => context.useMaelstromContext().orchestrator,
+  }))
   .with(
     devtools({
       capture: diagnosticCapture,

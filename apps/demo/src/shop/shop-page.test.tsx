@@ -54,6 +54,7 @@ vi.doMock('./maelstrom', () => ({
       return <m.Provider {...(props as ProviderProps)} />;
     },
     useVoice: () => voiceResult,
+    useShopOrchestrator: () => m.useContext().orchestrator,
     Chart: () => null,
     Devtools: () => <div data-testid="shop-devtools" />,
   },
