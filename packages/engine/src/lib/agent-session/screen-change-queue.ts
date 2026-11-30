@@ -34,9 +34,12 @@ import {
 import { capScreenNote, describeLateScreenChange } from './screen-note.js';
 import type { PlanOutcome, SessionPlanner } from './session-planner.js';
 
-/** The `change_screen` goals of one model turn, planned as one Screen Change. */
+/**
+ * Screen Change goals of one Agent Run, planned as one Screen Change, such
+ * as the `change_screen` calls of one model turn.
+ */
 export interface ScreenChangeJob {
-  /** The Agent Run whose turn called `change_screen`. */
+  /** The Agent Run that asked for the Screen Change. */
   readonly runId: RunId;
   /** The utterance that started that run. */
   readonly inputId: MessageId;
@@ -50,14 +53,21 @@ export interface ScreenChangeJob {
   readonly goals: readonly ScreenChangeBatchGoal[];
   /**
    * Plans with a request that asks the Planner for a reply. The emitted
-   * change keeps the reply, and each result carries it as `userMessage` and
-   * carries a failure `code` when the goal did not settle as planned.
+   * change keeps a reply that is not blank, and each result carries it as
+   * `userMessage`. A result carries `code` when planning fails (the Planner
+   * error tag, `internal_error` or `planning_timeout`), when no Chart is
+   * known (`missing_chart`), or when the change sent fails or is not
+   * acknowledged (`ui_apply_failed` or `ui_ack_timeout`), also on a
+   * `needs_clarification` result whose partial change did. A `cancelled`
+   * result, a no-op plan settled `unknown` and a goal the Planner's own
+   * verdict failed carry no `code`.
    */
   readonly reply?: true;
   /**
    * Called once, when the job first moves into planning. Not called again
    * when a newer Chart plans it again, and never for a job that fails
-   * because no Chart is known.
+   * because no Chart is known. A hook that throws fails the job with
+   * `internal_error`.
    */
   readonly onStart?: () => void;
 }
@@ -127,7 +137,8 @@ export interface ScreenChangeQueueOptions {
  * changes nothing answers `unknown` instead of `applied`.
  * A Planner failure and an acknowledgement timeout also send an agent `error`
  * event carrying the Screen Change's `changeId` and `runId`. An outcome that
- * settles after its run stopped waiting becomes a Screen Note instead.
+ * settles after its run stopped waiting becomes a Screen Note instead when
+ * its job belongs to a model turn.
  *
  * A clarification's partial `layout` and `executionPlan` go out as a change
  * like any plan. Planner verdicts give each goal its own result by reason
@@ -164,7 +175,8 @@ export interface ScreenChangeQueue {
    * and its Screen Change in planning is aborted, each goal answering
    * `cancelled` and observing `engine.agent.screen_change.cancelled`, with
    * nothing sent on the wire. A change of that run already emitted still
-   * awaits its acknowledgement, and its outcome becomes a Screen Note.
+   * awaits its acknowledgement, and its outcome becomes a Screen Note when
+   * its job belongs to a model turn.
    */
   dropRun(runId: RunId): void;
   /**
@@ -395,9 +407,9 @@ export function createScreenChangeQueue({
   }
 
   /**
-   * Settles every goal of a Screen Change once. When the run stopped waiting,
-   * the outcome becomes a Screen Note, unless `live` says the run's calls
-   * still receive it.
+   * Settles every goal of a Screen Change once. When the run stopped waiting
+   * and the job belongs to a model turn, the outcome becomes a Screen Note,
+   * unless `live` says the run's calls still receive it.
    */
   function settleEach(
     queued: QueuedScreenChange,
@@ -458,7 +470,10 @@ export function createScreenChangeQueue({
   ) {
     const { changeId } = planned;
     const { job } = planned.queued;
-    const response = job.reply === true ? plan : withoutReply(plan);
+    const response =
+      job.reply === true && decision.userMessage !== undefined
+        ? plan
+        : withoutReply(plan);
     const event: AgentUiChangeEvent = {
       type: 'ui_change',
       version: AGENT_WIRE_VERSION,
@@ -707,7 +722,18 @@ export function createScreenChangeQueue({
       state = { phase: 'planning', planned };
       if (!queued.started) {
         queued.started = true;
-        queued.job.onStart?.();
+        try {
+          queued.job.onStart?.();
+        } catch (error) {
+          if (state.phase === 'planning' && state.planned === planned) {
+            abortPlanning(planned);
+            // Only the error's name: its message may carry model text.
+            failScreenChange(planned, 'internal_error', {
+              errorName: error instanceof Error ? error.name : typeof error,
+            });
+          }
+          continue;
+        }
         // The hook may close the queue, drop the run or note a newer Chart.
         if (state.phase !== 'planning' || state.planned !== planned) continue;
       }
@@ -895,6 +921,7 @@ function goalSettlementOf(
     return {
       outcome: 'needs_clarification',
       changeId,
+      code: change.code,
       question: decision.clarification.question,
       options: decision.clarification.options,
       onScreen: decision.onScreen,
@@ -907,6 +934,7 @@ function goalSettlementOf(
       return {
         outcome: 'needs_clarification',
         changeId,
+        code: change.code,
         question: capScreenNote(verdict.question),
         options: verdict.options,
       };
