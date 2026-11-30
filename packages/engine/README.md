@@ -85,7 +85,7 @@ The protocol's factories and codecs own the message shapes. A host supplies tran
 
 The agent loop is experimental in 0.3 and may change in any minor release, without deprecation aliases.
 
-`engine.openConnection(options)` returns an isolated `AgentConnection` with `send`, `subscribe`, and `close`. The host supplies the authorized `sessionId` and `user` (`null` for anonymous sessions). Optional `token` and `capabilities` are host context, not Planner inputs. Provider API keys do not belong in `token`.
+`engine.openConnection(options)` returns an isolated `AgentConnection` with `send`, `subscribe`, `getHistory`, `addAssistantMessage`, and `close`. `getHistory` reads the conversation from the connection's in-memory transcript on either route, and `addAssistantMessage` adds a developer-written assistant reply to it. The host supplies the authorized `sessionId` and `user` (`null` for anonymous sessions). Optional `token` and `capabilities` are host context, not Planner inputs. Provider API keys do not belong in `token`.
 
 `send(input: unknown): Promise<void>` validates an [AgentInput](../protocol/README.md#agent-wire-frames). An utterance send resolves according to the configured route. The UI-only route resolves when it emits `ui_change`, before the later `ui_applied`; an Agent Run route resolves when the run finishes, so an awaited `change_screen` can keep it pending until `ui_applied` or the acknowledgement timeout. A send queued behind earlier work can also remain pending. `subscribe(listener)` observes future events and returns an unsubscribe function. Observer failures do not fail the run. `close()` aborts work, clears pending inputs and timers, and stops events. Calls after close do nothing.
 

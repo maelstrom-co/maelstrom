@@ -2,6 +2,8 @@ import type {
   AgentEvent,
   AgentUiAppliedInput,
   AgentUtteranceInput,
+  AssistantInjectionMessage,
+  SessionHistoryEntry,
   SessionId,
 } from '@maelstrom-co/protocol';
 
@@ -16,10 +18,18 @@ import {
   createOrderedEmitter,
   type OrderedEmitter,
 } from './ordered-emitter.js';
-import { createScreenChangeQueue } from './screen-change-queue.js';
+import {
+  createScreenChangeQueue,
+  type ScreenChangeQueue,
+} from './screen-change-queue.js';
 import type { SessionPlanner } from './session-planner.js';
 import { createToolResultStore } from './tool-result-store.js';
-import { createTranscript, TRANSCRIPT_MAX_CHARS } from './transcript.js';
+import {
+  createTranscript,
+  type InjectedMessageOutcome,
+  type Transcript,
+  TRANSCRIPT_MAX_CHARS,
+} from './transcript.js';
 import { createUiOnlyRuns } from './ui-only-run.js';
 
 /**
@@ -38,6 +48,8 @@ export interface OpenConnectionOptions {
   readonly capabilities?: unknown;
   /** Monotonic millisecond clock for measuring run duration. Defaults to performance.now. */
   readonly clock?: () => number;
+  /** Wall-clock milliseconds stamped on history turns. Defaults to `Date.now`. */
+  readonly wallClock?: () => number;
   /**
    * Schedules a callback after a delay in milliseconds and returns a function
    * that cancels it. On both routes the Screen Change queue uses it for the
@@ -96,9 +108,55 @@ export interface AgentConnection {
   send(input: unknown): Promise<void>;
   /** Observes future events in emission order. Returns an unsubscribe function; there is no replay. */
   subscribe(listener: (event: AgentEvent) => void): () => void;
+  /**
+   * Reads the conversation of this connection, oldest first: one `turn` per
+   * utterance that started on either route and one `injection` per injected
+   * assistant message, within the transcript bound. Empty before the first
+   * utterance and after `close()`. Never carries tool payloads, identity or
+   * Instance content.
+   */
+  getHistory(): Promise<readonly SessionHistoryEntry[]>;
+  /**
+   * Adds a developer-written assistant message to the conversation. It
+   * appears in {@link getHistory} and, as assistant content, in the prompt of
+   * the next Agent Run. A repeated message id answers `deduped` and adds
+   * nothing. Content longer than the transcript bound answers
+   * `ValidationError`, a message for another session answers
+   * `session_mismatch`, and after `close()` it answers `connection_closed`.
+   */
+  addAssistantMessage(
+    message: AssistantInjectionMessage,
+  ): Promise<AssistantMessageOutcome>;
   /** Aborts pending work and releases listeners. Idempotent; no later events are emitted. */
   close(): void;
 }
+
+/**
+ * The answer to {@link AgentConnection.addAssistantMessage}.
+ *
+ * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+ */
+export type AssistantMessageOutcome =
+  | {
+      readonly ok: true;
+      /** `inserted` for a new message id, `deduped` for a repeated one. */
+      readonly outcome: 'inserted' | 'deduped';
+    }
+  | {
+      readonly ok: false;
+      /**
+       * `ValidationError` for over-size content, `session_capacity` once too
+       * many message ids were remembered, `session_mismatch` for a message of
+       * another session, and `connection_closed` after `close()`.
+       */
+      readonly code:
+        | 'ValidationError'
+        | 'session_capacity'
+        | 'session_mismatch'
+        | 'connection_closed';
+      /** User-safe description of the refusal. */
+      readonly error: string;
+    };
 
 /** What the Engine wires into each {@link AgentConnection}. */
 export interface AgentConnectionDependencies {
@@ -140,35 +198,65 @@ export function createAgentConnection(
   });
   const admission = createInputAdmission();
   const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
+  const wallClock = options.wallClock ?? Date.now;
+  const transcript = createTranscript({ maxChars: TRANSCRIPT_MAX_CHARS });
+  const screenChanges = createScreenChangeQueue({
+    planner,
+    events,
+    diagnostics,
+    recordScreenNote: (runId, turnId, text) =>
+      transcript.recordScreenNote(runId, turnId, text),
+    recordUiChange: (runId, turnId, text) =>
+      transcript.recordUiChange(runId, turnId, text),
+    logger,
+    scheduleTimeout,
+    acknowledgementTimeoutMs,
+  });
   const runs: UtteranceRoute =
     agent === undefined
       ? createUiOnlyRuns({
-          screenChanges: createScreenChangeQueue({
-            planner,
-            events,
-            diagnostics,
-            recordScreenNote: () => undefined,
-            logger,
-            scheduleTimeout,
-            acknowledgementTimeoutMs,
-          }),
+          screenChanges,
           events,
           observe: diagnostics.run,
           clock,
+          wallClock,
+          transcript,
         })
       : createAgentRoute({
           options,
           agent,
-          planner,
           diagnostics,
           logger,
           events,
           clock,
+          wallClock,
           scheduleTimeout,
-          acknowledgementTimeoutMs,
+          screenChanges,
+          transcript,
         });
   return {
     subscribe: (listener) => events.subscribe(listener),
+    getHistory: () =>
+      Promise.resolve(
+        controller.signal.aborted
+          ? []
+          : transcript.readHistory(options.sessionId),
+      ),
+    addAssistantMessage(message) {
+      if (controller.signal.aborted)
+        return Promise.resolve(refusal('connection_closed'));
+      if (message.sessionId !== options.sessionId)
+        return Promise.resolve(refusal('session_mismatch'));
+      return Promise.resolve(
+        outcomeOf(
+          transcript.recordInjectedMessage({
+            id: message.id,
+            content: message.content,
+            timestamp: message.timestamp,
+          }),
+        ),
+      );
+    },
     close() {
       if (controller.signal.aborted) return;
       events.close();
@@ -211,35 +299,26 @@ export function createAgentConnection(
 function createAgentRoute({
   options,
   agent,
-  planner,
   diagnostics,
   logger,
   events,
   clock,
+  wallClock,
   scheduleTimeout,
-  acknowledgementTimeoutMs,
+  screenChanges,
+  transcript,
 }: {
   readonly options: OpenConnectionOptions;
   readonly agent: ResolvedAgentConfig;
-  readonly planner: SessionPlanner;
   readonly diagnostics: DiagnosticObservers;
   readonly logger: Logger;
   readonly events: OrderedEmitter<AgentEvent>;
   readonly clock: () => number;
+  readonly wallClock: () => number;
   readonly scheduleTimeout: AgentRunClock['scheduleTimeout'];
-  readonly acknowledgementTimeoutMs: number;
+  readonly screenChanges: ScreenChangeQueue;
+  readonly transcript: Transcript;
 }): AgentRunQueue {
-  const transcript = createTranscript({ maxChars: TRANSCRIPT_MAX_CHARS });
-  const screenChanges = createScreenChangeQueue({
-    planner,
-    events,
-    diagnostics,
-    recordScreenNote: (runId, turnId, text) =>
-      transcript.recordScreenNote(runId, turnId, text),
-    logger,
-    scheduleTimeout,
-    acknowledgementTimeoutMs,
-  });
   return createAgentRunQueue({
     agent,
     identity: {
@@ -250,6 +329,7 @@ function createAgentRoute({
     observe: diagnostics.run,
     logger,
     clock,
+    wallClock,
     scheduleTimeout,
     screenChanges,
     transcript,
@@ -291,6 +371,38 @@ export function scheduleGlobalTimeout(
   };
   arm();
   return () => timers.clearTimeout(handle as never);
+}
+
+type AssistantMessageRefusal = Extract<
+  AssistantMessageOutcome,
+  { readonly ok: false }
+>;
+
+const REFUSAL_TEXT: Record<AssistantMessageRefusal['code'], string> = {
+  ValidationError: 'The assistant message is too long.',
+  session_capacity: 'This connection cannot accept more assistant messages.',
+  session_mismatch: 'The assistant message belongs to another session.',
+  connection_closed: 'The connection is closed.',
+};
+
+function refusal(
+  code: AssistantMessageRefusal['code'],
+): AssistantMessageRefusal {
+  return { ok: false, code, error: REFUSAL_TEXT[code] };
+}
+
+function outcomeOf(outcome: InjectedMessageOutcome): AssistantMessageOutcome {
+  switch (outcome) {
+    case 'inserted':
+    case 'deduped':
+      return { ok: true, outcome };
+    case 'too_long':
+      return refusal('ValidationError');
+    case 'capacity_reached':
+      return refusal('session_capacity');
+    default:
+      return assertNever(outcome, 'injected message outcome');
+  }
 }
 
 function eventLogData(

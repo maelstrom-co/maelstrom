@@ -4,6 +4,7 @@ import {
   ActionName,
   AGENT_WIRE_VERSION,
   type AgentEvent,
+  AssistantInjectionMessage,
   AgentEventSchema,
   CallId,
   ChangeId,
@@ -15,6 +16,7 @@ import {
   MessageId,
   ok,
   RunId,
+  SessionHistoryEntryArraySchema,
   SessionId,
   VariantName,
 } from '@maelstrom-co/protocol';
@@ -76,7 +78,7 @@ import {
   BUDGET_CLOSING_MESSAGE,
   DEFAULT_AGENT_RUN_BUDGETS,
 } from './agent-run.js';
-import { toolCallRef } from './transcript.js';
+import { TRANSCRIPT_MAX_CHARS, toolCallRef } from './transcript.js';
 
 const PLANNER_PROSE_SENTINEL = 'PLANNER PROSE SENTINEL';
 const PLANNER_ERROR_SENTINEL = 'planner-error-sentinel-3b8f';
@@ -2688,6 +2690,286 @@ interface StalledCall {
 }
 
 const neverSettlingPlanner: ClarifyingPlanner = () => new Promise(() => {});
+
+describe('history through the connection handle', () => {
+  const sessionId = SessionId('agent-route');
+
+  test('a change_screen run reads back as one turn with the input id, wall-clock time, reply and its UI change', async () => {
+    const goal = 'show my last order';
+    const model = scriptedTextAdapter([
+      scriptedToolTurn([changeScreenCall('call-1', goal)], scriptedUsage(1, 1)),
+      scriptedTextTurn(['It is ', 'on screen.'], scriptedUsage(1, 1)),
+      scriptedTextTurn(['Nothing changed.'], scriptedUsage(1, 1)),
+    ]);
+    const session = openAgentSession({
+      model: model.adapter,
+      planner: addEventPlanner,
+      wallClock: () => 1_700_000_000_000,
+    });
+
+    const sent = session.send(
+      utterance('input-1', 'put my last order on screen', calendarChart()),
+    );
+    await waitUntil(() => uiChangesOf(session.received).length === 1);
+    const [change] = uiChangesOf(session.received);
+    if (change === undefined) throw new Error('no ui_change');
+    await session.connection.send(acknowledgementOf(change, calendarChart()));
+    await sent;
+    await session.send(utterance('input-2', 'thanks', calendarChart()));
+
+    const history = await session.connection.getHistory();
+    expect(history).toEqual([
+      {
+        kind: 'turn',
+        id: MessageId('input-1'),
+        sessionId,
+        timestamp: 1_700_000_000_000,
+        userIntent: 'put my last order on screen',
+        assistantMessage: 'It is on screen.',
+        uiChange: `applied: "${goal}"`,
+      },
+      {
+        kind: 'turn',
+        id: MessageId('input-2'),
+        sessionId,
+        timestamp: 1_700_000_000_000,
+        userIntent: 'thanks',
+        assistantMessage: 'Nothing changed.',
+      },
+    ]);
+    expect(SessionHistoryEntryArraySchema.safeParse(history).success).toBe(
+      true,
+    );
+  });
+
+  test('a change that settles after its run stopped waiting attaches to that earlier run, not the current one', async () => {
+    const time = createFakeAgentRunTime();
+    const goal = 'show my last order';
+    const model = scriptedTextAdapter([
+      scriptedToolTurn([changeScreenCall('call-1', goal)], scriptedUsage(1, 1)),
+      scriptedTextTurn(['Is it there?'], scriptedUsage(1, 1)),
+    ]);
+    const session = openAgentSession({
+      time,
+      model: model.adapter,
+      planner: addEventPlanner,
+      budgets: { maxElapsedMs: 100 },
+    });
+
+    const first = session.send(utterance('input-1', goal, calendarChart()));
+    await waitUntil(() => uiChangesOf(session.received).length === 1);
+    time.advance(100);
+    await first;
+    const second = session.send(
+      utterance('input-2', 'is it there?', calendarChart()),
+    );
+    const [change] = uiChangesOf(session.received);
+    if (change === undefined) throw new Error('no ui_change');
+    await session.connection.send(acknowledgementOf(change, calendarChart()));
+    await second;
+
+    const history = await session.connection.getHistory();
+    expect(history.map((entry) => entry.id)).toEqual([
+      MessageId('input-1'),
+      MessageId('input-2'),
+    ]);
+    expect(history[0]).toMatchObject({
+      uiChange: `applied: "${goal}"`,
+      assistantMessage: BUDGET_CLOSING_MESSAGE,
+    });
+    expect(history[1]).not.toHaveProperty('uiChange');
+  });
+
+  test('history carries no tool payload, tool arguments, identity or Instance content', async () => {
+    const referentSentinel = 'referent-sentinel-0c4d';
+    const toolResultSentinel = 'tool-result-sentinel-8e21';
+    const instanceSentinel = 'instance-sentinel-6b7f';
+    const order = orderTool({
+      latestOrder: () =>
+        Promise.resolve({ ...LATEST_ORDER, items: [toolResultSentinel] }),
+    });
+    const chart = JSON.parse(
+      JSON.stringify(calendarChart()).replaceAll(
+        'calendar-main',
+        instanceSentinel,
+      ),
+    ) as ChartRequest;
+    const planner: ClarifyingPlanner = (input) =>
+      Promise.resolve(
+        ok({
+          type: 'plan',
+          rationale: 'Add the order to the calendar.',
+          executionPlan: [
+            {
+              instanceId: InstanceId(instanceSentinel),
+              action: ActionName('addEvent'),
+            },
+          ],
+          layout: tilingLayoutOf(input.request),
+        }),
+      );
+    const model = scriptedTextAdapter([
+      scriptedToolTurn(
+        [
+          { id: 'c1', name: 'latest_order', args: {} },
+          changeScreenCall('call-2', 'show my last order', {
+            orderId: referentSentinel,
+          }),
+        ],
+        scriptedUsage(1, 1),
+      ),
+      scriptedTextTurn(['Done.'], scriptedUsage(1, 1)),
+    ]);
+    const session = openAgentSession({
+      model: model.adapter,
+      tools: [order.tool],
+      planner,
+    });
+
+    const sent = session.send(utterance('input-1', 'show my order', chart));
+    await waitUntil(() => uiChangesOf(session.received).length === 1);
+    const [change] = uiChangesOf(session.received);
+    if (change === undefined) throw new Error('no ui_change');
+    expect(JSON.stringify(change)).toContain(instanceSentinel);
+    await session.connection.send(acknowledgementOf(change, chart));
+    await sent;
+
+    const history = await session.connection.getHistory();
+    const serialized = JSON.stringify(history);
+    for (const sentinel of [
+      USER_SENTINEL,
+      TOKEN_SENTINEL,
+      referentSentinel,
+      toolResultSentinel,
+      instanceSentinel,
+    ])
+      expect(serialized).not.toContain(sentinel);
+    const allowedKeys = new Set([
+      'kind',
+      'id',
+      'sessionId',
+      'timestamp',
+      'userIntent',
+      'assistantMessage',
+      'uiChange',
+      'content',
+    ]);
+    for (const entry of history)
+      for (const key of Object.keys(entry))
+        expect(allowedKeys.has(key)).toBe(true);
+    expect(history).toHaveLength(1);
+  });
+
+  test('an injected assistant message reads back in order, reaches the next prompt once, dedupes and rejects over-size content', async () => {
+    const injected = 'Your refund was approved.';
+    const model = scriptedTextAdapter([
+      scriptedTextTurn(['Hello.'], scriptedUsage(1, 1)),
+      scriptedTextTurn(['Glad to hear.'], scriptedUsage(1, 1)),
+    ]);
+    const session = openAgentSession({
+      model: model.adapter,
+      wallClock: () => 5,
+    });
+    await session.send(utterance('input-1', 'hi'));
+
+    const message = AssistantInjectionMessage({
+      sessionId,
+      content: injected,
+      id: MessageId('injected-1'),
+      timestamp: 42,
+    });
+    expect(await session.connection.addAssistantMessage(message)).toEqual({
+      ok: true,
+      outcome: 'inserted',
+    });
+    expect(await session.connection.addAssistantMessage(message)).toEqual({
+      ok: true,
+      outcome: 'deduped',
+    });
+    expect(
+      await session.connection.addAssistantMessage(
+        AssistantInjectionMessage({
+          sessionId,
+          content: 'x'.repeat(TRANSCRIPT_MAX_CHARS + 1),
+          id: MessageId('injected-2'),
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      code: 'ValidationError',
+      error: expect.any(String),
+    });
+    await session.send(utterance('input-2', 'great'));
+
+    expect(await session.connection.getHistory()).toEqual([
+      {
+        kind: 'turn',
+        id: MessageId('input-1'),
+        sessionId,
+        timestamp: 5,
+        userIntent: 'hi',
+        assistantMessage: 'Hello.',
+      },
+      {
+        kind: 'injection',
+        id: MessageId('injected-1'),
+        sessionId,
+        timestamp: 42,
+        content: injected,
+      },
+      {
+        kind: 'turn',
+        id: MessageId('input-2'),
+        sessionId,
+        timestamp: 5,
+        userIntent: 'great',
+        assistantMessage: 'Glad to hear.',
+      },
+    ]);
+    const secondRequest = model.requests[1]?.messages;
+    expect(occurrencesIn(secondRequest, injected)).toBe(1);
+    expect(
+      (secondRequest as { role: string; content: unknown }[]).some(
+        (entry) =>
+          entry.role === 'assistant' &&
+          typeof entry.content === 'string' &&
+          entry.content.includes(injected),
+      ),
+    ).toBe(true);
+  });
+
+  test('history is empty before the first utterance and after close, and a message for another session is refused', async () => {
+    const session = openAgentSession();
+
+    expect(await session.connection.getHistory()).toEqual([]);
+    expect(
+      await session.connection.addAssistantMessage(
+        AssistantInjectionMessage({
+          sessionId: SessionId('another-session'),
+          content: 'Hello.',
+        }),
+      ),
+    ).toEqual({
+      ok: false,
+      code: 'session_mismatch',
+      error: expect.any(String),
+    });
+
+    await session.send(utterance('input-1', 'hi'));
+    session.connection.close();
+
+    expect(await session.connection.getHistory()).toEqual([]);
+    expect(
+      await session.connection.addAssistantMessage(
+        AssistantInjectionMessage({ sessionId, content: 'Hello.' }),
+      ),
+    ).toEqual({
+      ok: false,
+      code: 'connection_closed',
+      error: expect.any(String),
+    });
+  });
+});
 
 function addEventCandidate(chart: ChartRequest): PlannerCandidate {
   return {

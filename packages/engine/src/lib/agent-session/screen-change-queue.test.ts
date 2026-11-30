@@ -274,7 +274,40 @@ describe('createScreenChangeQueue', () => {
       },
     ]);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([
+      {
+        runId: RunId('run-1'),
+        turnId: 'run-1:turn-1',
+        text: 'applied: "Show order 1.1"',
+      },
+      {
+        runId: RunId('run-1'),
+        turnId: 'run-1:turn-1',
+        text: 'applied: "Show order 1.2"',
+      },
+    ]);
     expect(harness.time.pending()).toBe(0);
+  });
+
+  test('records a UI change note without a turn for an acknowledged job that has no model turn', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(withoutTurn(replyJob(1)));
+    harness.planner.respond(0, changeResponse(monthChart));
+    const change = await harness.nextUiChange();
+
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }]),
+    );
+    await answer;
+
+    expect(harness.uiChangeNotes).toEqual([
+      {
+        runId: RunId('run-1'),
+        turnId: undefined,
+        text: 'applied: "Show order 1.1"',
+      },
+    ]);
   });
 
   test('answers every goal failed (some steps did not run) with the change id when an Action outcome is not ok', async () => {
@@ -342,6 +375,13 @@ describe('createScreenChangeQueue', () => {
       changeId: change.changeId,
     });
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([
+      {
+        runId: RunId('run-1'),
+        turnId: 'run-1:turn-1',
+        text: 'unknown (the screen did not confirm): "Show order 1.1"',
+      },
+    ]);
     expect(
       harness
         .observedFor(screenChange(1).runId)
@@ -765,6 +805,7 @@ describe('createScreenChangeQueue', () => {
     });
     expect(harness.received).toEqual([]);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
     expect(
       harness
         .observedFor(screenChange(1).runId)
@@ -2694,6 +2735,11 @@ function createHarness({
     readonly metadata: DiagnosticMetadata;
   }[] = [];
   const notes: { runId: RunId; turnId: string; text: string }[] = [];
+  const uiChangeNotes: {
+    runId: RunId;
+    turnId: string | undefined;
+    text: string;
+  }[] = [];
   const logs: LogEntry[] = [];
   const logger: Logger = {
     debug: (message, data) => logs.push({ level: 'debug', message, data }),
@@ -2715,6 +2761,8 @@ function createHarness({
     },
     recordScreenNote: (runId, turnId, text) =>
       notes.push({ runId, turnId, text }),
+    recordUiChange: (runId, turnId, text) =>
+      uiChangeNotes.push({ runId, turnId, text }),
     logger,
     scheduleTimeout: time.clock.scheduleTimeout,
     acknowledgementTimeoutMs: ACKNOWLEDGEMENT_TIMEOUT_MS,
@@ -2729,6 +2777,7 @@ function createHarness({
     observed,
     sessionObserved,
     notes,
+    uiChangeNotes,
     logs,
     observedOf: (kind: string) =>
       observed.filter((entry) => entry.kind === kind),

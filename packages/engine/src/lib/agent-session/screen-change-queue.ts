@@ -31,7 +31,11 @@ import {
   type ScreenChangeOutcome,
   type ScreenChangeResult,
 } from './screen-change-result.js';
-import { capScreenNote, describeLateScreenChange } from './screen-note.js';
+import {
+  capScreenNote,
+  describeLateScreenChange,
+  describeUiChange,
+} from './screen-note.js';
 import type { PlanOutcome, SessionPlanner } from './session-planner.js';
 
 /**
@@ -114,6 +118,16 @@ export interface ScreenChangeQueueOptions {
   readonly recordScreenNote: (
     runId: RunId,
     turnId: string,
+    text: string,
+  ) => void;
+  /**
+   * Records a UI change note for every goal that settled with a change sent
+   * for it, live or late, under the run and model turn that asked for it.
+   * Not called once the queue closed.
+   */
+  readonly recordUiChange: (
+    runId: RunId,
+    turnId: string | undefined,
     text: string,
   ) => void;
   /** Receives warnings for Screen Changes dropped without a Chart and for failed Screen Changes. */
@@ -210,6 +224,7 @@ export function createScreenChangeQueue({
   events,
   diagnostics,
   recordScreenNote,
+  recordUiChange,
   logger,
   scheduleTimeout,
   acknowledgementTimeoutMs,
@@ -429,9 +444,10 @@ export function createScreenChangeQueue({
   }
 
   /**
-   * Settles every goal of a Screen Change once. When the run stopped waiting
-   * and the job belongs to a model turn, the outcome becomes a Screen Note,
-   * unless `live` says the run's calls still receive it.
+   * Settles every goal of a Screen Change once. A goal whose change went out
+   * records a UI change note. When the run stopped waiting and the job
+   * belongs to a model turn, the outcome also becomes a Screen Note, unless
+   * `live` says the run's calls still receive it.
    */
   function settleEach(
     queued: QueuedScreenChange,
@@ -458,6 +474,8 @@ export function createScreenChangeQueue({
         },
       );
       // The observer may close the queue.
+      if (!closed && result.changeId !== undefined)
+        recordUiChange(job.runId, job.turnId, describeUiChange(result.summary));
       if (
         !closed &&
         !live &&

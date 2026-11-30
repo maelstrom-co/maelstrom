@@ -10,6 +10,7 @@ import {
   type DiagnosticEvent,
   MessageId,
   ok,
+  SessionHistoryEntryArraySchema,
   SessionId,
 } from '@maelstrom-co/protocol';
 import { install } from '@sinonjs/fake-timers';
@@ -1964,6 +1965,99 @@ test('an utterance queued behind a run is planned when an error observer sends a
   } finally {
     connection.close();
   }
+});
+
+test('a UI-only utterance reads back as a turn with the Planner reply and its UI change, and a no-op plan adds no UI change', async () => {
+  const events: AgentEvent[] = [];
+  const emptyChart = makeTilingRequest({
+    instances: [],
+    layout: { type: 'tiling', tree: [], instances: [] },
+  });
+  const replies = ['Your calendar is hidden.', 'Already there.'];
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({
+        type: 'plan',
+        userMessage: replies.shift() ?? '',
+        rationale: '',
+        executionPlan: [],
+        layout: { tree: [], instances: [] },
+      }),
+  }).openConnection({
+    sessionId: SessionId('ui-only-history'),
+    user: { id: 'private-user' },
+    token: 'private-token',
+    wallClock: () => 1_700_000_000_000,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+
+  const sending = connection.send(utterance());
+  const change = await untilEvent(events, 'ui_change');
+  await acknowledge(connection, change, emptyChart);
+  await sending;
+  await connection.send({
+    ...utterance(),
+    inputId: MessageId('input-2'),
+    text: 'Hide it again',
+    chart: emptyChart,
+  });
+
+  const history = await connection.getHistory();
+  expect(history).toEqual([
+    {
+      kind: 'turn',
+      id: MessageId('input-1'),
+      sessionId: SessionId('ui-only-history'),
+      timestamp: 1_700_000_000_000,
+      userIntent: 'Keep my calendar visible',
+      assistantMessage: 'Your calendar is hidden.',
+      uiChange: 'applied: "Keep my calendar visible"',
+    },
+    {
+      kind: 'turn',
+      id: MessageId('input-2'),
+      sessionId: SessionId('ui-only-history'),
+      timestamp: 1_700_000_000_000,
+      userIntent: 'Hide it again',
+      assistantMessage: 'Already there.',
+    },
+  ]);
+  expect(SessionHistoryEntryArraySchema.safeParse(history).success).toBe(true);
+  expect(JSON.stringify(history)).not.toContain('private-');
+  connection.close();
+});
+
+test('a UI-only clarification reads back with the question as the reply', async () => {
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({ type: 'needs_clarification', question: 'Which calendar?' }),
+  }).openConnection({
+    sessionId: SessionId('ui-only-clarification'),
+    user: null,
+    wallClock: () => 7,
+  });
+
+  expect(await connection.getHistory()).toEqual([]);
+  await connection.send(utterance());
+
+  expect(await connection.getHistory()).toEqual([
+    {
+      kind: 'turn',
+      id: MessageId('input-1'),
+      sessionId: SessionId('ui-only-clarification'),
+      timestamp: 7,
+      userIntent: 'Keep my calendar visible',
+      assistantMessage: 'Which calendar?',
+    },
+  ]);
+  connection.close();
+  expect(await connection.getHistory()).toEqual([]);
 });
 
 async function untilEvent<Type extends AgentEvent['type']>(

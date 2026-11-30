@@ -1,12 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
 import { MessageId } from './message.js';
-import { SessionId } from './session.js';
 import {
   type SessionHistoryEntry,
   SessionHistoryEntryArraySchema,
   SessionHistoryEntrySchema,
 } from './session-history-entry.js';
+import { SessionId } from './session.js';
 
 const turn = {
   kind: 'turn',

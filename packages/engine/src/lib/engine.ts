@@ -125,7 +125,11 @@ function isChartRequestCandidate(message: unknown): boolean {
  */
 export interface Engine {
   /**
-   * Opens an isolated Agent Session with host-authorized identity. The UI-only route does not use the legacy history store.
+   * Opens an isolated Agent Session with host-authorized identity. The
+   * connection keeps its own in-memory transcript for both routes and serves
+   * the conversation from it through `getHistory()` and
+   * `addAssistantMessage()`. It neither reads nor writes the legacy history
+   * store behind {@link Engine.getHistory}.
    *
    * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
    */

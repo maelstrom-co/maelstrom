@@ -15,6 +15,7 @@ import {
 } from './run-events.js';
 import type { ScreenChangeQueue } from './screen-change-queue.js';
 import type { ScreenChangeResult } from './screen-change-result.js';
+import type { Transcript } from './transcript.js';
 
 /** Everything {@link createUiOnlyRuns} needs. */
 export interface UiOnlyRunsOptions {
@@ -26,6 +27,13 @@ export interface UiOnlyRunsOptions {
   readonly observe: RunObserver;
   /** Monotonic millisecond clock for measuring run duration. */
   readonly clock: () => number;
+  /** Wall-clock milliseconds stamped on each run's user input in the transcript. */
+  readonly wallClock: () => number;
+  /**
+   * The connection's transcript. A run records its utterance when it starts
+   * planning, then its reply and its ending when it finishes.
+   */
+  readonly transcript: Transcript;
 }
 
 /**
@@ -56,6 +64,8 @@ export function createUiOnlyRuns({
   events,
   observe,
   clock,
+  wallClock,
+  transcript,
 }: UiOnlyRunsOptions): UiOnlyRuns {
   const unsubmitted: UiOnlyRun[] = [];
   const pending = new Set<UiOnlyRun>();
@@ -71,6 +81,7 @@ export function createUiOnlyRuns({
         runId: RunId(crypto.randomUUID()),
         started: clock(),
         done: deferred(),
+        recorded: false,
       };
       pending.add(run);
       unsubmitted.push(run);
@@ -141,6 +152,13 @@ export function createUiOnlyRuns({
         onEvent: (event) => {
           switch (event.type) {
             case 'started':
+              transcript.recordUserInput(
+                runId,
+                input.inputId,
+                input.text,
+                wallClock(),
+              );
+              run.recorded = true;
               observe(runId, input.inputId, 'engine.agent.run.started', {
                 disposition: 'ui_only',
               });
@@ -156,6 +174,7 @@ export function createUiOnlyRuns({
     if (closed || !pending.has(run)) return;
     const ending = endingOf(result);
     if (ending !== undefined) {
+      if (run.recorded) record(run.runId, ending);
       const { events: wire, metadata } = buildRunEnding(
         run,
         clock(),
@@ -176,6 +195,17 @@ export function createUiOnlyRuns({
     pending.delete(run);
     run.done.resolve();
   }
+
+  function record(runId: RunId, { reply, failure }: UiOnlyRunEnding) {
+    if (reply !== undefined)
+      transcript.recordMessage(runId, `${runId}:reply`, reply);
+    transcript.recordEnding(
+      runId,
+      failure === undefined
+        ? { reason: 'completed' }
+        : { reason: 'error', code: failure.code, error: failure.error },
+    );
+  }
 }
 
 interface UiOnlyRun {
@@ -183,6 +213,7 @@ interface UiOnlyRun {
   readonly runId: RunId;
   readonly started: number;
   readonly done: Deferred;
+  recorded: boolean;
 }
 
 interface Deferred {

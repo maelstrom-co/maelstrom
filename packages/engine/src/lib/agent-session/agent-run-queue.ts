@@ -60,6 +60,8 @@ export interface AgentRunQueueOptions {
   readonly logger: Logger;
   /** Monotonic millisecond clock for run timing and budgets. */
   readonly clock: () => number;
+  /** Wall-clock milliseconds stamped on each run's user input in the transcript. */
+  readonly wallClock: () => number;
   /** Schedules a callback and returns a function that cancels it. */
   readonly scheduleTimeout: AgentRunClock['scheduleTimeout'];
   /**
@@ -123,6 +125,7 @@ export function createAgentRunQueue({
   observe,
   logger,
   clock,
+  wallClock,
   scheduleTimeout,
   screenChanges,
   transcript,
@@ -341,7 +344,12 @@ export function createAgentRunQueue({
   async function drive(run: ActiveAgentRun): Promise<void> {
     const turnBegan = clock();
     const priorMessages = transcript.renderPriorMessages();
-    transcript.recordUserInput(run.runId, run.input.text);
+    transcript.recordUserInput(
+      run.runId,
+      run.input.inputId,
+      run.input.text,
+      wallClock(),
+    );
     const aborted = whenAborted(run.controller.signal);
     const deadline = setupDeadline(agent, scheduleTimeout);
     let setup: AgentRunSetup | typeof SETUP_ABORTED | typeof SETUP_TIMED_OUT;

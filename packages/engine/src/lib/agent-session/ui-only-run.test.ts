@@ -16,6 +16,7 @@ import type {
   ScreenChangeRequestOptions,
 } from './screen-change-queue.js';
 import type { ScreenChangeResult } from './screen-change-result.js';
+import { createTranscript } from './transcript.js';
 import { createUiOnlyRuns } from './ui-only-run.js';
 
 test.each(['placeholder', 'accepted'] as const)(
@@ -323,6 +324,8 @@ function setup() {
     observe: (_runId, inputId, kind, metadata) =>
       observed.push({ kind, inputId, metadata }),
     clock: () => 0,
+    wallClock: () => 0,
+    transcript: createTranscript(),
   });
   return { runs, queue, events, observed, emitter };
 }
