@@ -2496,6 +2496,28 @@ describe('start hook', () => {
     ]);
     expect(JSON.stringify(harness.logs)).not.toContain(ERROR_SENTINEL);
   });
+
+  test('a start hook that notes a newer Chart and then throws fails the job with internal_error and aborts the replan', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+
+    const [answer] = harness.queue.request({
+      ...screenChange(1),
+      onStart: () => {
+        harness.queue.noteChart(weekChart);
+        throw new TypeError(ERROR_SENTINEL);
+      },
+    });
+    harness.queue.request(screenChange(2));
+
+    expect((await answer)?.status).toBe('failed');
+    expect(harness.errors().map((event) => event.code)).toEqual([
+      'internal_error',
+    ]);
+    expect(harness.planner.calls).toHaveLength(2);
+    expect(harness.planner.input(0).signal.aborted).toBe(true);
+    expect(harness.planner.input(1).owner.runId).toBe(screenChange(2).runId);
+  });
 });
 
 describe('jobs without a model turn', () => {

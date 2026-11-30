@@ -725,10 +725,12 @@ export function createScreenChangeQueue({
         try {
           queued.job.onStart?.();
         } catch (error) {
-          if (state.phase === 'planning' && state.planned === planned) {
-            abortPlanning(planned);
+          // A newer Chart noted by the hook may have replanned this job under a fresh attempt.
+          if (state.phase === 'planning' && state.planned.queued === queued) {
+            const active = state.planned;
+            abortPlanning(active);
             // Only the error's name: its message may carry model text.
-            failScreenChange(planned, 'internal_error', {
+            failScreenChange(active, 'internal_error', {
               errorName: error instanceof Error ? error.name : typeof error,
             });
           }
