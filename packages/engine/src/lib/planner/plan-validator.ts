@@ -26,7 +26,7 @@ export interface PlanValidationInput {
  * unresolved issues prevent the Engine from shipping the final response.
  * A response to a `skipReply: true` request runs through this hook even when
  * its `userMessage` is absent or blank. Clarification results bypass it.
- * `Engine.sendMessage` refuses them at its delivery boundary, but an agent
+ * `Engine.handle` refuses them at its delivery boundary, but an agent
  * connection ships a clarification's partial layout and Actions to the client
  * without running this hook.
  *
