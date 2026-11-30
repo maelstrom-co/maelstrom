@@ -192,7 +192,16 @@ jobs:
           '
       - name: Inspect trusted preview narration storage
         id: storage
-        run: bun --no-env-file --no-install infra/platform/narration-storage.ts discover all
+        run: |
+          staged="$(mktemp -d)"
+          trap 'rm -rf "$staged"' EXIT
+          : > "$staged/outputs"
+          if GITHUB_OUTPUT="$staged/outputs" bun --no-env-file --no-install infra/platform/narration-storage.ts discover all > "$staged/stdout"; then
+            cat "$staged/stdout"
+            cat "$staged/outputs" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Preview narration storage discovery failed. Continuing without preview narration."
+          fi
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_NARRATION_MANAGEMENT_API_TOKEN }}
           PRODUCTION_ACCOUNT_ID: ${{ vars.PRODUCTION_ACCOUNT_ID }}

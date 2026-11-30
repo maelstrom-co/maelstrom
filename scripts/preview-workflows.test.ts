@@ -1665,3 +1665,47 @@ test('only a validated production-scoped preview suffix enters unprivileged job 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('optional preview storage discovery publishes outputs only on success', () => {
+  const workflow = Bun.YAML.parse(read('deploy-preview.yml')) as {
+    jobs: Record<string, { steps: { id?: string; run?: string }[] }>;
+  };
+  const command = workflow.jobs['narration-storage'].steps.find(
+    ({ id }) => id === 'storage',
+  )?.run;
+  if (!command) throw new Error('Missing preview storage discovery command');
+  const directory = mkdtempSync(join(tmpdir(), 'preview-storage-'));
+  const output = join(directory, 'output');
+  const fakeBun = `
+    bun() {
+      printf 'cache-bucket=private-fixture\\n' >> "$GITHUB_OUTPUT"
+      printf 'discovery stdout\\n'
+      if [ "$DISCOVERY_EXIT" = 0 ]; then
+        printf 'delivery-bucket=public-fixture\\norigin=https://fixture.example\\n' >> "$GITHUB_OUTPUT"
+      fi
+      return "$DISCOVERY_EXIT"
+    }
+  `;
+  try {
+    for (const exit of ['1', '0']) {
+      writeFileSync(output, '');
+      const execution = Bun.spawnSync(['bash', '-e', '-c', fakeBun + command], {
+        cwd: root,
+        env: { ...process.env, GITHUB_OUTPUT: output, DISCOVERY_EXIT: exit },
+      });
+      expect(execution.exitCode).toBe(0);
+      expect(readFileSync(output, 'utf8')).toBe(
+        exit === '0'
+          ? 'cache-bucket=private-fixture\ndelivery-bucket=public-fixture\norigin=https://fixture.example\n'
+          : '',
+      );
+      expect(execution.stdout.toString()).toContain(
+        exit === '0' ? 'discovery stdout' : '::warning::',
+      );
+      if (exit !== '0')
+        expect(execution.stdout.toString()).not.toContain('discovery stdout');
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

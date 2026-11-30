@@ -808,3 +808,59 @@ for (const afterClaim of [false, true]) {
     },
   );
 }
+
+test('a transient response from one article preserves publication of other articles', async () => {
+  const older = '/blog/older-post/';
+  for (const [failure, failedRoute] of [
+    [408, older],
+    [429, older],
+    [503, older],
+    [503, path],
+  ] as const) {
+    const healthy = failedRoute === path ? older : path;
+    const fetched: string[] = [];
+    const delivered: string[] = [];
+    const reports: string[] = [];
+    let paid = 0;
+    const result = await publishPreviewNarration({
+      deliveryBase: base,
+      readTarget: async () => 'https://preview.example/',
+      readPriorityPaths: async () => [path],
+      maySynthesize: (route) => route === healthy,
+      report: (message) => reports.push(message),
+      async requestPage(url) {
+        fetched.push(url.pathname);
+        if (url.pathname === '/blog/') return html(archive([older, path]));
+        if (url.pathname === failedRoute)
+          return new Response('temporarily unavailable', { status: failure });
+        return html(
+          article('This article can be narrated.', undefined, healthy),
+        );
+      },
+      async deliver(key) {
+        delivered.push(key);
+      },
+      publication: {
+        ...settings,
+        store: memoryStore(),
+        async request(url, init) {
+          paid++;
+          return fixtureSpeech(url, init);
+        },
+      },
+    });
+    expect(result).toMatchObject({
+      status: 'published',
+      published: 1,
+      skipped: { download: 1 },
+    });
+    expect(fetched).toEqual(['/blog/', path, older]);
+    expect(paid).toBe(1);
+    expect(delivered.filter((key) => key.endsWith('/narration.json'))).toEqual([
+      `${prefix}${healthy.slice(1)}narration.json`,
+    ]);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toContain(failedRoute);
+    expect(reports[0]).toContain(String(failure));
+  }
+});

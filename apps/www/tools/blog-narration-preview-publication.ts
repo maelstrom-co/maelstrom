@@ -16,6 +16,8 @@ import {
 const maxArticles = 40;
 const maxSynthesisCharacters = 20_000;
 
+class TransientPreviewResponse extends Error {}
+
 interface PreviewPublication {
   readTarget: () => Promise<string | undefined>;
   report?: (message: string) => void;
@@ -72,9 +74,16 @@ export async function publishPreviewNarration(options: PreviewPublication) {
         .toLowerCase() !== 'text/html'
     ) {
       await response.body?.cancel();
-      throw new Error(
-        `Unexpected preview HTML response for ${path} (HTTP ${response.status})`,
-      );
+      const message = `Unexpected preview HTML response for ${path} (HTTP ${response.status})`;
+      if (
+        !response.redirected &&
+        (response.status === 408 ||
+          response.status === 429 ||
+          (response.status >= 500 && response.status < 600))
+      ) {
+        throw new TransientPreviewResponse(message);
+      }
+      throw new Error(message);
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -147,7 +156,11 @@ export async function publishPreviewNarration(options: PreviewPublication) {
         skipped.download += selected.length - index;
         break;
       }
-      if (error !== responseTooLarge) throw error;
+      if (error instanceof TransientPreviewResponse) {
+        options.report?.(error.message);
+      } else if (error !== responseTooLarge) {
+        throw error;
+      }
       skipped.download++;
       continue;
     }
