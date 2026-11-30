@@ -300,16 +300,25 @@ describe('jevKeepLayoutPlanner', () => {
       );
     });
 
-    test('sequence_too_long', async () => {
-      await expectDeferral(
-        makeRequest('add a task buy milk and tick it'),
+    test('sequence_too_long: a chain still unfinished after three more calls', async () => {
+      const deferral = await expectDeferral(
+        makeRequest('flip the calendar between week and month four times'),
         'sequence_too_long',
-        1,
-        (payload) => ({
-          choices: pickAddTask(payload, '"buy milk"'),
+        4,
+        (payload, call) => ({
+          choices: {
+            action: optionContaining(
+              payload,
+              'action',
+              call % 2 === 0
+                ? 'calendar-main, currently month: showWeek.'
+                : 'calendar-main, currently week: showMonth.',
+            ),
+          },
           nouls: { more_steps: 0.9 },
         }),
       );
+      expect(deferral.detail).toEqual({ extraCalls: 3 });
     });
 
     test('parameter_missing', async () => {
@@ -529,6 +538,167 @@ describe('jevKeepLayoutPlanner', () => {
           .filter((entry) => entry.msg === 'jev.call')
           .map((entry) => entry.data?.outcome),
       ).toEqual(['provider_timeout']);
+    });
+  });
+
+  describe('continuation after a Variant change', () => {
+    const SHOW_WEEK = 'calendar-main, currently month: showWeek.';
+    const WEEK_ADD_EVENT = 'calendar-main, currently week: addEvent.';
+    const standup = (intent: string) =>
+      makeRequest([
+        {
+          type: 'user_intent',
+          intent,
+          referents: { title: 'Standup', time: '9:00' },
+        },
+      ] as UpdateReason[]);
+    const firstPick = (payload: Payload) => ({
+      choices: { action: optionContaining(payload, 'action', SHOW_WEEK) },
+      nouls: { more_steps: 0.9 },
+    });
+
+    test('ships both Actions in order on the unchanged layout in two calls', async () => {
+      const request = standup('show the week, then add standup at 9:00');
+      const { result, calls } = await plan(request, (payload, call) =>
+        call === 0
+          ? firstPick(payload)
+          : {
+              choices: {
+                action: optionContaining(payload, 'action', WEEK_ADD_EVENT),
+              },
+            },
+      );
+
+      expect(calls).toHaveLength(2);
+      const candidate = shipped(result);
+      expect(candidate.executionPlan).toEqual([
+        { instanceId: 'calendar-main', action: 'showWeek' },
+        {
+          instanceId: 'calendar-main',
+          action: 'addEvent',
+          paramsJson: JSON.stringify({ title: 'Standup', time: '9:00' }),
+        },
+      ]);
+      const { type: _type, ...currentLayout } = plain(request.layout) as {
+        type: string;
+      };
+      expect(candidate.layout).toEqual(currentLayout as never);
+    });
+
+    test('offers the Actions of the new Variant and the planned picks to the next call', async () => {
+      const { calls } = await plan(
+        standup('show the week, then add standup at 9:00'),
+        (payload, call) =>
+          call === 0
+            ? firstPick(payload)
+            : {
+                choices: {
+                  action: optionContaining(payload, 'action', WEEK_ADD_EVENT),
+                },
+              },
+      );
+
+      const first = Object.values(calls[0]?.questions.action?.criteria ?? {});
+      const next = calls[1] as Payload;
+      const offered = Object.values(next.questions.action?.criteria ?? {});
+      expect(first.some((text) => text.includes(WEEK_ADD_EVENT))).toBe(false);
+      expect(
+        offered.some((text) =>
+          text.includes('calendar-main, currently week: showMonth.'),
+        ),
+      ).toBe(true);
+      expect(offered.some((text) => text.includes(SHOW_WEEK))).toBe(false);
+      expect(offered.some((text) => text.includes('journal-main'))).toBe(false);
+      expect(next.state.plannedActions).toEqual([
+        { instanceId: 'calendar-main', action: 'showWeek', parameters: {} },
+      ]);
+    });
+
+    test('stops when the next call answers that nothing is left', async () => {
+      const { result, calls } = await plan(
+        makeRequest('show the week view'),
+        (payload, call) =>
+          call === 0 ? firstPick(payload) : { choices: { action: 'done' } },
+      );
+
+      expect(calls).toHaveLength(2);
+      expect(shipped(result).executionPlan).toEqual([
+        { instanceId: 'calendar-main', action: 'showWeek' },
+      ]);
+    });
+
+    test('a failed step defers with its own code and ships nothing', async () => {
+      await expectDeferral(
+        makeRequest('show the week, then add an event'),
+        'parameter_missing',
+        2,
+        (payload, call) => {
+          if (call === 0) return firstPick(payload);
+          const action = optionContaining(payload, 'action', WEEK_ADD_EVENT);
+          return {
+            choices: { action, [`${action}/title`]: 'not_stated' },
+          };
+        },
+      );
+    });
+
+    test('a step that times out defers decision_timeout', async () => {
+      await expectDeferral(
+        makeRequest('show the week, then add an event'),
+        'decision_timeout',
+        2,
+        (payload, call) => (call === 0 ? firstPick(payload) : 'hang'),
+        { timeoutMs: 50 },
+      );
+    });
+
+    test('a step that targets a hidden Vessel defers target_not_visible', async () => {
+      await expectDeferral(
+        makeRequest('show the week, then open my journal'),
+        'target_not_visible',
+        2,
+        (payload, call) =>
+          call === 0
+            ? firstPick(payload)
+            : { choices: { action: 'not_on_screen' } },
+      );
+    });
+
+    test('re-checks the layout with the final Variants', async () => {
+      const request = makeRequest('add a task buy milk, then open Monday', {
+        tree: ['V:1,1', 'ID:journal-main', 'ID:tasks-main'],
+      });
+      const deferral = await expectDeferral(
+        request,
+        'layout_no_longer_fits',
+        2,
+        (payload, call) => {
+          if (call === 0)
+            return {
+              choices: pickAddTask(payload, '"buy milk"'),
+              nouls: { more_steps: 0.9 },
+            };
+          const action = optionContaining(
+            payload,
+            'action',
+            'journal-main, currently list: openEntry.',
+          );
+          return {
+            choices: {
+              action,
+              [`${action}/title`]: optionContaining(
+                payload,
+                `${action}/title`,
+                '"Monday"',
+              ),
+            },
+          };
+        },
+      );
+      expect(deferral.detail).toEqual({
+        instanceId: 'journal-main',
+        variant: 'entry',
+      });
     });
   });
 

@@ -24,6 +24,7 @@ import {
   type Result,
   type TilingLayout,
   type UserIntentReason,
+  type VariantName,
   type VesselAction,
   type VesselId,
   type VesselInstanceSnapshot,
@@ -80,7 +81,7 @@ export interface KeepLayoutPick {
   readonly instanceId: InstanceId;
   /** The Vessel of that Instance. */
   readonly vesselId: VesselId;
-  /** The Action's name, offered at the Instance's current Variant. */
+  /** The Action's name, offered at the Instance's Variant when it runs. */
   readonly action: VesselAction['name'];
   /** The bound parameter values, keyed by parameter name. */
   readonly parameters: Readonly<Record<string, unknown>>;
@@ -97,11 +98,11 @@ export interface KeepLayoutPicks {
 /** Options of {@link buildJevKeepLayoutPlanner} that do not depend on the provider. */
 export interface JevKeepLayoutOptions {
   /**
-   * Hand off with `decision_timeout` when Jev has not answered by then, in
-   * milliseconds. A positive integer no larger than 2147483647. Defaults to
-   * 800. In {@link jevKeepLayoutPlanner} it wins over `typesafe.timeoutMs`,
-   * and the resolved value is both this deadline and the TypeSafe client's
-   * per-call timeout.
+   * Hand off with `decision_timeout` when Jev has not answered one call by
+   * then, in milliseconds. A positive integer no larger than 2147483647.
+   * Defaults to 800. In {@link jevKeepLayoutPlanner} it wins over
+   * `typesafe.timeoutMs`, and the resolved value is both this per-call
+   * deadline and the TypeSafe client's per-call timeout.
    */
   readonly timeoutMs?: number;
   /**
@@ -143,13 +144,17 @@ const MORE_STEPS_QUESTION = 'more_steps';
 const NOT_ON_SCREEN = 'not_on_screen';
 const NOT_OFFERED = 'not_offered';
 const SEVERAL_FIT = 'several_fit';
+const DONE = 'done';
+const MAX_EXTRA_CALLS = 3;
 
 /**
- * A light Planner that keeps the current tiling layout and plans one Action
- * on a visible Instance with a single TypeSafe Jev call. Jev answers in that
- * one call whether the screen must change, which offered Action carries out
- * the intent, its parameter values and whether more steps would follow.
- * Parameters named in the intent's `referents` bind to the referent value.
+ * A light Planner that keeps the current tiling layout and plans Actions on
+ * visible Instances with TypeSafe Jev. One combined call answers whether the
+ * screen must change, which offered Action carries out the intent, its
+ * parameter values and whether more steps follow. When they do, it plans one
+ * step per call from the Variants the earlier steps lead to, with at most 3
+ * extra calls before it defers `sequence_too_long`. Parameters named in the
+ * intent's `referents` bind to the referent value.
  *
  * It never changes the layout, never asks the user and never wraps a
  * fallback: anything it cannot plan defers with `source: 'jevKeepLayout'`
@@ -246,18 +251,104 @@ async function planKeepingLayout(
       reason: 'not_tiling',
     });
   const layout = request.layout;
-  const visible = getVisibleInstanceIds(layout);
-  const options = actionOptions(request, layout, ctx, reason, visible);
-  if (options.length === 0) return keepLayoutDeferral('no_visible_actions');
+  const scene: Scene = {
+    input,
+    ctx,
+    ask,
+    timeoutMs,
+    turn,
+    reason,
+    layout,
+    visible: getVisibleInstanceIds(layout),
+  };
+  const variants = new Map(
+    request.instances.map((instance) => [
+      instance.instanceId,
+      instance.variant,
+    ]),
+  );
+  if (actionOptions(scene, variants).length === 0)
+    return keepLayoutDeferral('no_visible_actions');
 
+  const picks: KeepLayoutPick[] = [];
+  let lastChanged: InstanceId | undefined;
+  for (let extraCalls = 0; ; extraCalls += 1) {
+    const step = await planStep(scene, variants, picks);
+    if (isErr(step)) return step;
+    const { pick, transitionsTo, moreSteps } = step.value;
+    if (!pick) break;
+    picks.push(pick);
+    turn.picks = [...picks];
+    if (transitionsTo) {
+      variants.set(pick.instanceId, transitionsTo);
+      lastChanged = pick.instanceId;
+    }
+    if (!moreSteps) break;
+    if (extraCalls === MAX_EXTRA_CALLS)
+      return keepLayoutDeferral('sequence_too_long', { extraCalls });
+  }
+
+  const visibleAfter = declaredInstances(request, layout)
+    .filter((instance) => scene.visible.has(instance.instanceId))
+    .map((instance) => ({
+      ...instance,
+      variant: variants.get(instance.instanceId) ?? instance.variant,
+    }));
+  if (!layoutFits(request, layout.tree, visibleAfter)) {
+    const instanceId = lastChanged ?? picks[picks.length - 1]?.instanceId;
+    return keepLayoutDeferral(
+      'layout_no_longer_fits',
+      instanceId === undefined
+        ? undefined
+        : { instanceId, variant: variants.get(instanceId) ?? null },
+    );
+  }
+
+  return validated(
+    request,
+    ctx,
+    layout,
+    picks,
+    request.skipReply === true
+      ? undefined
+      : (reply?.({ picks, request }) ?? DEFAULT_REPLY),
+  );
+}
+
+interface Scene {
+  readonly input: PlanningInput;
+  readonly ctx: StageContext;
+  readonly ask: Ask;
+  readonly timeoutMs: number;
+  readonly turn: TurnRecord;
+  readonly reason: UserIntentReason;
+  readonly layout: TilingLayout;
+  readonly visible: ReadonlySet<InstanceId>;
+}
+
+interface StepOutcome {
+  readonly pick?: KeepLayoutPick;
+  readonly transitionsTo?: VariantName;
+  readonly moreSteps: boolean;
+}
+
+async function planStep(
+  scene: Scene,
+  variants: ReadonlyMap<InstanceId, VariantName>,
+  planned: readonly KeepLayoutPick[],
+): Promise<Result<StepOutcome, Deferred | CancellationError>> {
+  const { input, reason, layout, visible } = scene;
+  const { request } = input;
+  const continuing = planned.length > 0;
+  const options = actionOptions(scene, variants);
   const questions: Record<string, Question> = {
-    [SCREEN_QUESTION]: SCREEN,
-    [ACTION_QUESTION]: actionQuestion(options),
-    [MORE_STEPS_QUESTION]: MORE_STEPS,
+    ...(!continuing && { [SCREEN_QUESTION]: SCREEN }),
+    [ACTION_QUESTION]: actionQuestion(options, continuing),
+    [MORE_STEPS_QUESTION]: continuing ? STILL_MORE_STEPS : MORE_STEPS,
     ...Object.assign({}, ...options.map((option) => option.questions)),
   };
   const asked = await askWithTimeout(
-    ask,
+    scene.ask,
     {
       state: {
         intent: reason.intent,
@@ -266,26 +357,36 @@ async function planKeepingLayout(
         screen: declaredInstances(request, layout).map((instance) => ({
           instanceId: instance.instanceId,
           vesselId: instance.vesselId,
-          variant: instance.variant,
+          variant: variants.get(instance.instanceId) ?? instance.variant,
           visible: visible.has(instance.instanceId),
         })),
+        ...(continuing && {
+          plannedActions: planned.map((pick) => ({
+            instanceId: pick.instanceId,
+            action: pick.action,
+            parameters: pick.parameters as JsonValue,
+          })),
+        }),
       },
       questions,
     },
-    ctx,
-    timeoutMs,
-    turn,
+    scene.ctx,
+    scene.timeoutMs,
+    scene.turn,
   );
   if (isErr(asked)) return asked;
   const answers = asked.value.answers;
 
-  const screen = answers[SCREEN_QUESTION];
-  if (!screen)
-    return keepLayoutDeferral('decision_error', { missing: SCREEN_QUESTION });
-  if (isYes(screen)) return keepLayoutDeferral('screen_must_change');
+  if (!continuing) {
+    const screen = answers[SCREEN_QUESTION];
+    if (!screen)
+      return keepLayoutDeferral('decision_error', { missing: SCREEN_QUESTION });
+    if (isYes(screen)) return keepLayoutDeferral('screen_must_change');
+  }
   const picked = answers[ACTION_QUESTION];
   if (!picked)
     return keepLayoutDeferral('decision_error', { missing: ACTION_QUESTION });
+  if (continuing && picked.choice === DONE) return ok({ moreSteps: false });
   if (picked.choice === NOT_ON_SCREEN)
     return keepLayoutDeferral('target_not_visible');
   if (picked.choice === NOT_OFFERED)
@@ -304,55 +405,37 @@ async function planKeepingLayout(
     return keepLayoutDeferral('decision_error', {
       missing: MORE_STEPS_QUESTION,
     });
-  if (isYes(moreSteps)) return keepLayoutDeferral('sequence_too_long');
 
   const bound = bindOption(option, answers);
   if (isErr(bound)) return bound;
-  const pick: KeepLayoutPick = {
-    instanceId: option.instance.instanceId,
-    vesselId: option.instance.vesselId,
-    action: option.definition.name,
-    parameters: bound.value,
-  };
-  turn.picks = [pick];
-
-  const finalVariant =
-    option.definition.transitionsTo ?? option.instance.variant;
-  const visibleAfter = declaredInstances(request, layout)
-    .filter((instance) => visible.has(instance.instanceId))
-    .map((instance) =>
-      instance.instanceId === option.instance.instanceId
-        ? { ...instance, variant: finalVariant }
-        : instance,
-    );
-  if (!layoutFits(request, layout.tree, visibleAfter))
-    return keepLayoutDeferral('layout_no_longer_fits', {
+  return ok({
+    pick: {
       instanceId: option.instance.instanceId,
-      variant: finalVariant,
-    });
-
-  return validated(
-    request,
-    ctx,
-    layout,
-    [pick],
-    request.skipReply === true
-      ? undefined
-      : (reply?.({ picks: [pick], request }) ?? DEFAULT_REPLY),
-  );
+      vesselId: option.instance.vesselId,
+      action: option.definition.name,
+      parameters: bound.value,
+    },
+    ...(option.definition.transitionsTo && {
+      transitionsTo: option.definition.transitionsTo,
+    }),
+    moreSteps: isYes(moreSteps),
+  });
 }
 
 function actionOptions(
-  request: ChartRequest,
-  layout: TilingLayout,
-  ctx: StageContext,
-  reason: UserIntentReason,
-  visible: ReadonlySet<InstanceId>,
+  scene: Scene,
+  variants: ReadonlyMap<InstanceId, VariantName>,
 ): ActionOption[] {
+  const { input, ctx, reason, visible } = scene;
+  const { request } = input;
   const snapshot = enumSnapshotOf(request, ctx);
   const options: ActionOption[] = [];
-  for (const instance of declaredInstances(request, layout)) {
-    if (!visible.has(instance.instanceId)) continue;
+  for (const current of declaredInstances(request, scene.layout)) {
+    if (!visible.has(current.instanceId)) continue;
+    const instance = {
+      ...current,
+      variant: variants.get(current.instanceId) ?? current.variant,
+    };
     for (const definition of legalActions(
       instance.vesselId,
       instance.variant,
@@ -506,7 +589,7 @@ async function askWithTimeout(
   } finally {
     clearTimeout(timer);
     if (onAbort) ctx.signal?.removeEventListener('abort', onAbort);
-    turn.decisionMs = Math.round(performance.now() - started);
+    turn.recordDecision(started);
   }
   if (result === ABORTED || ctx.signal?.aborted) return cancelled(ctx.signal);
   if (result === TIMED_OUT)
@@ -613,10 +696,19 @@ function parameterLead(
   return `If the action is ${definition.name} on ${instance.instanceId}`;
 }
 
-function actionQuestion(options: readonly ActionOption[]): Question {
+function actionQuestion(
+  options: readonly ActionOption[],
+  continuing: boolean,
+): Question {
   return choice(
-    'Which single action, offered by a Vessel on screen in its current view, carries out the latest intent?',
+    continuing
+      ? 'The planned actions already ran and the screen shows their result. Which single action, offered by a Vessel on screen in its current view, carries out the next step of the latest intent?'
+      : 'Which single action, offered by a Vessel on screen in its current view, carries out the latest intent?',
     {
+      ...(continuing && {
+        [DONE]:
+          'Every step the latest intent asks for is already among the planned actions.',
+      }),
       ...Object.fromEntries(
         options.map((option) => [
           option.key,
@@ -641,18 +733,29 @@ const MORE_STEPS: Question = noul(
   'Does the latest intent need more than one action, for example two things joined by "and" or "then", or a step that only becomes possible after the first action changes a view?',
 );
 
+const STILL_MORE_STEPS: Question = noul(
+  'After the planned actions and the one picked now, does the latest intent still need another action?',
+);
+
 function isYes(answer: Answer): boolean {
   return (answer.probability ?? 0) >= YES_THRESHOLD;
 }
 
 class TurnRecord {
   decisionMs: number | undefined;
+  decisions = 0;
   picks: readonly KeepLayoutPick[] = [];
 
   constructor(
     private readonly input: PlanningInput,
     private readonly ctx: StageContext,
   ) {}
+
+  recordDecision(started: number): void {
+    this.decisions += 1;
+    this.decisionMs =
+      (this.decisionMs ?? 0) + Math.round(performance.now() - started);
+  }
 
   finish(outcome: Outcome): void {
     const deferral =
@@ -666,6 +769,7 @@ class TurnRecord {
         : 'planned',
       ...(deferral && { code: deferral.code, detail: deferral.detail }),
       ...(this.decisionMs !== undefined && { decisionMs: this.decisionMs }),
+      decisions: this.decisions,
       picks: this.picks.map((pick) => `${pick.instanceId}.${pick.action}`),
     });
   }
