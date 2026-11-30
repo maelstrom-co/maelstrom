@@ -10,6 +10,7 @@ import {
   narrationInspectionEntrypoint,
   narrationProfile,
   narrationTarget,
+  previewExpiry,
   type NarrationStorageKind,
 } from './src/NarrationStorageContract.js';
 
@@ -86,6 +87,7 @@ async function verifyInventory(
 async function readResourceState(
   target: InventoryTarget,
   runAlchemy: RunAlchemy,
+  allowCreating = false,
 ) {
   const { code, stdout } = await runAlchemy(
     [
@@ -120,7 +122,12 @@ async function readResourceState(
     !state ||
     state.fqn !== target.fqn ||
     state.logicalId !== target.fqn ||
-    !['created', 'updated'].includes(String(state.status)) ||
+    (!['created', 'updated'].includes(String(state.status)) &&
+      !(
+        allowCreating &&
+        state.status === 'creating' &&
+        state.attr === undefined
+      )) ||
     state.providerMode !== 'live' ||
     state.removalPolicy !== 'retain'
   ) {
@@ -131,9 +138,7 @@ async function readResourceState(
   return state;
 }
 
-async function readState(target: Target, runAlchemy: RunAlchemy) {
-  const state = await readResourceState(target, runAlchemy);
-  if (!state) return;
+function readBucketState(target: Target, state: RecordValue) {
   const attr = record(state.attr);
   if (
     !attr ||
@@ -219,9 +224,57 @@ const headersMatch = (actual: unknown, saved: unknown) => {
   );
 };
 
+async function verifyDeliveryLocks(
+  observed: NonNullable<Awaited<ReturnType<typeof observeBucket>>>,
+) {
+  const settings = await observed.get('/lock');
+  const rules = settings?.rules ?? [];
+  if (!Array.isArray(rules))
+    throw new Error('Invalid narration delivery lock rules');
+  const now = Date.now();
+  for (const entry of rules) {
+    const rule = record(entry);
+    const condition = record(rule?.condition);
+    if (
+      typeof rule?.id !== 'string' ||
+      typeof rule.enabled !== 'boolean' ||
+      (rule.prefix != null && typeof rule.prefix !== 'string')
+    ) {
+      throw new Error('Invalid narration delivery lock rule');
+    }
+    if (!rule.enabled) continue;
+    // The managed deletion rule covers the whole bucket, including every lock prefix.
+    let blocksExpiry: boolean;
+    if (condition?.type === 'Indefinite') blocksExpiry = true;
+    else if (
+      condition?.type === 'Age' &&
+      typeof condition.maxAgeSeconds === 'number' &&
+      Number.isFinite(condition.maxAgeSeconds) &&
+      condition.maxAgeSeconds >= 0
+    ) {
+      blocksExpiry = condition.maxAgeSeconds > previewExpiry;
+    } else if (
+      condition?.type === 'Date' &&
+      typeof condition.date === 'string' &&
+      Number.isFinite(Date.parse(condition.date))
+    ) {
+      blocksExpiry = Date.parse(condition.date) > now;
+    } else {
+      throw new Error(
+        `Invalid narration delivery lock condition for ${JSON.stringify(rule.id)}`,
+      );
+    }
+    if (blocksExpiry) {
+      throw new Error(
+        `Narration delivery lock ${JSON.stringify(rule.id)} with prefix ${JSON.stringify(rule.prefix ?? '')} prevents the 30-day expiry`,
+      );
+    }
+  }
+}
+
 async function verifyConfiguration(
   target: Target,
-  state: NonNullable<Awaited<ReturnType<typeof readState>>>,
+  state: ReturnType<typeof readBucketState>,
   observed: NonNullable<Awaited<ReturnType<typeof observeBucket>>>,
   requireDesired: boolean,
 ) {
@@ -320,16 +373,63 @@ async function verifyConfiguration(
     }
   }
 
+  await verifyDeliveryLocks(observed);
   return `https://${managed.domain}`;
 }
 
-export async function inspectNarrationStorage(
+async function probePublicDelivery(origin: string, deps: Dependencies) {
+  const response = await deps.request(
+    `${origin}/.maelstrom-narration-verification/${crypto.randomUUID()}`,
+    {
+      method: 'HEAD',
+      credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+  if (response.status !== 404) {
+    throw new Error(
+      `Narration public delivery probe failed (HTTP ${response.status})`,
+    );
+  }
+}
+
+export function inspectNarrationStorage(target: Target, deps: Dependencies) {
+  return inspectBucket(target, deps, false);
+}
+
+async function inspectBucket(
   target: Target,
   deps: Dependencies,
-  requireDesired = true,
+  reconciliationPreflight: boolean,
 ) {
   if (!deps.token) return;
-  const state = await readState(target, deps.runAlchemy);
+  const resource = await readResourceState(
+    target,
+    deps.runAlchemy,
+    reconciliationPreflight,
+  );
+  if (resource?.status === 'creating') {
+    if (
+      resource.resourceType !== 'Cloudflare.R2.Bucket' ||
+      !isDeepStrictEqual(
+        resource.props,
+        narrationBucketProps(target.public ? 'delivery' : 'cache'),
+      )
+    ) {
+      throw new Error(
+        `Invalid narration bucket creation checkpoint for ${target.stack}`,
+      );
+    }
+    if (await observeBucket(target, deps)) {
+      throw new Error(
+        `Narration bucket already exists during interrupted creation of ${target.stack}`,
+      );
+    }
+    return;
+  }
+
+  const state = resource && readBucketState(target, resource);
   const observed = await observeBucket(target, deps);
   if (!state && !observed) return;
   if (!state)
@@ -340,13 +440,11 @@ export async function inspectNarrationStorage(
     target,
     state,
     observed,
-    requireDesired,
+    !reconciliationPreflight,
   );
-  return {
-    account: state.account,
-    bucket: state.bucket,
-    origin,
-  };
+  if (origin && !reconciliationPreflight)
+    await probePublicDelivery(origin, deps);
+  return { account: state.account, bucket: state.bucket, origin };
 }
 
 export async function reconcileNarrationStorage(
@@ -356,7 +454,7 @@ export async function reconcileNarrationStorage(
 ) {
   if (!deps.token || !(await current())) return;
   await verifyInventory(target, deps.runAlchemy);
-  const existing = await inspectNarrationStorage(target, deps, false);
+  const existing = await inspectBucket(target, deps, true);
   const args = [
     'deploy',
     target.entrypoint,
@@ -372,7 +470,7 @@ export async function reconcileNarrationStorage(
   if (plan.code !== 0)
     throw new Error(`Narration storage dry run failed for ${target.stack}`);
   await verifyInventory(target, deps.runAlchemy);
-  const beforeApply = await inspectNarrationStorage(target, deps, false);
+  const beforeApply = await inspectBucket(target, deps, true);
   if (!isDeepStrictEqual(existing, beforeApply)) {
     throw new Error(
       `Narration storage ownership changed during planning for ${target.stack}`,
@@ -387,22 +485,6 @@ export async function reconcileNarrationStorage(
     throw new Error(
       `Narration storage failed post-apply verification for ${target.stack}`,
     );
-  if (verified.origin) {
-    const response = await deps.request(
-      `${verified.origin}/.maelstrom-narration-verification/${crypto.randomUUID()}`,
-      {
-        method: 'HEAD',
-        credentials: 'omit',
-        redirect: 'error',
-        signal: AbortSignal.timeout(15_000),
-      },
-    );
-    if (response.status !== 404) {
-      throw new Error(
-        `Narration public delivery probe failed (HTTP ${response.status})`,
-      );
-    }
-  }
   return verified;
 }
 

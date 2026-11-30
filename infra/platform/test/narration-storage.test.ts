@@ -40,6 +40,8 @@ function fixture(kind: NarrationStorageKind) {
   let exists = false;
   let apiStatus = 200;
   let probeStatus = 404;
+  let lockRules: unknown;
+  let createOnDryRun = false;
   let stdoutOverride: string | undefined;
   let exitCode = 0;
   const extraRows: string[] = [];
@@ -56,7 +58,7 @@ function fixture(kind: NarrationStorageKind) {
     token: 'fixture-management-token',
     async runAlchemy(args: readonly string[], accountId: string) {
       commands.push({ args, accountId });
-      if (args[1] === 'inventory') {
+      if (args[0] === 'state' && args[1] === 'inventory') {
         return {
           code: 0,
           stdout: JSON.stringify([
@@ -66,13 +68,20 @@ function fixture(kind: NarrationStorageKind) {
         };
       }
       if (args[0] === 'deploy') {
+        if (createOnDryRun && args.includes('--dry-run')) exists = true;
         if (args.includes('--dry-run') && addRowOnDryRun)
           extraRows.push('Other/DestroyableResource');
         if (!args.includes('--dry-run')) {
           stateReady = exists = true;
           saved = desired;
+          ownershipOverrides = {};
         }
         return { code: 0, stdout: '' };
+      }
+      if (args[0] !== 'state' || args[1] !== 'get') {
+        throw new Error(
+          `Unexpected Alchemy fixture command: ${args.join(' ')}`,
+        );
       }
       return {
         code: exitCode,
@@ -127,6 +136,7 @@ function fixture(kind: NarrationStorageKind) {
             conditions: { prefix },
           })),
         });
+      if (url.endsWith('/lock')) return envelope({ rules: lockRules });
       if (url.endsWith('/cors')) {
         return saved.cors.length
           ? envelope({
@@ -155,6 +165,17 @@ function fixture(kind: NarrationStorageKind) {
     seed(props = desired) {
       stateReady = exists = true;
       saved = props;
+    },
+    seedCreating() {
+      stateReady = true;
+      exists = false;
+      ownershipOverrides = { status: 'creating', attr: undefined };
+    },
+    onPlanCreateBucket() {
+      createOnDryRun = true;
+    },
+    setLockRules(value: unknown) {
+      lockRules = value;
     },
     collision() {
       exists = true;
@@ -520,12 +541,12 @@ function productionDeliveryFixture() {
       if (args.includes(cache.target.stack))
         return cache.deps.runAlchemy(args, accountId);
       expect(accountId).toBe(production);
-      if (args[1] === 'inventory')
+      if (args[0] === 'state' && args[1] === 'inventory')
         return {
           code: 0,
           stdout: JSON.stringify(persisted ? [narrationDelivery.fqn] : []),
         };
-      if (args[1] === 'get') {
+      if (args[0] === 'state' && args[1] === 'get') {
         return {
           code: 0,
           stdout: persisted
@@ -534,7 +555,10 @@ function productionDeliveryFixture() {
 `,
         };
       }
-      expect(args[0]).toBe('deploy');
+      if (args[0] !== 'deploy')
+        throw new Error(
+          `Unexpected Alchemy fixture command: ${args.join(' ')}`,
+        );
       deploys.push([...args]);
       if (args.includes('--dry-run')) {
         duringPlan?.();
@@ -713,4 +737,112 @@ test('production provisions narration routes outside the website dependency chai
   const siteJob = workflow.split('\n  deploy:\n')[1];
   expect(siteJob).toContain('needs: platform');
   expect(siteJob).not.toContain('needs.narration-storage');
+});
+
+test('resumes only an exact pending bucket checkpoint with authenticated absence at both gates', async () => {
+  const resumed = fixture('cache');
+  resumed.seedCreating();
+  await expect(
+    inspectNarrationStorage(resumed.target, resumed.deps),
+  ).rejects.toThrow('ownership state');
+  const observed = await reconcileNarrationStorage(
+    resumed.target,
+    resumed.deps,
+    async () => true,
+  );
+  expect(observed?.bucket).toBe(resumed.target.bucket);
+  expect(
+    resumed.commands
+      .filter(({ args }) => args[0] === 'deploy')
+      .map(({ args }) => args.includes('--dry-run')),
+  ).toEqual([true, false]);
+
+  for (const mode of [
+    'present',
+    'forbidden',
+    'mismatch',
+    'changed-during-plan',
+  ]) {
+    const blocked = fixture('cache');
+    blocked.seedCreating();
+    if (mode === 'present') blocked.collision();
+    if (mode === 'forbidden') blocked.forbid();
+    if (mode === 'mismatch')
+      blocked.invalidState({
+        status: 'creating',
+        attr: undefined,
+        props: { name: 'other' },
+      });
+    if (mode === 'changed-during-plan') blocked.onPlanCreateBucket();
+    await expect(
+      reconcileNarrationStorage(blocked.target, blocked.deps, async () => true),
+    ).rejects.toThrow();
+    expect(
+      blocked.commands
+        .filter(({ args }) => args[0] === 'deploy')
+        .map(({ args }) => args.includes('--dry-run')),
+    ).toEqual(mode === 'changed-during-plan' ? [true] : []);
+  }
+});
+
+test('delivery lock rules cannot prevent the managed lifecycle from expiring objects on time', async () => {
+  const mock = fixture('delivery');
+  mock.seed();
+  for (const condition of [
+    { type: 'Indefinite' },
+    { type: 'Age', maxAgeSeconds: 31 * 86400 },
+    { type: 'Date', date: new Date(Date.now() + 86400 * 1000).toISOString() },
+  ]) {
+    mock.setLockRules([
+      { id: 'hold-preview', prefix: 'pr-2/', enabled: true, condition },
+    ]);
+    await expect(
+      inspectNarrationStorage(mock.target, mock.deps),
+    ).rejects.toThrow(/hold-preview.*pr-2\//);
+  }
+  mock.setLockRules([
+    { id: 'disabled', enabled: false, condition: { type: 'Indefinite' } },
+    {
+      id: 'short',
+      enabled: true,
+      condition: { type: 'Age', maxAgeSeconds: 30 * 86400 },
+    },
+    {
+      id: 'past',
+      enabled: true,
+      condition: { type: 'Date', date: '2000-01-01T00:00:00Z' },
+    },
+  ]);
+  await expect(
+    inspectNarrationStorage(mock.target, mock.deps),
+  ).resolves.toMatchObject({ origin: `https://${domain}` });
+  for (const noRules of [undefined, null, []]) {
+    mock.setLockRules(noRules);
+    await expect(
+      inspectNarrationStorage(mock.target, mock.deps),
+    ).resolves.toMatchObject({ origin: `https://${domain}` });
+  }
+});
+
+test('discovery rejects a failing public endpoint and keeps cache discovery private', async () => {
+  const delivery = fixture('delivery');
+  delivery.seed();
+  delivery.badProbe();
+  await expect(
+    inspectNarrationStorage(delivery.target, delivery.deps),
+  ).rejects.toThrow('public delivery probe failed');
+  expect(
+    delivery.requests.filter((url) => url.startsWith(`https://${domain}/`)),
+  ).toHaveLength(1);
+
+  const cache = fixture('cache');
+  cache.seed();
+  await expect(
+    inspectNarrationStorage(cache.target, cache.deps),
+  ).resolves.toMatchObject({ bucket: cache.target.bucket });
+  expect(
+    cache.requests.some(
+      (url) => url.endsWith('/lock') || url.startsWith(`https://${domain}/`),
+    ),
+  ).toBe(false);
 });

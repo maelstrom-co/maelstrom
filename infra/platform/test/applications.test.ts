@@ -364,7 +364,9 @@ describe('application infrastructure contract', () => {
     );
     expect(platformDeploy).not.toContain('wrangler');
     expect(platformDeploy).toContain('CLOUDFLARE_ACCOUNT_ID:');
-    expect(platformDeploy).toContain('CLOUDFLARE_API_TOKEN:');
+    expect(platformDeploy.match(/^ +CLOUDFLARE_API_TOKEN: (.+)$/m)?.[1]).toBe(
+      `${'$'}{{ secrets.CLOUDFLARE_PRODUCTION_API_TOKEN }}`,
+    );
     expect(platformDeploy).toContain('--fqn WaitlistTurnstile');
     expect(platformDeploy).toContain('turnstile-sitekey=');
     expect(platformDeploy).toMatch(/0x\[A-Za-z0-9/);
@@ -439,7 +441,9 @@ describe('application infrastructure contract', () => {
     expect(alchemyDeploy).not.toContain('--adopt');
     expect(alchemyDeploy).toContain('ALCHEMY_PROFILE: production-ci');
     expect(alchemyDeploy).toContain('CLOUDFLARE_ACCOUNT_ID:');
-    expect(alchemyDeploy).toContain('CLOUDFLARE_API_TOKEN:');
+    expect(alchemyDeploy.match(/^ +CLOUDFLARE_API_TOKEN: (.+)$/m)?.[1]).toBe(
+      `${'$'}{{ secrets.CLOUDFLARE_PRODUCTION_API_TOKEN }}`,
+    );
 
     // Both application deployment steps assert the expected account.
     expect(
@@ -458,6 +462,12 @@ describe('application infrastructure contract', () => {
         /CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_NARRATION_MANAGEMENT_API_TOKEN \}\}/g,
       ),
     ).toHaveLength(1);
+    expect(
+      workflowStep('Verify and reconcile retained narration storage'),
+    ).toContain(
+      `CLOUDFLARE_API_TOKEN: ${'$'}{{ secrets.CLOUDFLARE_NARRATION_MANAGEMENT_API_TOKEN }}`,
+    );
+    expect(productionWorkflow.match(/CLOUDFLARE_API_TOKEN:/g)).toHaveLength(3);
     expect(productionWorkflow.match(/ALCHEMY_PROFILE:/g)).toHaveLength(2);
     expect(productionWorkflow).not.toContain('--adopt');
     expect(workflowStep('Smoke test primary domain')).toContain(
