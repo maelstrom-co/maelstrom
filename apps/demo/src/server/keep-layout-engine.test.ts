@@ -1,4 +1,4 @@
-import type { Planner, PlanningInput } from '@maelstrom-co/engine';
+import type { PlannerOutput, PlanningInput, Stage } from '@maelstrom-co/engine';
 import { scriptedFetch, type Script } from '@maelstrom-co/planner-jev/_testing';
 import {
   ChartRequestMessage,
@@ -13,7 +13,9 @@ import {
 import type { AnyTextAdapter } from '@tanstack/ai';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const llm = vi.hoisted(() => ({ run: vi.fn<Planner>() }));
+const llm = vi.hoisted(() => ({
+  run: vi.fn<Stage<PlanningInput, PlannerOutput>>(),
+}));
 vi.mock('@maelstrom-co/planner-llm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@maelstrom-co/planner-llm')>()),
   clarifyingLlmPlanner: () => llm.run,
@@ -85,10 +87,16 @@ describe('the keep-layout playground engine', () => {
       );
 
       expect(llm.run).toHaveBeenCalledTimes(llmCalls);
-      expect(result).toMatchObject({ ok: true, value: { response: {} } });
-      expect(result.ok && result.value.response).not.toHaveProperty(
-        'userMessage',
-      );
+      expect(result).toMatchObject({
+        ok: true,
+        value: { type: 'chart_response', response: {} },
+      });
+      const response =
+        result.ok && result.value.type === 'chart_response'
+          ? result.value.response
+          : undefined;
+      expect(response).toBeDefined();
+      expect(response).not.toHaveProperty('userMessage');
     },
   );
 });
