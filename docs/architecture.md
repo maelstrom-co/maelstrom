@@ -204,7 +204,7 @@ Illustrative grid-mode response payload:
 - **Transport agnostic**: The protocol can travel over WebSocket, HTTP, or another compatible transport.
 - **Testable**: Engine behavior can be tested with mock inputs and planner results.
 
-The response processor heals recoverable layout and Action problems. Unrecoverable provider, validation, cancellation, or history failures return an error. A configured `validatePlan` hook can enforce application requirements on the healed response, using the existing retry budget.
+The response processor heals recoverable layout and Action problems. Unrecoverable provider, validation, cancellation, or history failures return an error. A configured `validatePlan` hook can enforce application requirements on the healed response, using the existing retry budget. Clarification results bypass the hook, so on an agent connection a clarification's partial layout and Actions reach the client without it.
 
 ---
 
