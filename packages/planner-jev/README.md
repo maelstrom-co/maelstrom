@@ -43,6 +43,8 @@ const engine = createEngine({
 
 `jevKeepLayoutPlanner` is a light tier to put in front of a full Planner. It keeps the current tiling layout and plans one Action on a visible Instance with a single TypeSafe Jev call. That call answers whether the screen itself must change, which Action offered at an Instance's current Variant carries out the intent, each parameter's value, and whether the intent needs more than one step. A parameter named in the intent's `referents` binds to the referent's exact value without a question.
 
+When Jev answers that more steps follow ("open my last order and reorder it"), the planner keeps the first pick and continues step by step, one Jev call per step. Each step offers the Actions of the visible Instances at their Variants after the steps planned so far, lists those planned steps in the state, and answers its own parameters and whether yet another step follows. Jev can also answer that nothing is left. The planner makes at most 3 such extra calls, so a sequential intent takes at most 4 calls. A step that fails defers with its own code and ships nothing. The layout fit is checked once, against the final Variants.
+
 It never changes the layout, never asks the user for clarification and does not wrap a fallback. Everything it cannot plan defers with `source: 'jevKeepLayout'` and a code from `KEEP_LAYOUT_DEFERRAL_CODES`, so compose it with `withFallback`:
 
 ```ts
@@ -60,7 +62,7 @@ const planner = withFallback(
 const engine = createEngine({ planner, retry: false });
 ```
 
-Without `skipReply`, the `userMessage` is the `reply` hook's text for the picks, or `Done.` when there is no hook. With `skipReply: true` the candidate has no `userMessage` and the hook is not called. `timeoutMs` (800 ms by default, a positive integer) bounds the Jev call. In `jevKeepLayoutPlanner` it wins over `typesafe.timeoutMs`, which applies only when `timeoutMs` is unset, and the resolved value is also the TypeSafe client's per-call timeout. The request's signal reaches `ask` unchanged, so a caller abort reports as cancelled and a timeout as `provider_timeout`. With `buildJevKeepLayoutPlanner`, a custom `ask` owns aborting its own transport: the deadline only stops waiting for it.
+Without `skipReply`, the `userMessage` is the `reply` hook's text for the picks, or `Done.` when there is no hook. With `skipReply: true` the candidate has no `userMessage` and the hook is not called. `timeoutMs` (800 ms by default, a positive integer) bounds each Jev call. In `jevKeepLayoutPlanner` it wins over `typesafe.timeoutMs`, which applies only when `timeoutMs` is unset, and the resolved value is also the TypeSafe client's per-call timeout. The request's signal reaches `ask` unchanged, so a caller abort reports as cancelled and a timeout as `provider_timeout`. With `buildJevKeepLayoutPlanner`, a custom `ask` owns aborting its own transport: the deadline only stops waiting for it.
 
 There is no side-effect gate: Jev may pick any offered Action, `effect: 'any'` included. The Engine validates every candidate as usual, and a validation error, a recommended retry, a skipped Action or a dropped layout entry defers instead of shipping a healed plan.
 
@@ -68,14 +70,14 @@ There is no side-effect gate: Jev may pick any offered Action, `effect: 'any'` i
 | --- | --- |
 | `not_single_user_intent` | The request has a reason other than exactly one `user_intent`. No Jev call. |
 | `no_visible_actions` | No visible Instance offers an Action at its current Variant. No Jev call. |
-| `layout_no_longer_fits` | The layout is not tiling (`detail.reason: 'not_tiling'`, no Jev call), or the picked Action leads to a Variant whose minimum size no longer fits its cell. |
+| `layout_no_longer_fits` | The layout is not tiling (`detail.reason: 'not_tiling'`, no Jev call), or the planned Actions lead to final Variants whose minimum sizes no longer fit their cells. `detail` names the last Instance whose Variant changed. |
 | `screen_must_change` | Jev judged that the intent asks to show, hide, add, resize or rearrange Vessels. |
 | `target_not_visible` | Jev judged that the intent is about a Vessel that is not on screen. |
 | `action_not_offered_at_variant` | Jev judged that a visible Vessel would handle it, but not with an Action offered at its current Variant. |
 | `ambiguous_target` | Jev judged that several offered Actions fit, or picked one with confidence below 0.5. |
 | `parameter_missing` | A required parameter has no value in the intent or its referents. |
 | `parameter_needs_generated_text` | A parameter needs a value the intent does not state word for word, which a model would have to write. |
-| `sequence_too_long` | Jev judged that the intent needs more than one Action. |
+| `sequence_too_long` | Jev still wanted another step after 3 extra calls (`detail.extraCalls: 3`). |
 | `decision_timeout` | Jev did not answer within `timeoutMs`. |
 | `decision_error` | The provider call failed or its reply lacked a needed answer. `detail` names the provider code or the missing question. |
 | `validation_rejected` | Engine validation rejected the candidate, recommended a retry, skipped the Action or dropped a layout entry. |
@@ -270,7 +272,7 @@ Every deferral logs `jev.defer` at info with `{ stage, reason, question }`, and 
 - `jev.answer` (debug): stage, question, choice and confidence of every answer read.
 - `jev.reply` (debug, opt-in via `logReplies` / `JEV_LOG_REPLIES=1`): the state and questions sent (the user's words included) and the raw reply, as JSON, before validation, so an invalid reply is visible too.
 - `jev.request` and `jev.result` (debug, same opt-in): the user's request at the start of each turn, and at the end the shipped candidate as JSON (reply text, layout tree, rationale) or the error tag. The candidate is the one from Jev or from the fallback, whichever ships.
-- `jev.keep_layout` (info): one line per keep-layout turn with the outcome (`planned`, `deferred` or the error tag), the deferral code and detail, the Jev call's `decisionMs` and the picked `<instanceId>.<action>` entries.
+- `jev.keep_layout` (info): one line per keep-layout turn with the outcome (`planned`, `deferred` or the error tag), the deferral code and detail, the number of Jev calls (`decisions`), their summed `decisionMs` and the picked `<instanceId>.<action>` entries.
 - `jev.action_dropped` (info): an action dropped for a `not_stated` parameter.
 
 ## Evaluating
