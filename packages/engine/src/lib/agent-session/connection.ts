@@ -1,4 +1,9 @@
-import type { AgentEvent, SessionId } from '@maelstrom-co/protocol';
+import type {
+  AgentEvent,
+  AgentUiAppliedInput,
+  AgentUtteranceInput,
+  SessionId,
+} from '@maelstrom-co/protocol';
 
 import { assertNever } from '../assert-never.js';
 import type { Logger } from '../logger.js';
@@ -135,7 +140,7 @@ export function createAgentConnection(
   });
   const admission = createInputAdmission();
   const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
-  const runs: ConnectionRoute =
+  const runs: UtteranceRoute =
     agent === undefined
       ? createUiOnlyRuns({
           screenChanges: createScreenChangeQueue({
@@ -252,10 +257,12 @@ function createAgentRoute({
   });
 }
 
-type ConnectionRoute = Pick<
-  AgentRunQueue,
-  'pendingRuns' | 'enqueue' | 'acknowledge' | 'close'
->;
+interface UtteranceRoute {
+  pendingRuns(): number;
+  enqueue(input: AgentUtteranceInput): Promise<void>;
+  acknowledge(input: AgentUiAppliedInput): void;
+  close(): void;
+}
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 

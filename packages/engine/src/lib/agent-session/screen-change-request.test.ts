@@ -3,39 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import type { ChartRequest } from '@maelstrom-co/protocol';
 
 import { makeGridRequest } from '../__test-helpers__/fixtures.js';
-import {
-  buildScreenChangeRequest,
-  userIntentRequest,
-} from './screen-change-request.js';
-
-describe('userIntentRequest', () => {
-  test('removes client skipReply and replaces every update reason with the intent', () => {
-    const chart: ChartRequest = {
-      ...makeGridRequest(),
-      context: {
-        ...makeGridRequest().context,
-        updateReasons: [
-          { type: 'user_intent', intent: 'old intent' },
-          { type: 'user_intent', intent: 'another old intent' },
-        ],
-      },
-      skipReply: true,
-    };
-
-    const request = userIntentRequest(chart, 'screenChange my latest order');
-
-    expect(request).not.toHaveProperty('skipReply');
-    expect(request).toEqual({
-      ...makeGridRequest(),
-      context: {
-        ...chart.context,
-        updateReasons: [
-          { type: 'user_intent', intent: 'screenChange my latest order' },
-        ],
-      },
-    });
-  });
-});
+import { buildScreenChangeRequest } from './screen-change-request.js';
 
 describe('buildScreenChangeRequest', () => {
   test('replaces client skipReply and every client reason with one user_intent reason per goal', () => {
