@@ -4,7 +4,7 @@ Case completion follows the [declared-scope convention](cases/README.md#completi
 
 Live evals for Maelstrom planners. Workspace-internal: the package is private, has no build and runs with `bun`. It depends on `@maelstrom-co/planner-jev` (through its `_internal` and `_testing` subpaths), `@maelstrom-co/planner-llm`, `@maelstrom-co/engine` and `@maelstrom-co/protocol`; no published package depends on it.
 
-Two evals live here: the full planner eval runs whole planners through `createEngine` and compares named arms, the stage eval runs one pipeline stage on gold inputs. The runners are generic and live in `src/core/`; everything that knows a planner family lives in a plugin under `src/plugins/` (see Plugins below). The Jev and Decisions plugins read planner-jev's stages and planners through `@maelstrom-co/planner-jev/_internal`, and their offline tests read the fixtures and scripted transports through `@maelstrom-co/planner-jev/_testing`. Both subpaths are unsupported outside this repository. There are four entry points: `src/eval/cli.ts` (the full planner eval, the nx `eval` target), `src/eval-stages/cli.ts` (the stage eval, the nx `eval-stages` target), `src/eval/report-cli.ts` (rebuilds a run's report from its records) and `src/eval/grader-validate.ts` (validates the grader). Each only hands the registered plugins, `evalPlugins` from `src/plugins/index.ts`, to its runner in `src/core/`.
+Two evals live here: the full planner eval runs whole planners through `createEngine` and compares named arms, the stage eval runs one pipeline stage on gold inputs. The runners are generic and live in `src/core/`; everything that knows a planner family lives in a plugin under `src/plugins/` (see Plugins below). The Jev and Decisions plugins read planner-jev's stages and planners through `@maelstrom-co/planner-jev/_internal`, and their offline tests read the fixtures and scripted transports through `@maelstrom-co/planner-jev/_testing`. Both subpaths are unsupported outside this repository. There are five entry points: `src/eval/cli.ts` (the full planner eval, the nx `eval` target), `src/eval-stages/cli.ts` (the stage eval, the nx `eval-stages` target), `src/eval/report-cli.ts` (rebuilds a run's report from its records), `src/eval/grader-validate.ts` (validates the grader) and `src/eval-keep-layout/cli.ts` (the light-tier eval, the nx `eval-keep-layout` target, see Light-tier eval below). The first four only hand the registered plugins, `evalPlugins` from `src/plugins/index.ts`, to their runner in `src/core/`.
 
 ## Manual current-Engine samples
 
@@ -355,7 +355,7 @@ behavioral equivalence or certification of a live backend.
 
 ## Plugins
 
-`src/core/` never imports a planner package: it takes every planner-specific piece from a `PlannerEvalPlugin` (`src/core/plugin.ts`). Three plugins are registered today: `src/plugins/llm/plugin.ts` (the `baseline` arm on `@maelstrom-co/planner-llm`, and the fallback planner the staged arms run on a deferral), `src/plugins/jev/plugin.ts` (the thirteen Jev arms on TypeSafe Jev, the Jev fields of the records and the report, the TypeSafe judge and the select, actions and layout stage evals) and `src/plugins/decisions/plugin.ts` (the five Decisions arms on OpenAI Decisions and the `decisions-select`, `decisions-actions`, `decisions-layout` and `decisions-select-prose` stage evals), eighteen staged arms in all.
+`src/core/` never imports a planner package: it takes every planner-specific piece from a `PlannerEvalPlugin` (`src/core/plugin.ts`). Four plugins are registered today: `src/plugins/llm/plugin.ts` (the `baseline` arm on `@maelstrom-co/planner-llm`, and the fallback planner the staged arms run on a deferral), `src/plugins/jev/plugin.ts` (the thirteen Jev arms on TypeSafe Jev, the Jev fields of the records and the report, the TypeSafe judge and the select, actions and layout stage evals) `src/plugins/decisions/plugin.ts` (the five Decisions arms on OpenAI Decisions and the `decisions-select`, `decisions-actions`, `decisions-layout` and `decisions-select-prose` stage evals), eighteen staged arms in all, and `src/plugins/keep-layout/plugin.ts` (the `jev-keep-layout` arm: the Jev keep-layout tier composed in front of the fallback planner with `withFallback`, not a default arm).
 
 The Jev and Decisions plugins share one body, `stagePluginWith` in `src/plugins/jev/plugin.ts`: replay by stage, the record and summary fields, the report rows and the three stage modules, all run on a `ClientBuilder` (`src/plugins/jev/client-builder.ts`: the provider label of the stage report, its required variables, its `meta()` and a client per call). `jevPluginWith` is its TypeSafe preset (the Jev arms, the `jev` alias, `jev-poc` as default, the TypeSafe judge); `decisionsPluginWith` passes the Decisions client and its own arms, with no default arms, aliases or judge. Both plugins print the same report rows, so the Decisions plugin adds none when a Jev arm is in the report (`rowsDeferTo`), and the stage eval CLI refuses to start when two plugins register a stage module under the same name.
 
@@ -510,6 +510,25 @@ The gate scenario definitions live in `scenarios/v1/snapshots`, on the demo boar
 ```sh
 bun --conditions=@maelstrom-co/source packages/evals/src/eval-stages/cli.ts --stage select --variant gated --suite development --repeats 3 --out tmp/evals/<name>
 ```
+
+### Light-tier eval
+
+`src/plugins/keep-layout/` measures the Jev keep-layout tier (`jevKeepLayoutPlanner` in planner-jev) on its own, on 30 `/shop` intents: the composed Planner prototype's intents rewritten against the demo's `/shop` Vessels, which `fixtures/shop-vessels.ts` loads from `apps/demo/src/shop/` at run time. Each intent in `fixtures/light-tier-intents.ts` names a starting screen from `fixtures/shop-charts.ts`, its `referents`, whether it is a view or a side-effect intent, and its expectation: a light answer with the exact Actions and parameters, or a hand-off with the expected deferral codes. Each intent runs through the tier inside a real Engine with retry off and no fallback. A light answer is read from the shipped response and a hand-off from the deferral's structured `code`.
+
+```sh
+# from packages/evals: scripted mode, no keys, the same run the test target makes
+bun --conditions=@maelstrom-co/source src/eval-keep-layout/cli.ts --stub
+# live mode, TYPESAFE_API_KEY and a pinned JEV_MODEL from the workspace .env
+bun --conditions=@maelstrom-co/source --env-file=../../.env src/eval-keep-layout/cli.ts
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--stub` | off | Answer with the scripted ideal Ask (`ideal-ask.ts`): no model calls, so the figures check the planner and the fixtures, never Jev. |
+| `--case` | every intent | An intent id; repeat the flag for several. |
+| `--timeout-ms` | the planner's 800 | The per-call decision timeout. |
+
+The report prints each intent's verdict, then light answers correct and wrong (wrong Action, Instance, parameters or step count, or a light answer where a hand-off was expected), missed light answers, hand-offs per code against the expected codes, mismatched hand-offs, the view and side-effect split, and p50 and max latency of the decision calls and of the tier. The prototype's numbers (13 of 13 light answers correct, 17 of 30 hand-offs, about 248 ms p50) print beside it as a reference only: the prototype was tuned on these intents and handed off every side effect, which the tier now answers.
 
 ### Comparing providers
 
