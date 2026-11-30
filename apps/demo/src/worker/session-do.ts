@@ -2,12 +2,17 @@ import {
   HEARTBEAT_PING_FRAME,
   HEARTBEAT_PONG_FRAME,
 } from '@maelstrom-co/connectors';
-import { handleEnvelope } from '@maelstrom-co/engine';
+import {
+  handleAgentConnectionEnvelope,
+  handleEnvelope,
+  isAgentConnectionEnvelope,
+} from '@maelstrom-co/engine';
 import {
   decodeClientEnvelope,
   EngineErrorMessage,
   encodeEnvelope,
   isErr,
+  type MessageId,
   SessionId,
 } from '@maelstrom-co/protocol';
 /**
@@ -28,11 +33,14 @@ import {
  *     only surface as an `EngineBuildError` whose message was already
  *     scrubbed of the key that built it.
  *
- * Conversation history shares the engine's fate rather than the socket's:
- * it lives in the engine's in-memory store, so hibernation discards it along
- * with the key, and the rehello handshake restores only the key. A visitor
- * whose session hibernates keeps their connection and their key but resumes
- * with an empty history. That is a deliberate consequence of persisting
+ * Conversation history is held in memory and never survives hibernation.
+ * While a connection has an open Agent Session, history reads and assistant
+ * injections are answered from that session's transcript, which lives and
+ * dies with the connection's Agent Session (a `hello` closes it). Otherwise
+ * they fall back to the engine's in-memory store. Hibernation discards both
+ * along with the key, and the rehello handshake restores only the key. A
+ * visitor whose session hibernates keeps their connection and their key but
+ * resumes with an empty history. That is a deliberate consequence of persisting
  * nothing — see the migration design doc; giving history durability means
  * writing conversation content to `ctx.storage`, which is a separate
  * decision from key custody and is not made here.
@@ -221,14 +229,7 @@ export class SessionDO extends DurableObject<PlaygroundEnv> {
                 const envelope = decoded.value;
                 const sessionId = connections.markerOf(ws)?.sessionId;
                 if (sessionId !== envelope.sessionId)
-                  return encodeEnvelope(
-                    EngineErrorMessage({
-                      sessionId: envelope.sessionId,
-                      requestId: envelope.id,
-                      code: 'session_mismatch',
-                      error: 'The input belongs to a different session.',
-                    }),
-                  );
+                  return encodeEnvelope(sessionMismatch(envelope));
                 let agent = this.#agents.get(ws);
                 if (!agent) {
                   agent = openAgentTransport(
@@ -243,6 +244,21 @@ export class SessionDO extends DurableObject<PlaygroundEnv> {
                 }
                 await agent.connection.send(envelope.input);
                 return null;
+              }
+              const agent = this.#agents.get(ws);
+              if (
+                agent &&
+                !isErr(decoded) &&
+                isAgentConnectionEnvelope(decoded.value)
+              ) {
+                const envelope = decoded.value;
+                if (connections.markerOf(ws)?.sessionId !== envelope.sessionId)
+                  return encodeEnvelope(sessionMismatch(envelope));
+                const reply = await handleAgentConnectionEnvelope(
+                  agent.connection,
+                  envelope,
+                );
+                return reply ? encodeEnvelope(reply) : null;
               }
               const reply = await handleEnvelope(engine, frame);
               return reply ? encodeEnvelope(reply) : null;
@@ -376,4 +392,16 @@ export class SessionDO extends DurableObject<PlaygroundEnv> {
   #send(ws: WebSocket, wire: string, key: string | null): void {
     if (!this.#closed.has(ws)) ws.send(redactSecrets(wire, key ?? undefined));
   }
+}
+
+function sessionMismatch(envelope: {
+  readonly id: MessageId;
+  readonly sessionId: SessionId;
+}) {
+  return EngineErrorMessage({
+    sessionId: envelope.sessionId,
+    requestId: envelope.id,
+    code: 'session_mismatch',
+    error: 'The input belongs to a different session.',
+  });
 }

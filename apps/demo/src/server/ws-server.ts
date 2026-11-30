@@ -7,8 +7,11 @@
  * browser's memory-only key through playground.hello and each connection
  * owns its engine.
  *
- * Routes agent frames through one streaming connection handle. Legacy frames
- * keep the handleEnvelope/encodeEnvelope path shared with the hosted transport
+ * Routes agent frames through one streaming connection handle. While that
+ * handle is open, history reads and assistant injections are answered from
+ * its transcript through handleAgentConnectionEnvelope. Every other frame,
+ * and history before the first agent input, keeps the
+ * handleEnvelope/encodeEnvelope path shared with the hosted transport
  * (`src/worker/session-do.ts`) through `dispatchFrame`.
  */
 import { HEARTBEAT_PONG_FRAME } from '@maelstrom-co/connectors';
@@ -16,13 +19,16 @@ import {
   createDiagnosticConnection,
   type DiagnosticConnection,
   type Engine,
+  handleAgentConnectionEnvelope,
   handleEnvelope,
+  isAgentConnectionEnvelope,
 } from '@maelstrom-co/engine';
 import {
   decodeClientEnvelope,
   EngineErrorMessage,
   encodeEnvelope,
   isErr,
+  type MessageId,
   SessionId,
 } from '@maelstrom-co/protocol';
 
@@ -121,14 +127,7 @@ export function createWebSocketHandlers(
               ws.data.agent?.sessionId ??
               envelope.sessionId;
             if (sessionId !== envelope.sessionId)
-              return encodeEnvelope(
-                EngineErrorMessage({
-                  sessionId: envelope.sessionId,
-                  requestId: envelope.id,
-                  code: 'session_mismatch',
-                  error: 'The input belongs to a different session.',
-                }),
-              );
+              return encodeEnvelope(sessionMismatch(envelope));
             ws.data.agent ??= openAgentTransport(engine, sessionId, (wire) => {
               if (!ws.data.closed)
                 ws.send(
@@ -140,6 +139,21 @@ export function createWebSocketHandlers(
             });
             await ws.data.agent.connection.send(envelope.input);
             return null;
+          }
+          if (
+            ws.data.agent &&
+            !isErr(decoded) &&
+            isAgentConnectionEnvelope(decoded.value)
+          ) {
+            const envelope = decoded.value;
+            const sessionId = ws.data.sessionId ?? ws.data.agent.sessionId;
+            if (sessionId !== envelope.sessionId)
+              return encodeEnvelope(sessionMismatch(envelope));
+            const reply = await handleAgentConnectionEnvelope(
+              ws.data.agent.connection,
+              envelope,
+            );
+            return reply ? encodeEnvelope(reply) : null;
           }
           if (!ws.data.diagnostics && !isErr(decoded))
             ws.data.diagnostics = createDiagnosticConnection(engine, {
@@ -211,6 +225,18 @@ export function createWebSocketHandlers(
       }
     },
   };
+}
+
+function sessionMismatch(envelope: {
+  readonly id: MessageId;
+  readonly sessionId: SessionId;
+}) {
+  return EngineErrorMessage({
+    sessionId: envelope.sessionId,
+    requestId: envelope.id,
+    code: 'session_mismatch',
+    error: 'The input belongs to a different session.',
+  });
 }
 
 // Guarded so importing this module (e.g. from a test) builds nothing and

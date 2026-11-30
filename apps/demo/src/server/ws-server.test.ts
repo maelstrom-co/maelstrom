@@ -13,6 +13,7 @@ import {
   ChartRequestMessage,
   decodeServerEnvelope,
   encodeEnvelope,
+  HistoryGetMessage,
   InstanceId,
   MessageId,
   ok,
@@ -478,6 +479,192 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
       delta: 'Here you go.',
     });
     expect(settled[1]).toMatchObject({ type: 'finished', ok: true });
+  });
+
+  async function uiOnlyEngine() {
+    const { createEngine, createInMemoryStore } = await vi.importActual<
+      typeof import('@maelstrom-co/engine')
+    >('@maelstrom-co/engine');
+    return createEngine({
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      retry: false,
+      history: { store: createInMemoryStore() },
+      planner: async () =>
+        ok({
+          type: 'plan',
+          userMessage: 'Here you go.',
+          rationale: 'Asked for it.',
+          executionPlan: [],
+          layout: {
+            positions: [
+              {
+                instanceId: notes,
+                position: { row: 0, column: 6 },
+                size: { width: 6, height: 4 },
+              },
+            ],
+          },
+        }),
+    });
+  }
+
+  async function sendAcknowledgedUtterance(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+  ) {
+    const socket = ws as unknown as Parameters<typeof handlers.message>[0];
+    const utteranceFrame = handlers.message(
+      socket,
+      encodeEnvelope(
+        AgentInputMessage({
+          sessionId: SessionId('s-1'),
+          input: {
+            type: 'utterance',
+            version: AGENT_WIRE_VERSION,
+            inputId: MessageId('input-1'),
+            text: 'move the notes',
+            source: 'text',
+            chart,
+          },
+        }),
+      ),
+    );
+    await vi.waitFor(() => {
+      expect(agentEvents(ws.sent).map((event) => event.type)).toContain(
+        'ui_change',
+      );
+    });
+    const change = agentEvents(ws.sent).find(
+      (event) => event.type === 'ui_change',
+    );
+    if (change?.type !== 'ui_change') throw new Error('expected ui_change');
+    await handlers.message(
+      socket,
+      encodeEnvelope(
+        AgentInputMessage({
+          sessionId: SessionId('s-1'),
+          input: {
+            type: 'ui_applied',
+            version: AGENT_WIRE_VERSION,
+            changeId: change.changeId,
+            chart,
+            actionOutcomes: [],
+          },
+        }),
+      ),
+    );
+    await utteranceFrame;
+  }
+
+  async function requestHistory(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+    sessionId = SessionId('s-1'),
+  ) {
+    const before = ws.sent.length;
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        HistoryGetMessage({ sessionId, id: MessageId('history-1') }),
+      ),
+    );
+    expect(ws.sent).toHaveLength(before + 1);
+    const decoded = decodeServerEnvelope(ws.sent[before]);
+    if (!decoded.ok) throw new Error('expected a decodable reply');
+    return decoded.value;
+  }
+
+  it('answers a history request before any agent input from the engine history store, empty', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+
+    expect(await requestHistory(handlers, ws)).toEqual({
+      type: 'engine.history.response',
+      requestId: MessageId('history-1'),
+      entries: [],
+    });
+  });
+
+  it('answers a history request after an agent utterance with that turn from the transcript', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    const reply = await requestHistory(handlers, ws);
+
+    if (reply.type !== 'engine.history.response')
+      throw new Error('expected engine.history.response');
+    expect(reply.requestId).toBe(MessageId('history-1'));
+    expect(reply.entries).toHaveLength(1);
+    expect(reply.entries[0]).toMatchObject({
+      kind: 'turn',
+      sessionId: SessionId('s-1'),
+      userIntent: 'move the notes',
+      assistantMessage: 'Here you go.',
+    });
+  });
+
+  it('records an acknowledged injection after an utterance in the transcript and shows it in the next history reply', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AcknowledgedAssistantMessage({
+          sessionId: SessionId('s-1'),
+          id: MessageId('inject-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    expect(JSON.parse(ws.sent[before]!)).toEqual({
+      type: 'engine.assistant_message.result',
+      requestId: 'inject-1',
+      sessionId: 's-1',
+      outcome: 'inserted',
+    });
+    const reply = await requestHistory(handlers, ws);
+    if (reply.type !== 'engine.history.response')
+      throw new Error('expected engine.history.response');
+    expect(reply.entries.map((entry) => entry.kind)).toEqual([
+      'turn',
+      'injection',
+    ]);
+    expect(reply.entries[1]).toMatchObject({
+      id: MessageId('inject-1'),
+      content: 'Anything else?',
+    });
+  });
+
+  it('answers a history request for another session with session_mismatch while an agent session is open', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    expect(
+      await requestHistory(handlers, ws, SessionId('other-session')),
+    ).toMatchObject({
+      type: 'engine.error',
+      requestId: MessageId('history-1'),
+      sessionId: SessionId('other-session'),
+      code: 'session_mismatch',
+    });
   });
 });
 
