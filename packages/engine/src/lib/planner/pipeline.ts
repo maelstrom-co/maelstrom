@@ -5,6 +5,7 @@ import { cancellationError } from '../errors.js';
 import type { PipelineOutput, PlannerOutput } from './candidate.js';
 import { stageName } from './instrument.js';
 import type { PlanningInput, Stage, StageError } from './stage.js';
+import { attributeDeferral, isDeferred } from './stage.js';
 
 /**
  * Composes stages into a {@link Planner}, feeding each stage's output to the
@@ -120,7 +121,11 @@ export function pipeline(
         value,
         ctx,
       );
-      if (isErr(result)) return result;
+      if (isErr(result)) {
+        return isDeferred(result.error)
+          ? err(attributeDeferral(result.error, stageName(stage)))
+          : result;
+      }
       value = result.value;
     }
     return ok(value as PlannerOutput);

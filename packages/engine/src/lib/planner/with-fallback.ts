@@ -1,13 +1,20 @@
 import { isOk } from '@maelstrom-co/protocol';
 
-import type { Stage } from './stage.js';
-import { isDeferred } from './stage.js';
+import type { InstrumentAttributes } from './instrument.js';
+import { stageName } from './instrument.js';
+import type { Deferred, Stage, StageContext } from './stage.js';
+import { attributeDeferral, isDeferred } from './stage.js';
 
 /**
  * Runs `primary`, and runs `fallback` with the same input and context only
  * when `primary` returns a `Deferred`. Candidates and `EngineError`s from
  * `primary` are returned unchanged, so a real failure is never masked by a
  * second attempt.
+ *
+ * Each hand-off is logged with the deferral's `reason`, `source` and `code`
+ * and emitted as a `planner.deferred` instrument event. A deferral without a
+ * `source` is reported under the primary's `named()` label, when it has
+ * one.
  *
  * The two run one after the other: on deferral the latencies add up. Both
  * stages share the request's signal and must honour it.
@@ -28,10 +35,25 @@ export function withFallback<In, Out>(
   return async (input, ctx) => {
     const result = await primary(input, ctx);
     if (isOk(result) || !isDeferred(result.error)) return result;
-    ctx.logger.info('Planner stage deferred, running fallback', {
-      messageId: ctx.origin.messageId,
-      reason: result.error.reason,
-    });
+    recordHandOff(attributeDeferral(result.error, stageName(primary)), ctx);
     return fallback(input, ctx);
   };
+}
+
+function recordHandOff(deferral: Deferred, ctx: StageContext): void {
+  const { reason, source, code } = deferral;
+  ctx.logger.info('Planner stage deferred, running fallback', {
+    messageId: ctx.origin.messageId,
+    reason,
+    ...(source === undefined ? {} : { source }),
+    ...(code === undefined ? {} : { code }),
+  });
+  const attributes: InstrumentAttributes = {
+    'maelstrom.request_id': ctx.origin.messageId,
+    'maelstrom.session_id': ctx.origin.sessionId,
+    'maelstrom.deferral.reason': reason,
+    ...(source === undefined ? {} : { 'maelstrom.deferral.source': source }),
+    ...(code === undefined ? {} : { 'maelstrom.deferral.code': code }),
+  };
+  ctx.instrument.event('planner.deferred', attributes);
 }

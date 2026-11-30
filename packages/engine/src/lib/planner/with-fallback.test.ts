@@ -20,6 +20,8 @@ import {
   validationError,
 } from '../errors.js';
 import type { PlannerOutput } from './candidate.js';
+import type { Instrument, InstrumentAttributes } from './instrument.js';
+import { named } from './instrument.js';
 import type {
   Planner,
   PlanningInput,
@@ -127,6 +129,159 @@ describe('withFallback', () => {
 
     expect(isOk(result) && result.value).toBe(fallbackCandidate);
     expect(third.calls).toHaveLength(1);
+  });
+});
+
+describe('withFallback structured deferral reporting', () => {
+  function eventSpy(): {
+    instrument: Instrument;
+    events: Array<{ name: string; attributes: InstrumentAttributes }>;
+  } {
+    const events: Array<{ name: string; attributes: InstrumentAttributes }> =
+      [];
+    return {
+      events,
+      instrument: {
+        stage: (_name, stage) => stage,
+        event: (name, attributes) => {
+          events.push({ name, attributes });
+        },
+      },
+    };
+  }
+
+  test('a named primary deferring without a source is reported under its name', async () => {
+    const primary = recordingPlanner(deferred({ code: 'target_not_visible' }));
+    const fallback = recordingPlanner('candidate');
+    const { logger, entries } = spyLogger();
+    const { instrument, events } = eventSpy();
+    const input = makePlanningInput();
+    const ctx = makeStageContext({ origin: input, logger, instrument });
+
+    const result = await withFallback(
+      named('light', primary.planner),
+      fallback.planner,
+    )(input, ctx);
+
+    expect(isOk(result) && result.value).toBe(fallbackCandidate);
+    expect(entries).toStrictEqual([
+      {
+        level: 'info',
+        msg: 'Planner stage deferred, running fallback',
+        ctx: {
+          messageId: input.messageId,
+          reason: 'target_not_visible',
+          source: 'light',
+          code: 'target_not_visible',
+        },
+      },
+    ]);
+    expect(events).toStrictEqual([
+      {
+        name: 'planner.deferred',
+        attributes: {
+          'maelstrom.request_id': input.messageId,
+          'maelstrom.session_id': input.sessionId,
+          'maelstrom.deferral.reason': 'target_not_visible',
+          'maelstrom.deferral.source': 'light',
+          'maelstrom.deferral.code': 'target_not_visible',
+        },
+      },
+    ]);
+  });
+
+  test('an explicit source is never overwritten by the stage name', async () => {
+    const primary = recordingPlanner(
+      deferred({ source: 'jevSelect', code: 'scope_ambiguous' }),
+    );
+    const { logger, entries } = spyLogger();
+    const { instrument, events } = eventSpy();
+
+    await withFallback(
+      named('light', primary.planner),
+      recordingPlanner('candidate').planner,
+    )(makePlanningInput(), makeStageContext({ logger, instrument }));
+
+    expect(entries[0]?.ctx).toMatchObject({ source: 'jevSelect' });
+    expect(events[0]?.attributes['maelstrom.deferral.source']).toBe(
+      'jevSelect',
+    );
+  });
+
+  test('a text deferral from an unnamed primary reports only its reason', async () => {
+    const { instrument, events } = eventSpy();
+    const input = makePlanningInput();
+
+    await withFallback(
+      recordingPlanner(deferred('scope unsupported')).planner,
+      recordingPlanner('candidate').planner,
+    )(input, makeStageContext({ origin: input, instrument }));
+
+    expect(events).toStrictEqual([
+      {
+        name: 'planner.deferred',
+        attributes: {
+          'maelstrom.request_id': input.messageId,
+          'maelstrom.session_id': input.sessionId,
+          'maelstrom.deferral.reason': 'scope unsupported',
+        },
+      },
+    ]);
+  });
+
+  test('chained fallbacks report each hand-off once', async () => {
+    const { instrument, events } = eventSpy();
+
+    await withFallback(
+      named('first', recordingPlanner(deferred({ code: 'a' })).planner),
+      withFallback(
+        named('second', recordingPlanner(deferred({ code: 'b' })).planner),
+        recordingPlanner('candidate').planner,
+      ),
+    )(makePlanningInput(), makeStageContext({ instrument }));
+
+    expect(
+      events.map((event) => [
+        event.name,
+        event.attributes['maelstrom.deferral.source'],
+        event.attributes['maelstrom.deferral.code'],
+      ]),
+    ).toStrictEqual([
+      ['planner.deferred', 'first', 'a'],
+      ['planner.deferred', 'second', 'b'],
+    ]);
+  });
+
+  test.each([
+    ['a candidate', 'candidate' as const],
+    ['an EngineError', providerError('upstream', new Error('boom'))],
+  ] as Array<[string, 'candidate' | StageError]>)(
+    'no deferral event fires when the primary returns %s',
+    async (_, outcome) => {
+      const { instrument, events } = eventSpy();
+
+      await withFallback(
+        named('light', recordingPlanner(outcome, primaryCandidate).planner),
+        recordingPlanner('candidate').planner,
+      )(makePlanningInput(), makeStageContext({ instrument }));
+
+      expect(events).toStrictEqual([]);
+    },
+  );
+
+  test('the deferral detail is not flattened into the event', async () => {
+    const { instrument, events } = eventSpy();
+
+    await withFallback(
+      recordingPlanner(
+        deferred({ code: 'ambiguous_target', detail: { candidates: 2 } }),
+      ).planner,
+      recordingPlanner('candidate').planner,
+    )(makePlanningInput(), makeStageContext({ instrument }));
+
+    expect(Object.keys(events[0]?.attributes ?? {})).not.toContain(
+      'maelstrom.deferral.detail',
+    );
   });
 });
 

@@ -1,5 +1,6 @@
 import type {
   ChartRequest,
+  JsonValue,
   MessageId,
   Result,
   SessionId,
@@ -43,12 +44,44 @@ export interface PlanningInput {
  * A stage abstaining from the request. Deferral is a value in the error
  * channel, never a thrown exception, and is distinct from every
  * {@link EngineError} so that {@link withFallback} can recover from it alone.
+ *
+ * The optional `source`, `code` and `detail` fields make a hand-off
+ * machine-readable. A planner narrows `code` with its own union, for example
+ * `Deferred<'target_not_visible' | 'parameter_missing'>`.
+ *
+ * @typeParam Code - The deferral codes the abstaining planner can report.
  */
-export interface Deferred {
+export interface Deferred<Code extends string = string> {
   /** Discriminator shared with the `EngineError` variants. */
   readonly _tag: 'Deferred';
-  /** Why the stage abstained, for logs. */
+  /** Why the stage abstained, for logs. Always present, even for structured deferrals. */
   readonly reason: string;
+  /**
+   * Which stage or planner abstained. When absent, {@link withFallback} and
+   * {@link pipeline} fill it from the {@link named} label of the stage that
+   * deferred.
+   */
+  readonly source?: string;
+  /** Stable machine-readable reason, from the abstaining planner's own code union. */
+  readonly code?: Code;
+  /** Small JSON detail about the hand-off, for logs and evaluation. Not sent to telemetry events. */
+  readonly detail?: Readonly<Record<string, JsonValue>>;
+}
+
+/**
+ * Fields for a structured {@link Deferred}, passed to {@link deferred}.
+ *
+ * @typeParam Code - The deferral codes the abstaining planner can report.
+ */
+export interface DeferralInit<Code extends string = string> {
+  /** Which stage or planner abstained. Omit it to let the running combinator fill the stage's {@link named} label. */
+  readonly source?: string;
+  /** Stable machine-readable reason. */
+  readonly code: Code;
+  /** Small JSON detail about the hand-off. */
+  readonly detail?: Readonly<Record<string, JsonValue>>;
+  /** Text for logs. Defaults to `source/code`, or `code` when there is no source. */
+  readonly reason?: string;
 }
 
 /** Failure channel of a {@link Stage}: abstain, or fail with an Engine error. */
@@ -191,17 +224,58 @@ export function enumSnapshotFor(
 }
 
 /**
- * Creates a {@link Deferred}.
+ * Creates a {@link Deferred} that carries only text.
  *
  * @param reason - Why the stage abstained, for logs.
  */
-export function deferred(reason: string): Deferred {
-  return { _tag: 'Deferred', reason };
+export function deferred(reason: string): Deferred;
+/**
+ * Creates a structured {@link Deferred}. Its `reason` defaults to
+ * `source/code`, or to `code` when no source is given.
+ *
+ * @typeParam Code - The deferral codes the abstaining planner can report.
+ * @param init - Who abstained, the code, optional detail and an optional reason override.
+ *
+ * @example
+ * ```ts
+ * return err(deferred({ source: 'light', code: 'target_not_visible' }));
+ * // reason: 'light/target_not_visible'
+ * ```
+ */
+export function deferred<Code extends string>(
+  init: DeferralInit<Code>,
+): Deferred<Code>;
+export function deferred<Code extends string>(
+  reasonOrInit: string | DeferralInit<Code>,
+): Deferred<Code> {
+  if (typeof reasonOrInit === 'string') {
+    return { _tag: 'Deferred', reason: reasonOrInit };
+  }
+  const { source, code, detail, reason } = reasonOrInit;
+  return {
+    _tag: 'Deferred',
+    reason: reason ?? (source === undefined ? code : `${source}/${code}`),
+    ...(source === undefined ? {} : { source }),
+    code,
+    ...(detail === undefined ? {} : { detail }),
+  };
 }
 
 /** Narrows a stage failure to a {@link Deferred}. */
 export function isDeferred(error: StageError): error is Deferred {
   return error._tag === 'Deferred';
+}
+
+/**
+ * Returns the deferral with `source` set to `stageLabel` when it has no
+ * source of its own. The same object comes back when nothing changes.
+ */
+export function attributeDeferral(
+  error: Deferred,
+  stageLabel: string | undefined,
+): Deferred {
+  if (error.source !== undefined || stageLabel === undefined) return error;
+  return { ...error, source: stageLabel };
 }
 
 /**
