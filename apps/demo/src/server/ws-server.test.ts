@@ -5,13 +5,20 @@ import {
 import type { Engine } from '@maelstrom-co/engine';
 import {
   AcknowledgedAssistantMessage,
+  AGENT_WIRE_VERSION,
+  type AgentEvent,
+  AgentInputMessage,
   AssistantInjectionMessage,
+  type ChartRequest,
   ChartRequestMessage,
   decodeServerEnvelope,
   encodeEnvelope,
+  InstanceId,
   MessageId,
   ok,
   SessionId,
+  VariantName,
+  VesselId,
 } from '@maelstrom-co/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -325,6 +332,152 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
     // Regression guard: deleting `case 'heartbeat': ws.send(HEARTBEAT_PONG_FRAME)`
     // leaves this suite green without this assertion.
     expect(ws.sent).toEqual([HEARTBEAT_PONG_FRAME]);
+  });
+});
+
+describe('createWebSocketHandlers agent frames (UI-only route)', () => {
+  const notes = InstanceId('notes-main');
+  const chart: ChartRequest = {
+    type: 'chart_request',
+    context: {
+      updateReasons: [{ type: 'user_intent', intent: 'hi' }],
+      chartDimensions: { rows: 8, columns: 12 },
+      layoutMode: 'grid',
+    },
+    instances: [
+      {
+        instanceId: notes,
+        vesselId: VesselId('notes'),
+        variant: VariantName('main'),
+      },
+    ],
+    vessels: [
+      {
+        id: VesselId('notes'),
+        name: 'Notes',
+        description: 'A notes list',
+        defaultVariant: VariantName('main'),
+        variants: {
+          [VariantName('main')]: {
+            description: 'All notes',
+            props: {},
+            minSize: { width: 2, height: 2 },
+            actions: [],
+          },
+        },
+      },
+    ],
+    layout: {
+      type: 'grid',
+      positions: [
+        {
+          instanceId: notes,
+          position: { row: 0, column: 0 },
+          size: { width: 6, height: 4 },
+        },
+      ],
+    },
+  };
+
+  function agentEvents(sent: readonly string[]): AgentEvent[] {
+    return sent.flatMap((wire) => {
+      const decoded = decodeServerEnvelope(wire);
+      return decoded.ok && decoded.value.type === 'engine.agent.event'
+        ? [decoded.value.event]
+        : [];
+    });
+  }
+
+  it('dispatches a ui_applied frame while the utterance send on the same socket is still pending, and settles the run', async () => {
+    const { createEngine } = await vi.importActual<
+      typeof import('@maelstrom-co/engine')
+    >('@maelstrom-co/engine');
+    const engine = createEngine({
+      logger: { debug() {}, info() {}, warn() {}, error() {} },
+      retry: false,
+      planner: async () =>
+        ok({
+          type: 'plan',
+          userMessage: 'Here you go.',
+          rationale: 'Asked for it.',
+          executionPlan: [],
+          layout: {
+            positions: [
+              {
+                instanceId: notes,
+                position: { row: 0, column: 6 },
+                size: { width: 6, height: 4 },
+              },
+            ],
+          },
+        }),
+    });
+    const handlers = createWebSocketHandlers({
+      sharedEngine: engine,
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    const socket = ws as unknown as Parameters<typeof handlers.message>[0];
+
+    let utteranceHandled = false;
+    const utteranceFrame = Promise.resolve(
+      handlers.message(
+        socket,
+        encodeEnvelope(
+          AgentInputMessage({
+            sessionId: SessionId('s-1'),
+            input: {
+              type: 'utterance',
+              version: AGENT_WIRE_VERSION,
+              inputId: MessageId('input-1'),
+              text: 'hi',
+              source: 'text',
+              chart,
+            },
+          }),
+        ),
+      ),
+    ).then(() => {
+      utteranceHandled = true;
+    });
+
+    await vi.waitFor(() => {
+      expect(agentEvents(ws.sent).map((event) => event.type)).toContain(
+        'ui_change',
+      );
+    });
+    const change = agentEvents(ws.sent).find(
+      (event) => event.type === 'ui_change',
+    );
+    if (change?.type !== 'ui_change') throw new Error('expected ui_change');
+    expect(utteranceHandled).toBe(false);
+    expect(agentEvents(ws.sent).map((event) => event.type)).not.toContain(
+      'finished',
+    );
+
+    await handlers.message(
+      socket,
+      encodeEnvelope(
+        AgentInputMessage({
+          sessionId: SessionId('s-1'),
+          input: {
+            type: 'ui_applied',
+            version: AGENT_WIRE_VERSION,
+            changeId: change.changeId,
+            chart,
+            actionOutcomes: [],
+          },
+        }),
+      ),
+    );
+    await utteranceFrame;
+
+    const settled = agentEvents(ws.sent).slice(-2);
+    expect(settled[0]).toMatchObject({
+      type: 'message',
+      delta: 'Here you go.',
+    });
+    expect(settled[1]).toMatchObject({ type: 'finished', ok: true });
   });
 });
 

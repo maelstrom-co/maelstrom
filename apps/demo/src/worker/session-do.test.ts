@@ -3,9 +3,19 @@ import {
   HEARTBEAT_PONG_FRAME,
 } from '@maelstrom-co/connectors';
 import {
+  AGENT_WIRE_VERSION,
+  type AgentEvent,
+  AgentInputMessage,
+  type ChartRequest,
   ChartRequestMessage,
+  decodeServerEnvelope,
   encodeEnvelope,
+  InstanceId,
+  MessageId,
+  ok,
   SessionId,
+  VariantName,
+  VesselId,
 } from '@maelstrom-co/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -546,5 +556,139 @@ describe('SessionDO', () => {
     // plaintext apiKey it holds in #engineKey -- would leak past every
     // session's last disconnect.
     expect(createEngineMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches a ui_applied frame while the utterance send on the same socket is still pending, and settles the run', async () => {
+    const notes = InstanceId('notes-main');
+    const chart: ChartRequest = {
+      type: 'chart_request',
+      context: {
+        updateReasons: [{ type: 'user_intent', intent: 'hi' }],
+        chartDimensions: { rows: 8, columns: 12 },
+        layoutMode: 'grid',
+      },
+      instances: [
+        {
+          instanceId: notes,
+          vesselId: VesselId('notes'),
+          variant: VariantName('main'),
+        },
+      ],
+      vessels: [
+        {
+          id: VesselId('notes'),
+          name: 'Notes',
+          description: 'A notes list',
+          defaultVariant: VariantName('main'),
+          variants: {
+            [VariantName('main')]: {
+              description: 'All notes',
+              props: {},
+              minSize: { width: 2, height: 2 },
+              actions: [],
+            },
+          },
+        },
+      ],
+      layout: {
+        type: 'grid',
+        positions: [
+          {
+            instanceId: notes,
+            position: { row: 0, column: 0 },
+            size: { width: 6, height: 4 },
+          },
+        ],
+      },
+    };
+    const { createEngine } = await vi.importActual<
+      typeof import('@maelstrom-co/engine')
+    >('@maelstrom-co/engine');
+    createEngineMock.mockReturnValue(
+      createEngine({
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+        retry: false,
+        planner: async () =>
+          ok({
+            type: 'plan',
+            userMessage: 'Here you go.',
+            rationale: 'Asked for it.',
+            executionPlan: [],
+            layout: {
+              positions: [
+                {
+                  instanceId: notes,
+                  position: { row: 0, column: 6 },
+                  size: { width: 6, height: 4 },
+                },
+              ],
+            },
+          }),
+      }),
+    );
+    const ws = new FakeWs();
+    const agentEvents = (): AgentEvent[] =>
+      ws.sent.flatMap((wire) => {
+        const decoded = decodeServerEnvelope(wire);
+        return decoded.ok && decoded.value.type === 'engine.agent.event'
+          ? [decoded.value.event]
+          : [];
+      });
+    const does = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await does.webSocketMessage(ws as never, HELLO);
+
+    let utteranceHandled = false;
+    const utteranceFrame = does
+      .webSocketMessage(
+        ws as never,
+        encodeEnvelope(
+          AgentInputMessage({
+            sessionId: SessionId('s-1'),
+            input: {
+              type: 'utterance',
+              version: AGENT_WIRE_VERSION,
+              inputId: MessageId('input-1'),
+              text: 'hi',
+              source: 'text',
+              chart,
+            },
+          }),
+        ),
+      )
+      .then(() => {
+        utteranceHandled = true;
+      });
+
+    await vi.waitFor(() => {
+      expect(agentEvents().map((event) => event.type)).toContain('ui_change');
+    });
+    const change = agentEvents().find((event) => event.type === 'ui_change');
+    if (change?.type !== 'ui_change') throw new Error('expected ui_change');
+    expect(utteranceHandled).toBe(false);
+    expect(agentEvents().map((event) => event.type)).not.toContain('finished');
+
+    await does.webSocketMessage(
+      ws as never,
+      encodeEnvelope(
+        AgentInputMessage({
+          sessionId: SessionId('s-1'),
+          input: {
+            type: 'ui_applied',
+            version: AGENT_WIRE_VERSION,
+            changeId: change.changeId,
+            chart,
+            actionOutcomes: [],
+          },
+        }),
+      ),
+    );
+    await utteranceFrame;
+
+    const settled = agentEvents().slice(-2);
+    expect(settled[0]).toMatchObject({
+      type: 'message',
+      delta: 'Here you go.',
+    });
+    expect(settled[1]).toMatchObject({ type: 'finished', ok: true });
   });
 });
