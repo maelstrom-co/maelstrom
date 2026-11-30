@@ -100,4 +100,56 @@ describe('buildScreenChangeRequest', () => {
     );
     expect(request.context.layoutMode).toBe(chart.context.layoutMode);
   });
+  test('builds the same request with reply false as without options', () => {
+    const chart: ChartRequest = { ...makeGridRequest(), skipReply: false };
+    const goals = [
+      { callId: 'provider-call-1', reasonId: 'r1', goal: 'show my order' },
+    ];
+
+    expect(buildScreenChangeRequest(chart, goals, { reply: false })).toEqual(
+      buildScreenChangeRequest(chart, goals),
+    );
+  });
+
+  test('with reply removes client skipReply, adds none and keeps one user_intent reason per goal', () => {
+    const chart: ChartRequest = {
+      ...makeGridRequest(),
+      context: {
+        ...makeGridRequest().context,
+        updateReasons: [{ type: 'user_intent', intent: 'old intent' }],
+      },
+      skipReply: true,
+    };
+
+    const request = buildScreenChangeRequest(
+      chart,
+      [
+        {
+          callId: 'provider-call-1',
+          reasonId: 'r1',
+          goal: 'show my latest order',
+          referents: { orderId: 'o-1' },
+        },
+        { callId: 'provider-call-2', reasonId: 'r2', goal: 'show my cart' },
+      ],
+      { reply: true },
+    );
+
+    expect(request).not.toHaveProperty('skipReply');
+    expect(request).toEqual({
+      ...makeGridRequest(),
+      context: {
+        ...chart.context,
+        updateReasons: [
+          {
+            type: 'user_intent',
+            id: 'r1',
+            intent: 'show my latest order',
+            referents: { orderId: 'o-1' },
+          },
+          { type: 'user_intent', id: 'r2', intent: 'show my cart' },
+        ],
+      },
+    });
+  });
 });

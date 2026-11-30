@@ -21,8 +21,8 @@ import {
   observeUiChangeEmitted,
 } from './agent-diagnostics.js';
 import type { AgentRunClock } from './agent-run.js';
+import { changeError } from './change-error.js';
 import type { OrderedEmitter } from './ordered-emitter.js';
-import { changeError } from './run-scheduler.js';
 import type { ScreenChangeBatchGoal } from './screen-change-batch.js';
 import { vesselIdsOnScreen } from './screen-change-on-screen.js';
 import { buildScreenChangeRequest } from './screen-change-request.js';
@@ -40,10 +40,26 @@ export interface ScreenChangeJob {
   readonly runId: RunId;
   /** The utterance that started that run. */
   readonly inputId: MessageId;
-  /** The model turn whose `change_screen` calls the goals come from. */
-  readonly turnId: string;
+  /**
+   * The model turn whose `change_screen` calls the goals come from. Absent
+   * when no model turn asked for the change, and then left out of the
+   * Planner owner and of every diagnostic.
+   */
+  readonly turnId?: string;
   /** The goals, in admission order, each with its call id and reason id. */
   readonly goals: readonly ScreenChangeBatchGoal[];
+  /**
+   * Plans with a request that asks the Planner for a reply. The emitted
+   * change keeps the reply, and each result carries it as `userMessage` and
+   * carries a failure `code` when the goal did not settle as planned.
+   */
+  readonly reply?: true;
+  /**
+   * Called once, when the job first moves into planning. Not called again
+   * when a newer Chart plans it again, and never for a job that fails
+   * because no Chart is known.
+   */
+  readonly onStart?: () => void;
 }
 
 /** How long a Screen Change's Planner call may run before every goal fails with `planning_timeout`. */
@@ -52,8 +68,9 @@ export const SCREEN_CHANGE_PLANNING_TIMEOUT_MS = 30_000;
 /** Everything a {@link ScreenChangeQueue} needs. */
 export interface ScreenChangeQueueOptions {
   /**
-   * Plans each Screen Change with a `skipReply: true` request. Any `userMessage` it
-   * returns is dropped from the change. The call's signal aborts when the
+   * Plans each Screen Change with a `skipReply: true` request, unless its job
+   * asks for a reply. Any `userMessage` it returns is dropped from the change
+   * of a job that did not ask for one. The call's signal aborts when the
    * planning timeout passes, the run that asked for the Screen Change is dropped, or
    * the queue closes.
    */
@@ -67,7 +84,8 @@ export interface ScreenChangeQueueOptions {
   readonly diagnostics: DiagnosticObservers;
   /**
    * Records a Screen Note for a goal whose outcome settled after its run
-   * stopped waiting, under the run and turn that asked for it.
+   * stopped waiting, under the run and turn that asked for it. A job without
+   * a model turn records none.
    */
   readonly recordScreenNote: (
     runId: RunId,
@@ -180,7 +198,7 @@ export function createScreenChangeQueue({
   return {
     request(job) {
       const answers = job.goals.map(() => deferredResult());
-      const queued: QueuedScreenChange = { job, answers };
+      const queued: QueuedScreenChange = { job, answers, started: false };
       if (closed) {
         settleEach(queued, () => ({ outcome: 'cancelled' }));
         return answers.map((answer) => answer.promise);
@@ -190,7 +208,7 @@ export function createScreenChangeQueue({
         job.inputId,
         'engine.agent.screen_change.requested',
         {
-          turnId: job.turnId,
+          ...turnIdOf(job),
           goals: job.goals.length,
           reasonIds: job.goals.map((goal) => goal.reasonId).join(','),
           callIds: job.goals.map((goal) => goal.callId).join(','),
@@ -215,7 +233,10 @@ export function createScreenChangeQueue({
       chartConfirmed = true;
       if (state.phase !== 'planning') return;
       const { planned } = state;
-      const request = buildScreenChangeRequest(next, planned.queued.job.goals);
+      const { job } = planned.queued;
+      const request = buildScreenChangeRequest(next, job.goals, {
+        reply: job.reply === true,
+      });
       if (isStructurallyEqual(request, planned.request)) return;
       // The Screen Change in planning was built on a Chart this one supersedes: plan it again.
       abortPlanning(planned);
@@ -242,7 +263,7 @@ export function createScreenChangeQueue({
           'engine.agent.ui_applied.rejected',
           {
             changeId: input.changeId,
-            turnId: job.turnId,
+            ...turnIdOf(job),
             code: 'invalid_action_outcomes',
           },
         );
@@ -266,7 +287,7 @@ export function createScreenChangeQueue({
         'engine.agent.ui_change.applied',
         {
           changeId: planned.changeId,
-          turnId: job.turnId,
+          ...turnIdOf(job),
           actions: executionPlan.length,
           failed: failed.length,
         },
@@ -276,10 +297,17 @@ export function createScreenChangeQueue({
         }),
       );
       settleEach(planned.queued, (goal) =>
-        settlementOf(decision, goal, {
-          outcome: failed.length === 0 ? 'applied' : 'partially_failed',
-          changeId: planned.changeId,
-        }),
+        settlementOf(
+          decision,
+          goal,
+          failed.length === 0
+            ? { outcome: 'applied', changeId: planned.changeId }
+            : {
+                outcome: 'partially_failed',
+                changeId: planned.changeId,
+                code: 'ui_apply_failed',
+              },
+        ),
       );
       startNextScreenChange();
     },
@@ -333,7 +361,11 @@ export function createScreenChangeQueue({
   ) {
     for (const [index, goal] of queued.job.goals.entries())
       queued.answers[index]?.resolve(
-        resultOf(goal, { outcome: 'cancelled', changeId: sentChangeId }),
+        resultOf(
+          goal,
+          { outcome: 'cancelled', changeId: sentChangeId },
+          queued.job.reply === true,
+        ),
       );
   }
 
@@ -354,7 +386,7 @@ export function createScreenChangeQueue({
       job.inputId,
       'engine.agent.screen_change.cancelled',
       {
-        turnId: job.turnId,
+        ...turnIdOf(job),
         ...(changeId === undefined ? {} : { changeId }),
       },
     );
@@ -374,7 +406,7 @@ export function createScreenChangeQueue({
   ) {
     const { job } = queued;
     for (const [index, goal] of job.goals.entries()) {
-      const result = resultOf(goal, settlementOf(goal));
+      const result = resultOf(goal, settlementOf(goal), job.reply === true);
       queued.answers[index]?.resolve(result);
       if (closed) continue;
       diagnostics.run(
@@ -382,7 +414,7 @@ export function createScreenChangeQueue({
         job.inputId,
         'engine.agent.screen_change.settled',
         {
-          turnId: job.turnId,
+          ...turnIdOf(job),
           callId: goal.callId,
           reasonId: goal.reasonId,
           status: result.status,
@@ -392,7 +424,12 @@ export function createScreenChangeQueue({
         },
       );
       // The observer may close the queue.
-      if (!closed && !live && stoppedRuns.has(job.runId))
+      if (
+        !closed &&
+        !live &&
+        job.turnId !== undefined &&
+        stoppedRuns.has(job.runId)
+      )
         recordScreenNote(
           job.runId,
           job.turnId,
@@ -419,9 +456,9 @@ export function createScreenChangeQueue({
     plan: MaelstromResponse,
     decision: PlanDecision,
   ) {
-    const { userMessage: _reply, ...response } = plan;
     const { changeId } = planned;
     const { job } = planned.queued;
+    const response = job.reply === true ? plan : withoutReply(plan);
     const event: AgentUiChangeEvent = {
       type: 'ui_change',
       version: AGENT_WIRE_VERSION,
@@ -435,7 +472,7 @@ export function createScreenChangeQueue({
       diagnostics,
       {
         changeId,
-        turnId: job.turnId,
+        ...turnIdOf(job),
         actions: response.executionPlan.length,
       },
       () => ({
@@ -477,13 +514,17 @@ export function createScreenChangeQueue({
       'engine.agent.ui_change.timed_out',
       {
         changeId,
-        turnId: job.turnId,
+        ...turnIdOf(job),
       },
     );
     // The screen never confirmed the layout sent, so nothing is known to be on it.
     const { onScreen: _unconfirmed, ...unconfirmed } = decision;
     settleEach(planned.queued, (goal) =>
-      settlementOf(unconfirmed, goal, { outcome: 'unknown', changeId }),
+      settlementOf(unconfirmed, goal, {
+        outcome: 'unknown',
+        changeId,
+        code: 'ui_ack_timeout',
+      }),
     );
     startNextScreenChange();
   }
@@ -501,7 +542,7 @@ export function createScreenChangeQueue({
       changeId,
       messageId: planned.messageId,
       runId: job.runId,
-      turnId: job.turnId,
+      ...turnIdOf(job),
       goals: job.goals.length,
       code,
       ...logContext,
@@ -521,11 +562,11 @@ export function createScreenChangeQueue({
       'engine.agent.screen_change.failed',
       {
         changeId,
-        turnId: job.turnId,
+        ...turnIdOf(job),
         code,
       },
     );
-    settleEach(planned.queued, () => ({ outcome: 'failed' }));
+    settleEach(planned.queued, () => ({ outcome: 'failed', code }));
     startNextScreenChange();
   }
 
@@ -582,13 +623,18 @@ export function createScreenChangeQueue({
     decision: PlanDecision,
     response: MaelstromResponse,
   ) {
+    const reply = response.userMessage;
+    const replied =
+      reply === undefined || reply.trim() === ''
+        ? decision
+        : { ...decision, userMessage: reply };
     if (isNoScreenChange(response, planned.request))
-      settleUnsent(planned, decision);
+      settleUnsent(planned, replied);
     else
       emitChange(
         planned,
         response,
-        withOnScreen(decision, response.layout, planned.request),
+        withOnScreen(replied, response.layout, planned.request),
       );
   }
 
@@ -614,7 +660,7 @@ export function createScreenChangeQueue({
       const result = await planner({
         request: planned.request,
         messageId: planned.messageId,
-        owner: { runId: job.runId, inputId: job.inputId, turnId: job.turnId },
+        owner: { runId: job.runId, inputId: job.inputId, ...turnIdOf(job) },
         signal: planned.controller.signal,
       });
       settled = { type: 'returned', result };
@@ -635,9 +681,12 @@ export function createScreenChangeQueue({
       if (chart === undefined) {
         logger.warn('Dropped a Screen Change with no known Chart', {
           runId: queued.job.runId,
-          turnId: queued.job.turnId,
+          ...turnIdOf(queued.job),
         });
-        settleEach(queued, () => ({ outcome: 'failed' }));
+        settleEach(queued, () => ({
+          outcome: 'failed',
+          code: 'missing_chart',
+        }));
         continue;
       }
       const controller = new AbortController();
@@ -645,7 +694,9 @@ export function createScreenChangeQueue({
         queued,
         changeId: ChangeId(crypto.randomUUID()),
         messageId: MessageId(crypto.randomUUID()),
-        request: buildScreenChangeRequest(chart, queued.job.goals),
+        request: buildScreenChangeRequest(chart, queued.job.goals, {
+          reply: queued.job.reply === true,
+        }),
         controller,
         cancelPlanningTimeout: scheduleTimeout(() => {
           if (state.phase !== 'planning' || state.planned !== planned) return;
@@ -654,6 +705,12 @@ export function createScreenChangeQueue({
         }, planningTimeoutMs),
       };
       state = { phase: 'planning', planned };
+      if (!queued.started) {
+        queued.started = true;
+        queued.job.onStart?.();
+        // The hook may close the queue, drop the run or note a newer Chart.
+        if (state.phase !== 'planning' || state.planned !== planned) continue;
+      }
       void plan(planned);
     }
   }
@@ -690,17 +747,29 @@ interface GoalSettlement {
   readonly question?: string;
   readonly options?: readonly string[];
   readonly onScreen?: readonly string[];
+  readonly userMessage?: string;
+  readonly code?: string;
 }
 
 function resultOf(
   goal: ScreenChangeBatchGoal,
-  { outcome, ...fields }: GoalSettlement,
+  { outcome, userMessage, code, ...fields }: GoalSettlement,
+  reply: boolean,
 ): ScreenChangeResult {
   return {
     status: STATUS_OF[outcome],
     summary: describeScreenChangeResult(goal.goal, outcome),
-    ...definedFields(fields),
+    ...definedFields(reply ? { ...fields, userMessage, code } : fields),
   };
+}
+
+function turnIdOf(job: ScreenChangeJob): { readonly turnId?: string } {
+  return job.turnId === undefined ? {} : { turnId: job.turnId };
+}
+
+function withoutReply(plan: MaelstromResponse): MaelstromResponse {
+  const { userMessage: _reply, ...response } = plan;
+  return response;
 }
 
 const STATUS_OF: Record<ScreenChangeOutcome, ScreenChangeResult['status']> = {
@@ -722,6 +791,7 @@ function definedFields<T extends object>(fields: T): Partial<T> {
 interface QueuedScreenChange {
   readonly job: ScreenChangeJob;
   readonly answers: readonly DeferredResult[];
+  started: boolean;
 }
 
 interface PlannedScreenChange {
@@ -768,6 +838,8 @@ interface PlanDecision {
   readonly verdicts: ReadonlyMap<string, PlannerReasonVerdict>;
   /** Vessel ids on screen, present only on a clarification without verdicts. */
   readonly onScreen?: readonly string[];
+  /** The Planner's reply, present when a response carried one that is not blank. */
+  readonly userMessage?: string;
 }
 
 /** How the change went for the goals it carried. */
@@ -777,6 +849,7 @@ interface ChangeSettlement {
     'applied' | 'already_on_screen' | 'partially_failed' | 'unknown'
   >;
   readonly changeId?: ChangeId;
+  readonly code?: string;
 }
 
 function decisionOf(
@@ -799,9 +872,18 @@ function withOnScreen(
   return { ...decision, onScreen: vesselIdsOnScreen(layout, request) };
 }
 
+function settlementOf(
+  decision: PlanDecision,
+  goal: ScreenChangeBatchGoal,
+  change: ChangeSettlement,
+): GoalSettlement {
+  const { userMessage } = decision;
+  return { ...goalSettlementOf(decision, goal, change), userMessage };
+}
+
 // A goal's verdict wins. A goal without one shares the outcome's own: the
 // change for a plan, the question for a clarification.
-function settlementOf(
+function goalSettlementOf(
   decision: PlanDecision,
   goal: ScreenChangeBatchGoal,
   change: ChangeSettlement,

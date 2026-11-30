@@ -44,6 +44,19 @@ export interface ScreenChangeResult {
    * screen confirmed that layout.
    */
   readonly onScreen?: readonly string[];
+  /**
+   * The Planner's reply to the user, when it wrote one that is not blank.
+   * Present only on results of Screen Change jobs that asked for a reply,
+   * never on a `change_screen` answer.
+   */
+  readonly userMessage?: string;
+  /**
+   * Why the goal did not settle as planned, such as `planning_timeout`,
+   * `ui_ack_timeout`, `ui_apply_failed`, `missing_chart`, `internal_error`
+   * or the Planner error tag. Present only on results of Screen Change jobs
+   * that asked for a reply, never on a `change_screen` answer.
+   */
+  readonly code?: string;
 }
 
 /**

@@ -1973,6 +1973,400 @@ describe('clarification changes and per-goal verdicts', () => {
   });
 });
 
+describe('reply jobs', () => {
+  const reply = 'Here is your week.';
+
+  test('a reply job plans with a request that leaves skipReply off', () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+
+    harness.queue.request(replyJob(1));
+
+    expect(harness.planner.input(0).request).toEqual(
+      buildScreenChangeRequest(monthChart, replyJob(1).goals, { reply: true }),
+    );
+    expect(harness.planner.input(0).request).not.toHaveProperty('skipReply');
+  });
+
+  test('a reply job change keeps the Planner reply on the ui_change and answers applied with the change id and reply once acknowledged', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(replyJob(1));
+
+    harness.planner.respond(0, {
+      ...changeResponse(monthChart),
+      userMessage: reply,
+    });
+    const change = await harness.nextUiChange();
+    expect(change.response.userMessage).toBe(reply);
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }]),
+    );
+
+    expect(await answer).toEqual({
+      status: 'applied',
+      summary: 'applied: "Show order 1.1"',
+      changeId: change.changeId,
+      userMessage: reply,
+    });
+  });
+
+  test('a non-reply job change still drops the Planner reply from the ui_change and the answer', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(screenChange(1));
+
+    harness.planner.respond(0, {
+      ...changeResponse(monthChart),
+      userMessage: reply,
+    });
+    const change = await harness.nextUiChange();
+    expect(change.response).not.toHaveProperty('userMessage');
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }]),
+    );
+
+    expect(await answer).not.toHaveProperty('userMessage');
+  });
+
+  test('a reply job whose plan changes nothing sends nothing and answers applied with the reply and no change id', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(replyJob(1));
+
+    harness.planner.respond(0, {
+      ...noScreenChange(monthChart),
+      userMessage: reply,
+    });
+
+    expect(await answer).toEqual({
+      status: 'applied',
+      summary: 'applied (already on screen): "Show order 1.1"',
+      userMessage: reply,
+    });
+    expect(uiChangesIn(harness.received)).toEqual([]);
+  });
+
+  test('a reply job omits a blank Planner reply', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(replyJob(1));
+
+    harness.planner.respond(0, {
+      ...noScreenChange(monthChart),
+      userMessage: '   ',
+    });
+
+    expect(await answer).not.toHaveProperty('userMessage');
+  });
+
+  test('a reply job whose Planner asks a clarification with a partial layout ships the change and answers needs_clarification with the question and options', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(replyJob(1));
+    const question = 'Which order do you mean?';
+    const options = ['The latest order'];
+
+    harness.planner.outcome(0, {
+      type: 'needs_clarification',
+      question,
+      options,
+      layout: changeResponse(weekChart).layout,
+      executionPlan: changeResponse(weekChart).executionPlan,
+    });
+    const change = await harness.nextUiChange();
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }]),
+    );
+
+    expect(await answer).toMatchObject({
+      status: 'needs_clarification',
+      changeId: change.changeId,
+      question,
+      options,
+    });
+    expect(await answer).not.toHaveProperty('code');
+  });
+
+  test.each([
+    {
+      failure: 'returns an error result',
+      code: 'ProviderError',
+      fail: (harness: Harness) =>
+        harness.planner.fail(0, providerError('detail', ERROR_SENTINEL)),
+    },
+    {
+      failure: 'throws',
+      code: 'internal_error',
+      fail: (harness: Harness) =>
+        harness.planner.throws(0, new Error(ERROR_SENTINEL)),
+    },
+    {
+      failure: 'outlasts the planning timeout',
+      code: 'planning_timeout',
+      fail: (harness: Harness) =>
+        harness.time.advance(SCREEN_CHANGE_PLANNING_TIMEOUT_MS),
+    },
+  ])(
+    'a reply job answers failed with code $code when the Planner call $failure, a non-reply job carries no code',
+    async ({ code, fail }) => {
+      const replying = createHarness();
+      replying.queue.noteChart(monthChart);
+      const [replyAnswer] = replying.queue.request(replyJob(1));
+      fail(replying);
+
+      const silent = createHarness();
+      silent.queue.noteChart(monthChart);
+      const [silentAnswer] = silent.queue.request(screenChange(1));
+      fail(silent);
+
+      expect(await replyAnswer).toEqual({
+        status: 'failed',
+        summary: 'failed: "Show order 1.1"',
+        code,
+      });
+      expect(await silentAnswer).toEqual({
+        status: 'failed',
+        summary: 'failed: "Show order 1.1"',
+      });
+    },
+  );
+
+  test('a reply job answers unknown with the change id, reply and ui_ack_timeout when the acknowledgement times out, a non-reply job carries no code', async () => {
+    const replying = createHarness();
+    replying.queue.noteChart(monthChart);
+    const [replyAnswer] = replying.queue.request(replyJob(1));
+    replying.planner.respond(0, {
+      ...changeResponse(monthChart),
+      userMessage: reply,
+    });
+    const replyChange = await replying.nextUiChange();
+    replying.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+
+    const silent = createHarness();
+    silent.queue.noteChart(monthChart);
+    const [silentAnswer] = silent.queue.request(screenChange(1));
+    silent.planner.respond(0, changeResponse(monthChart));
+    const silentChange = await silent.nextUiChange();
+    silent.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+
+    expect(await replyAnswer).toEqual({
+      status: 'unknown',
+      summary: 'unknown (the screen did not confirm): "Show order 1.1"',
+      changeId: replyChange.changeId,
+      userMessage: reply,
+      code: 'ui_ack_timeout',
+    });
+    expect(await silentAnswer).toEqual({
+      status: 'unknown',
+      summary: 'unknown (the screen did not confirm): "Show order 1.1"',
+      changeId: silentChange.changeId,
+    });
+  });
+
+  test('a reply job answering unknown for a no-op plan on an unconfirmed screen carries no code', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    harness.queue.request(replyJob(1));
+    harness.planner.respond(0, changeResponse(monthChart));
+    await harness.nextUiChange();
+    const nextCall = harness.planner.nextCall();
+    const [answer] = harness.queue.request(replyJob(2));
+    harness.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+    await nextCall;
+
+    harness.planner.respond(1, noScreenChange(monthChart));
+
+    expect(await answer).toEqual({
+      status: 'unknown',
+      summary: 'unknown (the screen did not confirm): "Show order 2.1"',
+    });
+  });
+
+  test('a reply job answers failed with ui_apply_failed when an Action outcome is not ok, a non-reply job carries no code', async () => {
+    const replying = createHarness();
+    replying.queue.noteChart(monthChart);
+    const [replyAnswer] = replying.queue.request(replyJob(1));
+    replying.planner.respond(0, changeResponse(monthChart));
+    const replyChange = await replying.nextUiChange();
+    replying.queue.acknowledge(
+      applied(replyChange.changeId, weekChart, [{ ok: false, error: 'boom' }]),
+    );
+
+    const silent = createHarness();
+    silent.queue.noteChart(monthChart);
+    const [silentAnswer] = silent.queue.request(screenChange(1));
+    silent.planner.respond(0, changeResponse(monthChart));
+    const silentChange = await silent.nextUiChange();
+    silent.queue.acknowledge(
+      applied(silentChange.changeId, weekChart, [{ ok: false, error: 'boom' }]),
+    );
+
+    expect(await replyAnswer).toEqual({
+      status: 'failed',
+      summary: 'failed (some steps did not run): "Show order 1.1"',
+      changeId: replyChange.changeId,
+      code: 'ui_apply_failed',
+    });
+    expect(await silentAnswer).not.toHaveProperty('code');
+  });
+
+  test('a reply job answers failed with missing_chart when no Chart is known, a non-reply job carries no code', async () => {
+    const replying = createHarness();
+    const [replyAnswer] = replying.queue.request(replyJob(1));
+    const silent = createHarness();
+    const [silentAnswer] = silent.queue.request(screenChange(1));
+
+    expect(await replyAnswer).toEqual({
+      status: 'failed',
+      summary: 'failed: "Show order 1.1"',
+      code: 'missing_chart',
+    });
+    expect(await silentAnswer).toEqual({
+      status: 'failed',
+      summary: 'failed: "Show order 1.1"',
+    });
+  });
+});
+
+describe('start hook', () => {
+  test('fires once when planning begins and not again when a newer Chart re-plans the job', () => {
+    const harness = createHarness();
+    const started: string[] = [];
+    harness.queue.noteChart(monthChart);
+    harness.queue.request({
+      ...screenChange(1),
+      onStart: () => started.push('first'),
+    });
+    harness.queue.request({
+      ...screenChange(2),
+      onStart: () => started.push('second'),
+    });
+
+    expect(started).toEqual(['first']);
+    harness.queue.noteChart(weekChart);
+
+    expect(harness.planner.calls).toHaveLength(2);
+    expect(started).toEqual(['first']);
+  });
+
+  test('fires when a queued job starts after the one before it settles', async () => {
+    const harness = createHarness();
+    const started: string[] = [];
+    harness.queue.noteChart(monthChart);
+    harness.queue.request(screenChange(1));
+    harness.queue.request({
+      ...screenChange(2),
+      onStart: () => started.push('second'),
+    });
+    expect(started).toEqual([]);
+
+    harness.planner.respond(0, noScreenChange(monthChart));
+    await harness.planner.nextCall();
+
+    expect(started).toEqual(['second']);
+  });
+
+  test('does not fire for a job settled failed for want of a Chart', async () => {
+    const harness = createHarness();
+    let started = 0;
+
+    const [answer] = harness.queue.request({
+      ...screenChange(1),
+      onStart: () => {
+        started += 1;
+      },
+    });
+
+    expect((await answer)?.status).toBe('failed');
+    expect(started).toBe(0);
+  });
+
+  test('a start hook that closes the queue leaves the job cancelled and unplanned', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+
+    const [answer] = harness.queue.request({
+      ...screenChange(1),
+      onStart: () => harness.queue.close(),
+    });
+
+    expect((await answer)?.status).toBe('cancelled');
+    expect(harness.planner.calls).toHaveLength(0);
+  });
+});
+
+describe('jobs without a model turn', () => {
+  test('send the Planner an owner of only the run and input ids and keep turnId out of every diagnostic', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const job = withoutTurn(screenChange(1));
+    const [answer] = harness.queue.request(job);
+
+    expect(harness.planner.input(0).owner).toEqual({
+      runId: job.runId,
+      inputId: job.inputId,
+    });
+    harness.planner.respond(0, changeResponse(monthChart));
+    const change = await harness.nextUiChange();
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }]),
+    );
+    await answer;
+
+    const kinds = harness.observed.map((entry) => entry.kind);
+    expect(kinds).toEqual([
+      'engine.agent.screen_change.requested',
+      'engine.agent.ui_change.emitted',
+      'engine.agent.ui_change.applied',
+      'engine.agent.screen_change.settled',
+    ]);
+    for (const entry of harness.observed)
+      expect(entry.metadata).not.toHaveProperty('turnId');
+  });
+
+  test('keep turnId out of failure, timeout and cancellation diagnostics and the failure warning', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    harness.queue.request(withoutTurn(screenChange(1)));
+    harness.queue.request(withoutTurn(screenChange(2)));
+    harness.queue.request(withoutTurn(screenChange(3)));
+
+    const secondCall = harness.planner.nextCall();
+    harness.planner.fail(0, providerError('detail', ERROR_SENTINEL));
+    await secondCall;
+    harness.planner.respond(1, changeResponse(monthChart));
+    await harness.nextUiChange();
+    harness.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+    harness.queue.dropRun(screenChange(3).runId);
+
+    const kinds = new Set(harness.observed.map((entry) => entry.kind));
+    expect(kinds).toContain('engine.agent.screen_change.failed');
+    expect(kinds).toContain('engine.agent.ui_change.timed_out');
+    expect(kinds).toContain('engine.agent.screen_change.cancelled');
+    for (const entry of harness.observed)
+      expect(entry.metadata).not.toHaveProperty('turnId');
+    for (const entry of harness.warnings())
+      expect(entry.data).not.toHaveProperty('turnId');
+  });
+
+  test('a dropped job without a model turn records no Screen Note when its change settles late', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(withoutTurn(screenChange(1)));
+    harness.planner.respond(0, changeResponse(monthChart));
+    const change = await harness.nextUiChange();
+
+    harness.queue.dropRun(screenChange(1).runId);
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }]),
+    );
+
+    expect((await answer)?.status).toBe('applied');
+    expect(harness.notes).toEqual([]);
+  });
+});
+
 function createHarness({
   planningTimeoutMs,
   onRunDiagnostic,
@@ -2081,7 +2475,11 @@ function createControlledPlanner() {
   };
 }
 
-function screenChange(index: number, run = index, goals = 1): ScreenChangeJob {
+function screenChange(
+  index: number,
+  run = index,
+  goals = 1,
+): ScreenChangeJob & { readonly turnId: string } {
   return {
     runId: RunId(`run-${run}`),
     inputId: MessageId(`input-${run}`),
@@ -2092,6 +2490,15 @@ function screenChange(index: number, run = index, goals = 1): ScreenChangeJob {
       goal: `Show order ${index}.${goal + 1}`,
     })),
   };
+}
+
+function replyJob(index: number, run = index, goals = 1): ScreenChangeJob {
+  return { ...screenChange(index, run, goals), reply: true };
+}
+
+function withoutTurn(job: ScreenChangeJob): ScreenChangeJob {
+  const { turnId: _turnId, ...rest } = job;
+  return rest;
 }
 
 function changeResponse(request: ChartRequest, actions = 1): MaelstromResponse {
