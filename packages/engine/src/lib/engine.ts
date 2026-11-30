@@ -490,6 +490,7 @@ export function createEngine(config: EngineConfig): Engine {
     signal?: AbortSignal,
     sessionHistory?: readonly LLMContextMessage[],
     runOwner?: RunOwner,
+    acceptClarification = false,
   ): Promise<Result<Shipped, EngineError>> {
     const { request } = message;
     const diagnosticOwner = runOwner ?? message.id;
@@ -546,6 +547,7 @@ export function createEngine(config: EngineConfig): Engine {
       messageId: message.id,
       logger,
       validatePlan,
+      acceptClarification,
       onValidated: (report) =>
         diagnosticsEmitter.emit(
           message.sessionId,
@@ -650,6 +652,7 @@ export function createEngine(config: EngineConfig): Engine {
         input.signal,
         [],
         input.owner,
+        true,
       );
   }
 }
@@ -756,8 +759,9 @@ function agentChartRequest(
   };
 }
 
-// Validation accepts a missing or blank reply and a clarification only under
-// skipReply, so this is the Engine's ship boundary for them. "No reply" ships
+// Validation accepts a missing or blank reply only under skipReply, and a
+// clarification only under skipReply or for a session Planner call, so this
+// is the Engine's ship boundary for them. "No reply" ships
 // as an absent userMessage, never as '', so a blank one is dropped here.
 // Planner verdicts stay inside the Engine and never ship.
 function shipPlanOutcome(

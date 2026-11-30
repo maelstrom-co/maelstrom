@@ -413,6 +413,164 @@ test('a UI-only clarification with nothing to show replies with the question and
   connection.close();
 });
 
+test('a UI-only clarification from an Engine Planner ships its partial change and replies with the question', async () => {
+  const events: AgentEvent[] = [];
+  const chart = makeGridRequest();
+  const { layout, executionPlan } = buildGridResponse({
+    executionPlan: [{ instanceId: 'calendar-main', action: 'showWeek' }],
+  });
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async (input) => {
+      expect(input.request.skipReply).not.toBe(true);
+      return ok({
+        type: 'needs_clarification',
+        question: 'Which calendar?',
+        options: ['Work', 'Personal'],
+        layout,
+        executionPlan,
+      });
+    },
+  }).openConnection({
+    sessionId: SessionId('engine-clarification'),
+    user: null,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+  try {
+    const sending = connection.send({ ...utterance(), chart });
+    const change = await untilEvent(events, 'ui_change');
+    await connection.send({
+      type: 'ui_applied',
+      version: AGENT_WIRE_VERSION,
+      changeId: change.changeId,
+      chart,
+      actionOutcomes: [{ ok: true }],
+    });
+    await sending;
+    expect(events.map((event) => event.type)).toEqual([
+      'placeholder',
+      'accepted',
+      'ui_change',
+      'message',
+      'finished',
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      ok: true,
+      reason: 'completed',
+      reply: 'Which calendar?\nWork, Personal',
+    });
+  } finally {
+    connection.close();
+  }
+});
+
+test('a UI-only clarification whose partial Action fails ends its run with ui_apply_failed and no reply', async () => {
+  const events: AgentEvent[] = [];
+  const chart = makeGridRequest();
+  const { layout, executionPlan } = buildGridResponse({
+    executionPlan: [{ instanceId: 'calendar-main', action: 'showWeek' }],
+  });
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({
+        type: 'needs_clarification',
+        question: 'Which week?',
+        layout,
+        executionPlan,
+      }),
+  }).openConnection({
+    sessionId: SessionId('clarification-apply'),
+    user: null,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+  try {
+    const sending = connection.send({ ...utterance(), chart });
+    const change = await untilEvent(events, 'ui_change');
+    await connection.send({
+      type: 'ui_applied',
+      version: AGENT_WIRE_VERSION,
+      changeId: change.changeId,
+      chart,
+      actionOutcomes: [{ ok: false, error: 'untrusted-error-content' }],
+    });
+    await sending;
+    expect(events.at(-1)).toMatchObject({
+      type: 'finished',
+      runId: change.runId,
+      ok: false,
+      reason: 'error',
+      code: 'ui_apply_failed',
+      error: 'The UI change could not be fully applied.',
+    });
+    expect(events.at(-1)).not.toHaveProperty('reply');
+    expect(events.some((event) => event.type === 'message')).toBe(false);
+  } finally {
+    connection.close();
+  }
+});
+
+test('a UI-only clarification whose partial change is not acknowledged ends its run with ui_ack_timeout', async () => {
+  const time = createFakeAgentRunTime();
+  const events: AgentEvent[] = [];
+  const chart = makeGridRequest();
+  const { layout, executionPlan } = buildGridResponse({
+    executionPlan: [{ instanceId: 'calendar-main', action: 'showWeek' }],
+  });
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({
+        type: 'needs_clarification',
+        question: 'Which calendar?',
+        layout,
+        executionPlan,
+      }),
+  }).openConnection({
+    sessionId: SessionId('clarification-timeout'),
+    user: null,
+    clock: time.clock.now,
+    scheduleTimeout: time.clock.scheduleTimeout,
+    acknowledgementTimeoutMs: 100,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+  try {
+    const sending = connection.send({ ...utterance(), chart });
+    const change = await untilEvent(events, 'ui_change');
+    time.advance(100);
+    await sending;
+    expect(events.slice(-2)).toMatchObject([
+      {
+        type: 'error',
+        runId: change.runId,
+        changeId: change.changeId,
+        code: 'ui_ack_timeout',
+      },
+      {
+        type: 'finished',
+        runId: change.runId,
+        ok: false,
+        reason: 'error',
+        code: 'ui_ack_timeout',
+        error: 'The UI acknowledgement did not arrive.',
+      },
+    ]);
+    expect(events.some((event) => event.type === 'message')).toBe(false);
+  } finally {
+    connection.close();
+    expect(time.pending()).toBe(0);
+  }
+});
+
 test('a UI-only plan that changes nothing replies and finishes without a change', async () => {
   const events: AgentEvent[] = [];
   const chart = makeTilingRequest({
@@ -739,6 +897,89 @@ test('an unacknowledged change fails only its own run with ui_ack_timeout and le
     time.advance(100);
     await settle();
     expect(events.filter((event) => event.type === 'finished')).toHaveLength(1);
+    expect(time.pending()).toBe(0);
+  } finally {
+    connection.close();
+  }
+});
+
+test('a UI-only Planner call that outlives the planning timeout fails only its run and the queued utterance is planned next', async () => {
+  const time = createFakeAgentRunTime();
+  const events: AgentEvent[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async (_input, ctx) => {
+      signals.push(ctx.signal);
+      if (signals.length === 1)
+        return new Promise<never>(() => {
+          /* Never settles; only the planning timeout ends it. */
+        });
+      return ok({
+        type: 'plan',
+        userMessage: 'Done.',
+        rationale: '',
+        executionPlan: [],
+        layout: { tree: [], instances: [] },
+      });
+    },
+  }).openConnection({
+    sessionId: SessionId('planning-timeout'),
+    user: null,
+    clock: time.clock.now,
+    scheduleTimeout: time.clock.scheduleTimeout,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+  try {
+    let sent = false;
+    const sending = connection
+      .send({ ...utterance(), inputId: MessageId('slow') })
+      .then(() => {
+        sent = true;
+      });
+    const queued = connection.send({
+      ...utterance(),
+      inputId: MessageId('queued'),
+    });
+    await settle();
+    expect(signals).toHaveLength(1);
+    time.advance(29_999);
+    await settle();
+    expect(sent).toBe(false);
+    expect(signals[0]?.aborted).toBe(false);
+    time.advance(1);
+    await sending;
+    expect(signals[0]?.aborted).toBe(true);
+    const slowRun = acceptedOf(events, 'slow');
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        runId: slowRun?.runId,
+        code: 'planning_timeout',
+      }),
+    );
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'finished',
+        runId: slowRun?.runId,
+        ok: false,
+        reason: 'error',
+        code: 'planning_timeout',
+        error: 'The UI request failed.',
+      }),
+    );
+    const change = await untilEvent(events, 'ui_change');
+    expect(signals).toHaveLength(2);
+    await acknowledge(connection, change);
+    await queued;
+    expect(events.at(-1)).toMatchObject({
+      type: 'finished',
+      ok: true,
+      reply: 'Done.',
+    });
     expect(time.pending()).toBe(0);
   } finally {
     connection.close();
@@ -1317,6 +1558,14 @@ test('a timeout fails only that run, the queued run is planned next, and a later
     const queued = connection.send({
       ...utterance(),
       inputId: MessageId('queued'),
+      chart: makeTilingRequest({
+        instances: [],
+        layout: {
+          type: 'tiling',
+          tree: [],
+          instances: [],
+        },
+      }),
     });
     await settle();
     expect(planned).toHaveLength(1);
@@ -1324,6 +1573,7 @@ test('a timeout fails only that run, the queued run is planned next, and a later
     await timedOut;
     const queuedChange = await untilEvent(events, 'ui_change', 2);
     expect(planned).toHaveLength(2);
+    expect(planned[1]).toEqual(utterance().chart.layout);
     expect(
       events
         .filter((event) => event.type === 'error')
@@ -1345,6 +1595,71 @@ test('a timeout fails only that run, the queued run is planned next, and a later
       }),
     });
     expect(planned[2]).toEqual({ type: 'tiling', tree: [], instances: [] });
+  } finally {
+    connection.close();
+    expect(time.pending()).toBe(0);
+  }
+});
+
+test('a queued no-op plan on the screen a timed-out change left unconfirmed replies and finishes without a change', async () => {
+  const time = createFakeAgentRunTime();
+  const events: AgentEvent[] = [];
+  const preTimeout = utterance().chart.layout;
+  if (preTimeout.type !== 'tiling') throw new Error('Expected a tiling Chart');
+  let plans = 0;
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () => {
+      plans += 1;
+      return ok({
+        type: 'plan',
+        userMessage: plans === 1 ? 'Cleared.' : 'Already there.',
+        rationale: '',
+        executionPlan: [],
+        layout:
+          plans === 1
+            ? { tree: [], instances: [] }
+            : { tree: preTimeout.tree, instances: preTimeout.instances },
+      });
+    },
+  }).openConnection({
+    sessionId: SessionId('unconfirmed-no-op'),
+    user: null,
+    scheduleTimeout: time.clock.scheduleTimeout,
+    acknowledgementTimeoutMs: 100,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+  try {
+    const timedOut = connection.send(utterance());
+    await untilEvent(events, 'ui_change');
+    const queued = connection.send({
+      ...utterance(),
+      inputId: MessageId('queued'),
+    });
+    await settle();
+    time.advance(100);
+    await timedOut;
+    await queued;
+    expect(plans).toBe(2);
+    const queuedRun = acceptedOf(events, 'queued');
+    const queuedEvents = events.filter(
+      (event) => 'runId' in event && event.runId === queuedRun?.runId,
+    );
+    expect(queuedEvents.map((event) => event.type)).toEqual([
+      'accepted',
+      'message',
+      'finished',
+    ]);
+    expect(queuedEvents.at(-1)).toMatchObject({
+      ok: true,
+      reply: 'Already there.',
+    });
+    expect(events.filter((event) => event.type === 'ui_change')).toHaveLength(
+      1,
+    );
   } finally {
     connection.close();
     expect(time.pending()).toBe(0);
@@ -1656,6 +1971,16 @@ async function untilEvent<Type extends AgentEvent['type']>(
     await Promise.resolve();
   }
   throw new Error(`Missing ${type} event ${count}`);
+}
+
+function acceptedOf(
+  events: readonly AgentEvent[],
+  inputId: string,
+): Extract<AgentEvent, { type: 'accepted' }> | undefined {
+  return events.find(
+    (event): event is Extract<AgentEvent, { type: 'accepted' }> =>
+      event.type === 'accepted' && event.inputId === inputId,
+  );
 }
 
 async function settle(): Promise<void> {

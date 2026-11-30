@@ -35,7 +35,9 @@ export interface OpenConnectionOptions {
   readonly clock?: () => number;
   /**
    * Schedules a callback after a delay in milliseconds and returns a function
-   * that cancels it. Agent Runs use it for their deadline. Defaults to
+   * that cancels it. On both routes the Screen Change queue uses it for the
+   * planning timeout and the acknowledgement timeout. Agent connections also
+   * use it for Agent Run deadlines and the batch fill timeout. Defaults to
    * `globalThis.setTimeout`, cancelled with `globalThis.clearTimeout`.
    */
   readonly scheduleTimeout?: AgentRunClock['scheduleTimeout'];

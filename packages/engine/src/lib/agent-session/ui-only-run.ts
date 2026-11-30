@@ -59,6 +59,7 @@ export function createUiOnlyRuns({
   const unsubmitted: UiOnlyRun[] = [];
   const pending = new Set<UiOnlyRun>();
   let closed = false;
+  let flushing = false;
 
   return {
     pendingRuns: () => pending.size,
@@ -73,14 +74,10 @@ export function createUiOnlyRuns({
       pending.add(run);
       unsubmitted.push(run);
       events.emit(...buildAcceptanceEvents(input.inputId, run.runId));
-      observe(
-        run.runId,
-        input.inputId,
-        'engine.agent.input.accepted',
-        { source: input.source, disposition: 'ui_only' },
-        () => ({ text: input.text }),
-      );
-      flush();
+      // Inside a listener the acceptance events wait behind the event being
+      // delivered, and a microtask runs only once the outermost delivery ended.
+      if (events.isDelivering()) queueMicrotask(flush);
+      else flush();
       return run.done.promise;
     },
     acknowledge(input) {
@@ -99,11 +96,28 @@ export function createUiOnlyRuns({
 
   // Submits from the head so input sent from a listener or observer plans behind the input being accepted.
   function flush() {
-    while (!closed) {
-      const run = unsubmitted.shift();
-      if (run === undefined) return;
-      submit(run);
+    if (flushing) return;
+    flushing = true;
+    try {
+      while (!closed) {
+        const run = unsubmitted.shift();
+        if (run === undefined) return;
+        observeAccepted(run);
+        if (!closed) submit(run);
+      }
+    } finally {
+      flushing = false;
     }
+  }
+
+  function observeAccepted({ runId, input }: UiOnlyRun) {
+    observe(
+      runId,
+      input.inputId,
+      'engine.agent.input.accepted',
+      { source: input.source, disposition: 'ui_only' },
+      () => ({ text: input.text }),
+    );
   }
 
   function submit(run: UiOnlyRun) {
@@ -146,7 +160,7 @@ export function createUiOnlyRuns({
         metadata,
       );
     }
-    // The slot is released only now, so input sent from a finished listener queues behind this run.
+    // The pending slot is kept until finished listeners and observers ran, so pendingRuns() stays bounded.
     pending.delete(run);
     run.done.resolve();
   }
@@ -177,10 +191,10 @@ interface UiOnlyRunEnding {
   readonly failure?: RunFailure;
 }
 
-const FAILURE_TEXT: Readonly<Record<string, string>> = {
-  ui_apply_failed: 'The UI change could not be fully applied.',
-  ui_ack_timeout: 'The UI acknowledgement did not arrive.',
-};
+const FAILURE_TEXT: ReadonlyMap<string, string> = new Map([
+  ['ui_apply_failed', 'The UI change could not be fully applied.'],
+  ['ui_ack_timeout', 'The UI acknowledgement did not arrive.'],
+]);
 
 function endingOf(result: ScreenChangeResult): UiOnlyRunEnding | undefined {
   switch (result.status) {
@@ -191,7 +205,9 @@ function endingOf(result: ScreenChangeResult): UiOnlyRunEnding | undefined {
         ? { reply: result.userMessage }
         : { failure: failureOf(result.code) };
     case 'needs_clarification':
-      return { reply: clarificationReply(result) };
+      return result.code === undefined
+        ? { reply: clarificationReply(result) }
+        : { failure: failureOf(result.code) };
     case 'failed':
       return { failure: failureOf(result.code ?? 'planning_failed') };
     // Cancelled answers arrive only after close, and queued is never produced for a job.
@@ -204,7 +220,7 @@ function endingOf(result: ScreenChangeResult): UiOnlyRunEnding | undefined {
 }
 
 function failureOf(code: string): RunFailure {
-  return { code, error: FAILURE_TEXT[code] ?? 'The UI request failed.' };
+  return { code, error: FAILURE_TEXT.get(code) ?? 'The UI request failed.' };
 }
 
 function clarificationReply({
