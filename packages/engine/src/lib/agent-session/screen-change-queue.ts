@@ -248,6 +248,7 @@ export function createScreenChangeQueue({
   let chartConfirmed = true;
   let closed = false;
   let settling = 0;
+  let pumping = false;
 
   return {
     request(job, options) {
@@ -435,9 +436,9 @@ export function createScreenChangeQueue({
   }
 
   // Callers leave their Screen Change first. A listener may already have started the next one.
+  // Inside a pump its loop starts the next one: pumping again here would recurse once per queued job.
   function startNextScreenChange() {
-    pump();
-    if (state.phase === 'idle') resolveIdleWaiters();
+    if (!pumping) pump();
   }
 
   function cancel(queued: QueuedScreenChange, changeId: ChangeId | undefined) {
@@ -790,6 +791,18 @@ export function createScreenChangeQueue({
   }
 
   function pump() {
+    const outermost = !pumping;
+    pumping = true;
+    try {
+      drainQueue();
+    } finally {
+      if (outermost) pumping = false;
+    }
+    if (outermost && settling === 0 && state.phase === 'idle')
+      resolveIdleWaiters();
+  }
+
+  function drainQueue() {
     while (!closed && settling === 0 && state.phase === 'idle') {
       const queued = queue.shift();
       if (queued === undefined) return;

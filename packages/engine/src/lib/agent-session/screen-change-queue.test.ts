@@ -2350,6 +2350,27 @@ describe('reply jobs', () => {
     });
   });
 
+  test('drains a large missing-Chart backlog requested inside one settlement without overflowing the stack', async () => {
+    const harness = createHarness();
+    const backlog = 50_000;
+    const answers: Promise<unknown>[] = [];
+    const [first] = harness.queue.request({
+      ...screenChange(1),
+      onSettled: () => {
+        for (let index = 2; index <= backlog + 1; index += 1)
+          answers.push(...harness.queue.request(screenChange(index)));
+      },
+    });
+    const idle = harness.queue.whenIdle();
+
+    await first;
+    const settled = await Promise.all(answers);
+
+    expect(settled).toHaveLength(backlog);
+    expect(settled.at(-1)).toMatchObject({ status: 'failed' });
+    await idle;
+  });
+
   test('a reply job in planning keeps planning when an utterance notes an unchanged Chart', () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
