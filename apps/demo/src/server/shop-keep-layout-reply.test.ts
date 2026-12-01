@@ -3,6 +3,7 @@ import {
   type ChartRequest,
   InstanceId,
   type VesselAction,
+  VesselId,
 } from '@maelstrom-co/protocol';
 import { describe, expect, it } from 'vitest';
 
@@ -92,7 +93,7 @@ function pick(
 ): KeepLayoutPick {
   return {
     instanceId: InstanceId(`${vesselId}-main`),
-    vesselId,
+    vesselId: VesselId(vesselId),
     action: action as VesselAction['name'],
     parameters,
   };
