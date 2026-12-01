@@ -1,10 +1,18 @@
 import {
   type ClarifyingPlanner,
   createEngine,
+  type Deferred,
   isDeferred,
   type Logger,
 } from '@maelstrom-co/engine';
-import { buildJevKeepLayoutPlanner } from '@maelstrom-co/planner-jev/_internal';
+import {
+  KEEP_LAYOUT_DEFERRAL_CODES,
+  type KeepLayoutDeferralCode,
+} from '@maelstrom-co/planner-jev';
+import {
+  buildJevKeepLayoutPlanner,
+  KEEP_LAYOUT_TIMEOUT_MS,
+} from '@maelstrom-co/planner-jev/_internal';
 import type { Ask } from '@maelstrom-co/planner-jev/_internal';
 import {
   ChartRequestMessage,
@@ -45,7 +53,7 @@ export interface KeepLayoutRow {
   readonly score: KeepLayoutScore;
   /** Wall time of the light tier's planner stage, decision calls and validation included. */
   readonly turnMs: number;
-  /** The summed wall time of the decision calls, absent when the tier made none. */
+  /** The summed wall time of the decision calls, each capped at the timeout, absent when the tier made none. */
   readonly decisionMs?: number;
   /** How many decision calls the tier made. */
   readonly decisions: number;
@@ -56,7 +64,9 @@ export interface KeepLayoutRow {
  * Engine with retry off and no fallback, one fresh Engine per intent, and
  * scores each outcome. A light answer is read from the Engine's shipped
  * response, a hand-off from the planner's structured deferral code, so
- * nothing depends on the deferral's reason text.
+ * nothing depends on the deferral's reason text. A decision call that
+ * throws before the timeout, a `decision_error` deferral and a deferral
+ * without a known code are `error` outcomes, never hand-offs.
  */
 export async function runKeepLayoutEval(
   options: KeepLayoutRunOptions,
@@ -75,13 +85,27 @@ async function runCase(
   index: number,
 ): Promise<KeepLayoutRow> {
   const calls: number[] = [];
+  let askError: string | undefined;
   const ask = options.askFor(testCase);
+  const timeoutMs = options.timeoutMs ?? KEEP_LAYOUT_TIMEOUT_MS;
+  const pending = new Set<() => void>();
   const timedAsk: Ask = async (stage, evaluation, ctx) => {
     const started = performance.now();
+    const stopWaiting = () => {
+      if (!pending.delete(stopWaiting)) return;
+      calls.push(Math.min(performance.now() - started, timeoutMs));
+    };
+    pending.add(stopWaiting);
+    const timer = setTimeout(stopWaiting, timeoutMs);
     try {
       return await ask(stage, evaluation, ctx);
+    } catch (error) {
+      if (pending.has(stopWaiting))
+        askError ??= error instanceof Error ? error.message : String(error);
+      throw error;
     } finally {
-      calls.push(performance.now() - started);
+      clearTimeout(timer);
+      stopWaiting();
     }
   };
   const lightTier = buildJevKeepLayoutPlanner(
@@ -99,13 +123,16 @@ async function runCase(
       turnMs = performance.now() - started;
     }
   };
-  const outcome = await handle(
+  const handled = await handle(
     createEngine({ planner, retry: false, logger: silent }),
     testCase,
     index,
     options.vessels,
     () => planned,
   );
+  for (const stopWaiting of [...pending]) stopWaiting();
+  const outcome: KeepLayoutOutcome =
+    askError === undefined ? handled : { kind: 'error', message: askError };
   return {
     testCase,
     outcome,
@@ -135,11 +162,7 @@ async function handle(
     );
     const stage = planned();
     if (stage && isErr(stage) && isDeferred(stage.error))
-      return {
-        kind: 'handoff',
-        code: stage.error.code ?? stage.error.reason,
-        ...(stage.error.detail && { detail: stage.error.detail }),
-      };
+      return deferralOutcome(stage.error);
     if (isOk(result) && result.value.type === 'chart_response')
       return {
         kind: 'light',
@@ -161,4 +184,30 @@ async function handle(
       message: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+function deferralOutcome(deferral: Deferred): KeepLayoutOutcome {
+  const { code, detail } = deferral;
+  if (!isDeferralCode(code))
+    return {
+      kind: 'error',
+      message:
+        code === undefined
+          ? `deferral without code: ${deferral.reason}`
+          : `unknown deferral code ${code}: ${deferral.reason}`,
+    };
+  if (code === 'decision_error')
+    return {
+      kind: 'error',
+      message: `decision_error: ${JSON.stringify(detail ?? {})}`,
+    };
+  return { kind: 'handoff', code, ...(detail && { detail }) };
+}
+
+function isDeferralCode(
+  code: string | undefined,
+): code is KeepLayoutDeferralCode {
+  return (
+    KEEP_LAYOUT_DEFERRAL_CODES as readonly (string | undefined)[]
+  ).includes(code);
 }

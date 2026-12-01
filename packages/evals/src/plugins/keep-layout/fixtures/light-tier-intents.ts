@@ -257,7 +257,7 @@ export const LIGHT_TIER_INTENTS: readonly KeepLayoutCase[] = [
     chart: 'browse',
     intent: 'Take me to checkout',
     effect: 'view',
-    expect: { outcome: 'handoff', codes: 'any' },
+    expect: handoff('screen_must_change', 'target_not_visible'),
     ideal: { kind: 'screen_change' },
   },
   {

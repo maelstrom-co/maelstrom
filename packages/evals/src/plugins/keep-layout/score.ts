@@ -1,3 +1,5 @@
+import type { KeepLayoutDeferralCode } from '@maelstrom-co/planner-jev';
+
 import type {
   ExpectedPick,
   KeepLayoutExpectation,
@@ -22,7 +24,7 @@ export type KeepLayoutOutcome =
   | { readonly kind: 'light'; readonly picks: readonly ObservedPick[] }
   | {
       readonly kind: 'handoff';
-      readonly code: string;
+      readonly code: KeepLayoutDeferralCode;
       readonly detail?: Readonly<Record<string, unknown>>;
     }
   | { readonly kind: 'error'; readonly message: string };
@@ -76,7 +78,7 @@ export function scoreKeepLayout(
     if (outcome.kind === 'light')
       return { verdict: 'wrong_light', wrong: 'should_hand_off' };
     return expectation.codes === 'any' ||
-      (expectation.codes as readonly string[]).includes(outcome.code)
+      expectation.codes.includes(outcome.code)
       ? { verdict: 'correct_handoff' }
       : { verdict: 'mismatched_handoff' };
   }

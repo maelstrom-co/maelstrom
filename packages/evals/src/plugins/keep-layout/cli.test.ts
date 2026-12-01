@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 
 import { KEEP_LAYOUT_USAGE, runKeepLayoutCli } from './cli.js';
 import { LIGHT_TIER_INTENTS } from './fixtures/light-tier-intents.js';
@@ -50,10 +50,29 @@ describe('runKeepLayoutCli', () => {
       ['--unknown'],
       ['--stub', '--case', 'no-such-case'],
       ['--stub', '--timeout-ms', '0'],
+      ['--stub', '--timeout-ms', '3000000000'],
     ]) {
       const { code, output } = await run(args);
       expect(code).toBe(1);
       expect(output).toContain(KEEP_LAYOUT_USAGE);
     }
+  });
+
+  describe('when every intent ends in an error', () => {
+    const realFetch = globalThis.fetch;
+    afterEach(() => {
+      globalThis.fetch = realFetch;
+    });
+
+    test('a live run exits 1 after the report', async () => {
+      globalThis.fetch = (() =>
+        Promise.reject(new Error('network down'))) as unknown as typeof fetch;
+      const { code, output } = await run(
+        ['--case', 'empty-cart', '--case', 'hide-checkout'],
+        { TYPESAFE_API_KEY: 'typesafe-test-key', JEV_MODEL: 'test-model' },
+      );
+      expect(code).toBe(1);
+      expect(output).toContain('Light-tier eval: 2 intents, live TypeSafe Jev');
+    });
   });
 });

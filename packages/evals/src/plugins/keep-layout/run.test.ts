@@ -135,5 +135,73 @@ describe('runKeepLayoutEval with the scripted Ask', () => {
     expect(row?.outcome.kind === 'handoff' && row.outcome.code).toBe(
       'decision_timeout',
     );
+    expect(row?.decisions).toBe(1);
+    expect(row?.decisionMs).toBeLessThanOrEqual(5);
+  });
+
+  test('a fixture naming an Action the tier does not offer is an error row naming the case', async () => {
+    const broken: KeepLayoutCase = {
+      ...byId('dry-cat-food'),
+      ideal: {
+        kind: 'steps',
+        steps: [{ instanceId: 'catalog-main', action: 'noSuchAction' }],
+      },
+    };
+    const [row] = await runKeepLayoutEval({
+      cases: [broken],
+      vessels,
+      askFor: idealAsk,
+    });
+    expect(row?.outcome).toEqual({
+      kind: 'error',
+      message:
+        'dry-cat-food: catalog-main.noSuchAction is not an action option',
+    });
+    expect(row?.score).toEqual({ verdict: 'error' });
+  });
+
+  test('a misspelled parameter answer is an error row naming the case and parameter', async () => {
+    const broken: KeepLayoutCase = {
+      ...byId('dry-cat-food'),
+      ideal: {
+        kind: 'steps',
+        steps: [
+          {
+            instanceId: 'catalog-main',
+            action: 'searchProducts',
+            params: { species: { answer: 'stated_elswhere' } },
+          },
+        ],
+      },
+    };
+    const [row] = await runKeepLayoutEval({
+      cases: [broken],
+      vessels,
+      askFor: idealAsk,
+    });
+    expect(row?.outcome).toEqual({
+      kind: 'error',
+      message:
+        'dry-cat-food: parameter species has unknown answer "stated_elswhere"',
+    });
+  });
+
+  test('a decision_error deferral is an error, never a hand-off any code accepts', async () => {
+    const [row] = await runKeepLayoutEval({
+      cases: [byId('open-hidden-checkout')],
+      vessels,
+      askFor: () => async () =>
+        ok({
+          answers: {
+            screen: { choice: 'no', confidence: 1, probability: 0 },
+          },
+          usage: { inputTokens: 0, outputTokens: 0 },
+        }),
+    });
+    expect(row?.outcome.kind).toBe('error');
+    expect(row?.outcome.kind === 'error' && row.outcome.message).toStartWith(
+      'decision_error: ',
+    );
+    expect(row?.score).toEqual({ verdict: 'error' });
   });
 });

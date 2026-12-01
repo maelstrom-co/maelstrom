@@ -1,3 +1,5 @@
+import type { KeepLayoutDeferralCode } from '@maelstrom-co/planner-jev';
+
 import { percentile } from '../../core/stats.js';
 import type {
   KeepLayoutEffectClass,
@@ -124,8 +126,8 @@ export function summarizeKeepLayout(
 /**
  * The printable report: one block per intent (verdict, latency, chart,
  * intent, expected and observed outcome), then the summary and the
- * {@link PROTOTYPE_REFERENCE}. `mode` names the decision client, for
- * example `scripted` or the live Jev model.
+ * {@link PROTOTYPE_REFERENCE}. `mode` names the decision client, scripted
+ * ideal answers or the live Jev model, and is printed in the header.
  */
 export function formatKeepLayoutReport(
   rows: readonly KeepLayoutRow[],
@@ -164,11 +166,13 @@ export function formatKeepLayoutReport(
   return lines.join('\n');
 }
 
-function expectsCode(expect: KeepLayoutExpectation, code: string): boolean {
+function expectsCode(
+  expect: KeepLayoutExpectation,
+  code: KeepLayoutDeferralCode,
+): boolean {
   return (
     expect.outcome === 'handoff' &&
-    (expect.codes === 'any' ||
-      (expect.codes as readonly string[]).includes(code))
+    (expect.codes === 'any' || expect.codes.includes(code))
   );
 }
 

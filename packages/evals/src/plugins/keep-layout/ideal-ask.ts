@@ -1,7 +1,11 @@
 import type { Ask } from '@maelstrom-co/planner-jev/_internal';
 import { ok } from '@maelstrom-co/protocol';
 
-import type { IdealStep, KeepLayoutCase } from './keep-layout-case.js';
+import type {
+  IdealParameterAnswer,
+  IdealStep,
+  KeepLayoutCase,
+} from './keep-layout-case.js';
 
 /**
  * A scripted {@link Ask} that answers the light tier's questions the way an
@@ -9,10 +13,12 @@ import type { IdealStep, KeepLayoutCase } from './keep-layout-case.js';
  * when that is unset, its first expected light sequence. It makes no
  * network call, so it measures the planner and the fixtures, never a
  * model. The step it answers is read from the request's planned Actions,
- * so one Ask serves every call of a sequence.
+ * so one Ask serves every call of a sequence. The returned Ask rejects
+ * when the case names an Action or a parameter value the light tier does
+ * not offer as an option, or a parameter answer it does not know, and the
+ * eval run reports that rejection as an `error` row.
  *
- * @throws {Error} When the case names an Action or a parameter value the
- * light tier does not offer as an option, so a broken fixture fails loudly.
+ * @throws {Error} When a `handoff` case has no `ideal` answer.
  */
 export function idealAsk(testCase: KeepLayoutCase): Ask {
   const ideal = testCase.ideal ?? idealFromExpectation(testCase);
@@ -94,7 +100,7 @@ function parameterChoice(
   if (!Object.hasOwn(params, name))
     return Object.hasOwn(options, 'omit') ? 'omit' : 'not_stated';
   const value = params[name];
-  if (isParameterAnswer(value)) return value.answer;
+  if (isParameterAnswer(testCase, name, value)) return value.answer;
   const encoded = JSON.stringify(value);
   const key = Object.entries(options).find(
     ([option, text]) => option.startsWith('v') && text === encoded,
@@ -115,13 +121,21 @@ function criteriaOf(
 }
 
 function isParameterAnswer(
+  testCase: KeepLayoutCase,
+  name: string,
   value: unknown,
-): value is { readonly answer: 'stated_elsewhere' | 'not_stated' } {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'answer' in value &&
-    Object.keys(value).length === 1
+): value is IdealParameterAnswer {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('answer' in value) ||
+    Object.keys(value).length !== 1
+  )
+    return false;
+  if (value.answer === 'stated_elsewhere' || value.answer === 'not_stated')
+    return true;
+  throw new Error(
+    `${testCase.id}: parameter ${name} has unknown answer ${JSON.stringify(value.answer)}`,
   );
 }
 

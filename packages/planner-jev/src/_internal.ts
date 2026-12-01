@@ -21,6 +21,7 @@ export { type LeafRect, layoutFits, treeRects } from './lib/layout-fit.js';
 export {
   buildJevKeepLayoutPlanner,
   type JevKeepLayoutDeps,
+  KEEP_LAYOUT_TIMEOUT_MS,
 } from './lib/planners/jev-keep-layout.js';
 export {
   createDecisionsClient,

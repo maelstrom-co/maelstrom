@@ -20,8 +20,9 @@ export const KEEP_LAYOUT_USAGE =
  * `env`. `--case` limits the run to the named intents and `--timeout-ms`
  * overrides the planner's per-call decision timeout.
  *
- * @returns The exit code: 0 after a report, 1 for a usage error, 2 when a
- * live run misses a required variable.
+ * @returns The exit code: 0 after a report, 1 for a usage error or when
+ * every intent ended in an error, 2 when a live run misses a required
+ * variable.
  */
 export async function runKeepLayoutCli(
   args: readonly string[],
@@ -51,9 +52,15 @@ export async function runKeepLayoutCli(
       : Number(values['timeout-ms']);
   if (
     timeoutMs !== undefined &&
-    !(Number.isInteger(timeoutMs) && timeoutMs > 0)
+    !(
+      Number.isInteger(timeoutMs) &&
+      timeoutMs > 0 &&
+      timeoutMs <= MAX_TIMEOUT_MS
+    )
   ) {
-    write(`--timeout-ms must be a positive whole number\n${KEEP_LAYOUT_USAGE}`);
+    write(
+      `--timeout-ms must be a whole number from 1 to ${MAX_TIMEOUT_MS}\n${KEEP_LAYOUT_USAGE}`,
+    );
     return 1;
   }
   const unknown = values.case.filter(
@@ -81,7 +88,7 @@ export async function runKeepLayoutCli(
       apiKey: env.TYPESAFE_API_KEY?.trim(),
       model: env.JEV_MODEL?.trim(),
     })();
-    const ask = createTypeSafeClient({ ...settings, onCall: () => {} });
+    const ask = createTypeSafeClient(settings);
     mode = `live TypeSafe Jev ${settings.model}`;
     askFor = () => ask;
   }
@@ -93,5 +100,7 @@ export async function runKeepLayoutCli(
     ...(timeoutMs !== undefined && { timeoutMs }),
   });
   write(formatKeepLayoutReport(rows, mode));
-  return 0;
+  return rows.every((row) => row.outcome.kind === 'error') ? 1 : 0;
 }
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
