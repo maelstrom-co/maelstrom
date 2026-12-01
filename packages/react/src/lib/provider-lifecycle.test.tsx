@@ -260,8 +260,8 @@ describe('Provider agent run state', () => {
     function Placeholder() {
       const { orchestrator } = contextPair.useMaelstromContext();
       const snapshot = useSyncExternalStore(
-        (listener) => orchestrator.agent.store.subscribe(listener).unsubscribe,
-        () => orchestrator.agent.store.state,
+        (listener) => orchestrator.agent.runs.subscribe(listener).unsubscribe,
+        () => orchestrator.agent.runs.state,
       );
       return <output>{snapshot.run?.placeholder ?? 'none'}</output>;
     }

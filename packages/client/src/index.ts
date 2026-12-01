@@ -181,6 +181,10 @@ export type {
 } from './lib/orchestrator/agent-run-state.js';
 export { isSettled } from './lib/orchestrator/agent-run-state.js';
 export type {
+  AgentHistorySnapshot,
+  AgentHistoryStatus,
+} from './lib/orchestrator/agent-history-tracker.js';
+export type {
   AgentConversationEvents,
   AgentInputAcceptedEvent,
   AgentMessageSubmission,

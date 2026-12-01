@@ -13,6 +13,7 @@ import type {
 import type { Store } from '@tanstack/store';
 
 import type { EventSubscriber } from '../utils/typed-emitter.js';
+import type { AgentHistorySnapshot } from './agent-history-tracker.js';
 import type { AgentRunsSnapshot, SettledAgentRun } from './agent-run-state.js';
 
 /**
@@ -195,7 +196,14 @@ export type OrchestratorAgent = {
    * Agent Run state of every input sent through `sendMessage`, capped at the
    * 20 latest inputs.
    */
-  readonly store: Store<AgentRunsSnapshot>;
+  readonly runs: Store<AgentRunsSnapshot>;
+  /**
+   * The session's conversation history, kept live while Agent Runs stream.
+   * Read once the connection is connected and the store has a subscriber,
+   * read again on every reconnect, and cleared when the connector is
+   * replaced.
+   */
+  readonly history: Store<AgentHistorySnapshot>;
 };
 
 /**
