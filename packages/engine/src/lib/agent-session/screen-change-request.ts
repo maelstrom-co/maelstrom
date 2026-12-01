@@ -39,22 +39,3 @@ export function buildScreenChangeRequest(
     ...(options.reply === true ? {} : { skipReply: true }),
   };
 }
-
-/**
- * Copies a Chart snapshot into a request that plans for one user intent:
- * any client-sent `skipReply` is removed and `updateReasons` is replaced with
- * a single `user_intent` reason carrying `intent`.
- */
-export function userIntentRequest(
-  chart: ChartRequest,
-  intent: string,
-): ChartRequest {
-  const { skipReply: _skipReply, ...snapshot } = chart;
-  return {
-    ...snapshot,
-    context: {
-      ...snapshot.context,
-      updateReasons: [{ type: 'user_intent', intent }],
-    },
-  };
-}
