@@ -193,6 +193,7 @@ async function cyclicApply(
     override?: boolean;
     unresolved?: 'name' | 'namespace';
     replace?: boolean;
+    resumeCreating?: boolean;
     delegated?: 'version' | 'preview';
     resolveNamespaceOnRetry?: boolean;
     useRealDiff?: boolean;
@@ -252,6 +253,26 @@ async function cyclicApply(
           providerVersion: 0,
           props: { name: 'old-worker' },
           attr: { workerName: 'old-worker', workerId: 'old-id' },
+          bindings: [],
+          downstream: [],
+        },
+      });
+    }
+    if (options.resumeCreating) {
+      yield* store.set({
+        ...key,
+        value: {
+          workerAccountId: accountId,
+          status: 'creating',
+          fqn: 'Website',
+          logicalId: 'Website',
+          resourceType: Worker.Type,
+          namespace: undefined,
+          instanceId: '0'.repeat(32),
+          providerVersion: 0,
+          providerMode: 'live',
+          removalPolicy: 'retain',
+          props: { name: 'existing-worker', workersDev: false },
           bindings: [],
           downstream: [],
         },
@@ -356,6 +377,26 @@ describe('the installed Cloudflare Worker admission guard', () => {
     expect(result.requests.every((request) => request.method === 'GET')).toBe(
       true,
     );
+    expect(
+      result.state && 'attr' in result.state ? result.state.attr : undefined,
+    ).toBeUndefined();
+  });
+  test('the installed provider refuses a foreign Worker that appears before a pending create resumes', async () => {
+    const result = await cyclicApply({
+      cycle: false,
+      useRealProvider: true,
+      healthyExisting: true,
+      resumeCreating: true,
+    });
+    expect(failure(result.exit)).toMatchObject({ _tag: 'OwnedBySomeoneElse' });
+    expect(result.requests.some(({ path }) => path.endsWith('/settings'))).toBe(
+      true,
+    );
+    expect(result.requests.every(({ method }) => method === 'GET')).toBe(true);
+    expect(result.state).toMatchObject({
+      status: 'creating',
+      instanceId: '0'.repeat(32),
+    });
     expect(
       result.state && 'attr' in result.state ? result.state.attr : undefined,
     ).toBeUndefined();

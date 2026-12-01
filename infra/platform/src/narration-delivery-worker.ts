@@ -6,6 +6,7 @@ const media = /^([a-f0-9]{64})\/(0|[1-9][0-9]{0,3})\.wav$/u;
 const digest = /^[a-f0-9]{64}$/u;
 const deliveryPrefix = 'production-delivery';
 const maxManifestBytes = 25 * 1024 * 1024;
+const cacheControl = 'public, max-age=31536000, immutable';
 
 interface Metadata {
   size: number;
@@ -93,6 +94,17 @@ async function isCommitted(bucket: Bucket, version: string, index: number) {
   return manifest !== null && manifest.size <= maxManifestBytes;
 }
 
+function matchesEntityTag(header: string, etag: string) {
+  if (header.trim() === '*') return true;
+  const current = etag.replace(/^W\//u, '');
+  for (const [, tag] of header.matchAll(
+    /(?:^|,)[ \t]*(?:W\/)?("[!#-~\x80-\xff]*")[ \t]*(?=,|$)/gu,
+  )) {
+    if (tag === current) return true;
+  }
+  return false;
+}
+
 async function serve(request: Request, env: DeliveryEnv) {
   const url = new URL(request.url);
   if (
@@ -117,12 +129,24 @@ async function serve(request: Request, env: DeliveryEnv) {
   }
   const head = request.method === 'HEAD';
   const rangeHeader = request.headers.get('range');
-  const metadata = head || rangeHeader ? await bucket.head(key) : undefined;
+  const ifNoneMatch = request.headers.get('if-none-match');
+  const metadata =
+    head || rangeHeader || ifNoneMatch ? await bucket.head(key) : undefined;
   if (
     metadata === null ||
     (isManifest && metadata && metadata.size > maxManifestBytes)
   )
     return empty(404);
+  if (
+    metadata &&
+    ifNoneMatch &&
+    matchesEntityTag(ifNoneMatch, metadata.httpEtag)
+  ) {
+    return new Response(null, {
+      status: 304,
+      headers: { etag: metadata.httpEtag, 'cache-control': cacheControl },
+    });
+  }
 
   const ifRange = request.headers.get('if-range');
   const range =
@@ -149,7 +173,7 @@ async function serve(request: Request, env: DeliveryEnv) {
   }
   const headers = new Headers({
     'accept-ranges': 'bytes',
-    'cache-control': 'public, max-age=31536000, immutable',
+    'cache-control': cacheControl,
     'content-length': String(range?.length ?? properties.size),
     'content-type': isManifest ? 'application/json' : 'audio/wav',
     etag: properties.httpEtag,

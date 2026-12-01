@@ -493,8 +493,10 @@ function overlapsNarration(pattern: string) {
   const slash = route.indexOf('/');
   if (slash === -1) return false;
   const host = route.slice(0, slash).toLowerCase();
+  const path = route.slice(slash);
   return (
-    route.slice(slash).startsWith(narrationDelivery.path) &&
+    (path.startsWith(narrationDelivery.path) ||
+      path === `${narrationDelivery.path.slice(0, -1)}*`) &&
     narrationDelivery.hosts.some((candidate) =>
       host.startsWith('*')
         ? candidate.endsWith(host.slice(1))
@@ -551,9 +553,12 @@ function deliveryBindingsMatch(
 async function inspectDeliveryWorker(
   target: InventoryTarget & Pick<Target, 'accountId' | 'bucket'>,
   deps: Dependencies,
+  allowCreating = false,
 ) {
   await verifyInventory(target, deps.runAlchemy);
-  const owned = await readResourceState(target, deps.runAlchemy);
+  const owned = await readResourceState(target, deps.runAlchemy, allowCreating);
+  const pending = owned?.status === 'creating' ? owned : undefined;
+  const settled = owned !== undefined && !pending;
   const attr = record(owned?.attr);
   const props = record(owned?.props);
   if (
@@ -562,9 +567,18 @@ async function inspectDeliveryWorker(
       props?.name !== narrationDelivery.name ||
       props.workersDev !== false ||
       !isDeepStrictEqual(props.routes, narrationDeliveryRoutes) ||
-      attr?.accountId !== target.accountId ||
-      attr.workerName !== narrationDelivery.name ||
-      attr.domain !== undefined)
+      props.domain !== undefined ||
+      props.namespace !== undefined ||
+      props.preview !== undefined ||
+      props.version !== undefined ||
+      (pending &&
+        (!validId(pending.instanceId) ||
+          pending.workerAccountId !== target.accountId ||
+          pending.adoptionBlocked !== undefined)) ||
+      (settled &&
+        (attr?.accountId !== target.accountId ||
+          attr.workerName !== narrationDelivery.name ||
+          attr.domain !== undefined)))
   ) {
     throw new Error('Unexpected production narration delivery Worker state');
   }
@@ -595,6 +609,7 @@ async function inspectDeliveryWorker(
       envelope?.success !== true ||
       !Array.isArray(errors) ||
       errors.length > 0 ||
+      (allowMissing && !record(envelope.result)) ||
       (typeof info?.total_pages === 'number' && info.total_pages > 1)
     ) {
       throw new Error(
@@ -615,8 +630,7 @@ async function inspectDeliveryWorker(
     `alchemy:id:${target.fqn}`,
   ];
   if (
-    (settingsResult !== undefined && !live) ||
-    Boolean(owned) !== Boolean(live) ||
+    settled !== Boolean(live) ||
     (live &&
       (!Array.isArray(tags) ||
         !expectedTags.every((tag) => tags.includes(tag)) ||
@@ -678,7 +692,7 @@ async function inspectDeliveryWorker(
     }
   }
 
-  return { owned: Boolean(owned), routes: [...observed].sort() };
+  return { owned: settled, pending, routes: [...observed].sort() };
 }
 
 export async function reconcileProductionDelivery(
@@ -699,7 +713,7 @@ export async function reconcileProductionDelivery(
   }
 
   const target = { ...cache, ...narrationDelivery };
-  const existing = await inspectDeliveryWorker(target, deps);
+  const existing = await inspectDeliveryWorker(target, deps, true);
   const args = [
     'deploy',
     target.entrypoint,
@@ -718,7 +732,10 @@ export async function reconcileProductionDelivery(
   }
   if (
     !(await inspectNarrationStorage(cache, deps)) ||
-    !isDeepStrictEqual(existing, await inspectDeliveryWorker(target, deps))
+    !isDeepStrictEqual(
+      existing,
+      await inspectDeliveryWorker(target, deps, true),
+    )
   ) {
     throw new Error(
       'Production narration delivery ownership changed during planning',

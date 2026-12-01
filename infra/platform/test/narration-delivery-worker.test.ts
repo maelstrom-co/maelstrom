@@ -216,10 +216,62 @@ test('the maximum manifest stays readable and seeks use only its metadata', asyn
   for (const response of [
     await mock.request(manifest),
     await mock.request(manifest, { method: 'HEAD' }),
+    await mock.request(manifest, { headers: { 'if-none-match': '*' } }),
     await mock.request(manifest, { headers: { range: 'bytes=0-1' } }),
     await mock.request(wav),
   ]) {
     expect(response.status).toBe(404);
     expect(response.headers.get('cache-control')).toBe('no-store');
+  }
+});
+
+test('matching ETags revalidate committed narration before evaluating ranges', async () => {
+  const mock = fixture();
+  mock.store(commit, pointer);
+  mock.store(wav, 'wave data!');
+  mock.store(manifest, fullManifest);
+  expect((await mock.request(manifest)).status).toBe(200);
+  expect(mock.heads).toEqual([]);
+  mock.reads.length = 0;
+
+  for (const [path, method, validator] of [
+    [wav, 'GET', '"immutable"'],
+    [wav, 'GET', '"tag,containing-comma", W/"immutable"'],
+    [wav, 'HEAD', 'W/"immutable"'],
+    [manifest, 'GET', '*'],
+  ]) {
+    const response = await mock.request(path, {
+      method,
+      headers: { 'if-none-match': validator, range: 'bytes=99999-' },
+    });
+    expect(response.status).toBe(304);
+    expect(response.headers.get('etag')).toBe('"immutable"');
+    expect(response.headers.get('cache-control')).toBe(
+      'public, max-age=31536000, immutable',
+    );
+    expect(response.headers.has('content-range')).toBe(false);
+    expect(await response.text()).toBe('');
+  }
+  expect(mock.reads).not.toContain(`${prefix}/${wav}`);
+  expect(mock.reads).not.toContain(`${prefix}/${manifest}`);
+
+  const partial = await mock.request(wav, {
+    headers: { 'if-none-match': 'W/"other"', range: 'bytes=5-8' },
+  });
+  expect(partial.status).toBe(206);
+  expect(await partial.text()).toBe('data');
+
+  for (const path of [commit, `${version}/1.wav`]) {
+    expect(
+      (await mock.request(path, { headers: { 'if-none-match': '*' } })).status,
+    ).toBe(404);
+  }
+  const uncommitted = fixture();
+  uncommitted.store(wav, 'staged');
+  for (const path of [wav, manifest]) {
+    expect(
+      (await uncommitted.request(path, { headers: { 'if-none-match': '*' } }))
+        .status,
+    ).toBe(404);
   }
 });

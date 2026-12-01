@@ -476,7 +476,7 @@ test('checks the whole stage inventory before planning and rechecks it before ap
 function productionDeliveryFixture() {
   const cache = fixture('cache');
   cache.seed();
-  const routeId = 'e'.repeat(32);
+  const routeIds = ['e'.repeat(32), 'f'.repeat(32)];
   const liveRoutes: { id: string; pattern: string; script?: string }[] = [];
   const state = {
     fqn: narrationDelivery.fqn,
@@ -485,6 +485,8 @@ function productionDeliveryFixture() {
     providerMode: 'live',
     removalPolicy: 'retain',
     status: 'created',
+    instanceId: '4'.repeat(32),
+    workerAccountId: production,
     props: {
       name: narrationDelivery.name,
       workersDev: false,
@@ -493,9 +495,9 @@ function productionDeliveryFixture() {
     attr: {
       accountId: production,
       workerName: narrationDelivery.name,
-      routes: narrationDeliveryRoutes.map((route) => ({
+      routes: narrationDeliveryRoutes.map((route, index) => ({
         ...route,
-        id: routeId,
+        id: routeIds[index],
       })),
     },
   };
@@ -533,8 +535,11 @@ function productionDeliveryFixture() {
     };
   const deploys: string[][] = [];
   let persisted = false;
+  let pending: Record<string, unknown> | undefined;
   let live = false;
+  let settingsOverride: (() => Response) | undefined;
   let duringPlan: (() => void) | undefined;
+  let afterApply: (() => void) | undefined;
   const deps = {
     token: cache.deps.token,
     async runAlchemy(args: readonly string[], accountId: string) {
@@ -550,7 +555,7 @@ function productionDeliveryFixture() {
         return {
           code: 0,
           stdout: persisted
-            ? JSON.stringify(state)
+            ? JSON.stringify(pending ?? state)
             : `(not found: ${narrationDelivery.stack}/prod/${narrationDelivery.fqn})
 `,
         };
@@ -564,13 +569,15 @@ function productionDeliveryFixture() {
         duringPlan?.();
       } else {
         live = persisted = true;
+        pending = undefined;
         liveRoutes.push(
-          ...narrationDeliveryRoutes.map(({ pattern }) => ({
-            id: routeId,
+          ...narrationDeliveryRoutes.map(({ pattern }, index) => ({
+            id: routeIds[index],
             pattern,
             script: narrationDelivery.name,
           })),
         );
+        afterApply?.();
       }
       return { code: 0, stdout: '' };
     },
@@ -587,6 +594,8 @@ function productionDeliveryFixture() {
       expect(url).toContain(
         `/accounts/${production}/workers/scripts/${narrationDelivery.name}/`,
       );
+      if (url.endsWith('/settings') && settingsOverride)
+        return settingsOverride();
       if (!live)
         return Response.json(
           { success: false, errors: [{ code: 10007 }] },
@@ -608,6 +617,16 @@ function productionDeliveryFixture() {
     settings,
     reconcile: (current = async () => true) =>
       reconcileProductionDelivery(cache.target, deps, current),
+    seedPending(overrides: Record<string, unknown> = {}) {
+      persisted = true;
+      pending = { ...state, status: 'creating', attr: undefined, ...overrides };
+    },
+    onApply(action: () => void) {
+      afterApply = action;
+    },
+    respondToSettings(response: () => Response) {
+      settingsOverride = response;
+    },
     createUnmanagedScript() {
       live = true;
     },
@@ -639,8 +658,8 @@ test('production delivery plans and applies only the separate retained Worker', 
   expect(mock.deploys).toEqual([[...command, '--dry-run'], command]);
   expect(mock.liveRoutes).toEqual([
     { id: 'www', pattern: 'www.maelstrom-ai.co/*', script: 'www' },
-    ...narrationDeliveryRoutes.map(({ pattern }) => ({
-      id: 'e'.repeat(32),
+    ...narrationDeliveryRoutes.map(({ pattern }, index) => ({
+      id: (index === 0 ? 'e' : 'f').repeat(32),
       pattern,
       script: narrationDelivery.name,
     })),
@@ -665,6 +684,100 @@ test('production delivery refuses to overwrite unmanaged Workers or narration ro
     await expect(mock.reconcile()).rejects.toThrow('collision');
     expect(mock.deploys).toHaveLength(1);
     expect(mock.deploys[0]).toContain('--dry-run');
+  }
+});
+
+test('production delivery refuses slashless narration routes on either host', async () => {
+  for (const host of ['maelstrom-ai.co', 'www.maelstrom-ai.co']) {
+    const mock = productionDeliveryFixture();
+    mock.liveRoutes.push({
+      id: 'shadowing-route',
+      pattern: `https://${host}/_blog-narration*`,
+      script: 'other',
+    });
+    await expect(mock.reconcile()).rejects.toThrow('route collision');
+    expect(mock.deploys).toEqual([]);
+  }
+});
+
+test('only an explicit missing-Worker response permits first creation', async () => {
+  for (const envelope of [
+    { success: true, errors: [] },
+    { success: true, errors: [], result: null },
+    { success: true, errors: [], result: [] },
+  ]) {
+    const mock = productionDeliveryFixture();
+    mock.respondToSettings(() => Response.json(envelope));
+    await expect(mock.reconcile()).rejects.toThrow('inspection failed');
+    expect(mock.deploys).toEqual([]);
+  }
+  for (const [status, code] of [
+    [403, 10007],
+    [404, 10000],
+  ]) {
+    const mock = productionDeliveryFixture();
+    mock.respondToSettings(() =>
+      Response.json({ success: false, errors: [{ code }] }, { status }),
+    );
+    await expect(mock.reconcile()).rejects.toThrow('inspection failed');
+    expect(mock.deploys).toEqual([]);
+  }
+  const missing = productionDeliveryFixture();
+  expect(await missing.reconcile()).toBe(true);
+  expect(missing.deploys.map((args) => args.includes('--dry-run'))).toEqual([
+    true,
+    false,
+  ]);
+});
+
+test('production delivery resumes only an exact pending Worker checkpoint with clear routes', async () => {
+  const resumed = productionDeliveryFixture();
+  resumed.seedPending();
+  expect(await resumed.reconcile()).toBe(true);
+  expect(resumed.deploys.map((args) => args.includes('--dry-run'))).toEqual([
+    true,
+    false,
+  ]);
+  expect(resumed.deploys.flat()).not.toContain('--adopt');
+
+  for (const mode of [
+    'foreign Worker',
+    'foreign route',
+    'foreign Worker during plan',
+    'wrong props',
+    'wrong account',
+    'adoption blocked',
+    'still creating after apply',
+  ]) {
+    const mock = productionDeliveryFixture();
+    mock.seedPending();
+    if (mode === 'foreign Worker') mock.createUnmanagedScript();
+    if (mode === 'foreign route') {
+      mock.liveRoutes.push({
+        id: 'foreign',
+        pattern: 'www.maelstrom-ai.co/_blog-narration/*',
+        script: 'other',
+      });
+    }
+    if (mode === 'foreign Worker during plan')
+      mock.onPlan(mock.createUnmanagedScript);
+    if (mode === 'wrong props')
+      mock.seedPending({
+        props: { ...mock.state.props, namespace: 'unrelated' },
+      });
+    if (mode === 'wrong account')
+      mock.seedPending({ workerAccountId: preview });
+    if (mode === 'adoption blocked')
+      mock.seedPending({ adoptionBlocked: 'migrated-fqn' });
+    if (mode === 'still creating after apply') mock.onApply(mock.seedPending);
+    await expect(mock.reconcile()).rejects.toThrow();
+    expect(mock.deploys).toHaveLength(
+      mode === 'still creating after apply'
+        ? 2
+        : mode === 'foreign Worker during plan'
+          ? 1
+          : 0,
+    );
   }
 });
 
@@ -707,12 +820,19 @@ test('production delivery verifies an owned route still points to its original s
 
 test('production delivery leaves existing recordings available when reconciliation is superseded', async () => {
   const mock = productionDeliveryFixture();
+  expect(await mock.reconcile()).toBe(true);
+  expect(mock.liveRoutes).toHaveLength(2);
+  const attachments = mock.liveRoutes.map((route) => ({ ...route }));
   let revisionChecks = 0;
   expect(
     await mock.reconcile(async () => ++revisionChecks === 1),
   ).toBeUndefined();
-  expect(mock.deploys).toHaveLength(1);
-  expect(mock.deploys[0]).toContain('--dry-run');
+  expect(mock.deploys.map((args) => args.includes('--dry-run'))).toEqual([
+    true,
+    false,
+    true,
+  ]);
+  expect(mock.liveRoutes).toEqual(attachments);
 });
 
 test('production provisions narration routes outside the website dependency chain', () => {

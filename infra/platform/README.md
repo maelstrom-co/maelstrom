@@ -544,11 +544,12 @@ hosts must stay proxied in the production zone. Its `workers.dev` endpoint
 and preview URLs are disabled.
 
 Reconciliation compares the live Worker, binding, and routes with retained
-Alchemy state before applying and checks them again after applying. If a name
-or route is already in use, or an apply interrupted before state was saved,
-inspect the production Worker, route attachments, and deployment state before
-retrying. Use the original resource identities to restore known state. A
-recording stays available by its versioned URL after the article or voice
-changes. Keep all committed objects and manifests under
+Alchemy state before applying and checks them again after applying. A rerun can
+resume a matching creation checkpoint with no recorded Worker attributes.
+Cloudflare must confirm that the script is absent and both narration routes are
+clear. If a name or route is already in use, inspect the production Worker,
+route attachments, and deployment state before retrying. Use the original
+resource identities to restore known state. A recording stays available by its
+versioned URL after the article or voice changes. Keep all committed objects and manifests under
 `production-delivery/`. The Worker exposes only manifest and media URL shapes
 from that namespace.
