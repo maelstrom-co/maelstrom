@@ -1,22 +1,37 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 
 import {
   AGENT_WIRE_VERSION,
   type AgentEvent,
   type AgentUtteranceInput,
   type DiagnosticMetadata,
+  type MaelstromResponse,
   MessageId,
+  ok,
+  type SessionHistoryEntry,
+  SessionId,
 } from '@maelstrom-co/protocol';
 
 import { makeTilingRequest } from '../__test-helpers__/fixtures.js';
+import type { Logger } from '../logger.js';
 import { createOrderedEmitter } from './ordered-emitter.js';
-import type {
-  ScreenChangeJob,
-  ScreenChangeQueue,
-  ScreenChangeRequestOptions,
+import {
+  createScreenChangeQueue,
+  type ScreenChangeJob,
+  type ScreenChangeQueue,
+  type ScreenChangeRequestOptions,
 } from './screen-change-queue.js';
 import type { ScreenChangeResult } from './screen-change-result.js';
+import { createTranscript } from './transcript.js';
 import { createUiOnlyRuns } from './ui-only-run.js';
+
+const SESSION_ID = SessionId('ui-only');
+const silentLogger: Logger = {
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
 
 test.each(['placeholder', 'accepted'] as const)(
   'input sent from the %s listener is submitted after the acceptance events of both utterances, in arrival order',
@@ -271,6 +286,110 @@ test.each([
   },
 );
 
+test.each([
+  [
+    'a success',
+    { status: 'applied', summary: '', userMessage: 'Done.' },
+    'Done.',
+    { reason: 'completed' },
+  ],
+  [
+    'a clarification with options',
+    {
+      status: 'needs_clarification',
+      summary: '',
+      question: 'Which one?',
+      options: ['Inbox', 'Sent'],
+    },
+    'Which one?\nInbox, Sent',
+    { reason: 'completed' },
+  ],
+  [
+    'an apply failure',
+    { status: 'failed', summary: '', code: 'ui_apply_failed' },
+    undefined,
+    {
+      reason: 'error',
+      code: 'ui_apply_failed',
+      error: 'The UI change could not be fully applied.',
+    },
+  ],
+  [
+    'a Planner verdict that failed without a code',
+    { status: 'failed', summary: '' },
+    undefined,
+    {
+      reason: 'error',
+      code: 'planning_failed',
+      error: 'The UI request failed.',
+    },
+  ],
+] as const)(
+  'a started run records its input, then the reply and ending of %s as soon as its job settles',
+  async (_name, result, reply, ending) => {
+    const { runs, queue, transcript } = setup();
+    const recordEnding = spyOn(transcript, 'recordEnding');
+    queue.startOnRequest = true;
+    const done = runs.enqueue(utterance('first'));
+
+    queue.settle(0, result);
+
+    expect(recordEnding.mock.calls).toEqual([[queue.jobs[0]?.runId, ending]]);
+    expect(transcript.readHistory(SESSION_ID)).toEqual([
+      {
+        kind: 'turn',
+        id: MessageId('first'),
+        sessionId: SESSION_ID,
+        timestamp: 0,
+        userIntent: 'say first',
+        ...(reply === undefined ? {} : { assistantMessage: reply }),
+      },
+    ]);
+    await done;
+    expect(recordEnding).toHaveBeenCalledTimes(1);
+  },
+);
+
+test('a run whose job fails before it starts writes nothing to the transcript', async () => {
+  const { runs, queue, events, transcript } = setup();
+  const done = runs.enqueue(utterance('first'));
+
+  queue.settle(0, { status: 'failed', summary: '', code: 'missing_chart' });
+  await done;
+
+  expect(events.at(-1)).toMatchObject({
+    type: 'finished',
+    ok: false,
+    code: 'missing_chart',
+  });
+  expect(transcript.renderPriorMessages()).toEqual([]);
+  expect(transcript.readHistory(SESSION_ID)).toEqual([]);
+});
+
+test('a queued run starts only after the run before it recorded its reply and ending', async () => {
+  const { runs, transcript, historyAtStart } = setupOnScreenChangeQueue();
+
+  const first = runs.enqueue(utterance('first'));
+  const second = runs.enqueue(utterance('second'));
+  await Promise.all([first, second]);
+
+  expect(transcript.renderPriorMessages()).toEqual([
+    { role: 'user', content: 'say first' },
+    { role: 'assistant', content: 'Reply to first' },
+    { role: 'user', content: 'say second' },
+    { role: 'assistant', content: 'Reply to second' },
+  ]);
+  expect(historyAtStart.get('second')).toMatchObject([
+    {
+      kind: 'turn',
+      id: 'first',
+      userIntent: 'say first',
+      assistantMessage: 'Reply to first',
+    },
+    { kind: 'turn', id: 'second', userIntent: 'say second' },
+  ]);
+});
+
 test('close resolves pending runs, closes the queue and emits nothing for their cancelled results', async () => {
   const { runs, queue, events } = setup();
   const first = runs.enqueue(utterance('first'));
@@ -317,14 +436,61 @@ function setup() {
     inputId: string;
     metadata: DiagnosticMetadata;
   }[] = [];
+  const transcript = createTranscript();
   const runs = createUiOnlyRuns({
     screenChanges: queue.queue,
     events: emitter,
     observe: (_runId, inputId, kind, metadata) =>
       observed.push({ kind, inputId, metadata }),
     clock: () => 0,
+    wallClock: () => 0,
+    transcript,
   });
-  return { runs, queue, events, observed, emitter };
+  return { runs, queue, events, observed, emitter, transcript };
+}
+
+// Each run's Planner call answers a no-op plan with a reply, so a run settles without an acknowledgement.
+function setupOnScreenChangeQueue() {
+  const events = createOrderedEmitter<AgentEvent>();
+  const transcript = createTranscript();
+  const historyAtStart = new Map<string, readonly SessionHistoryEntry[]>();
+  const screenChanges = createScreenChangeQueue({
+    planner: async ({ request, owner }) =>
+      ok({
+        type: 'response',
+        response: {
+          type: 'maelstrom_response',
+          requestId: MessageId('planner-request'),
+          rationale: '',
+          layout: structuredClone(
+            request.layout,
+          ) as MaelstromResponse['layout'],
+          executionPlan: [],
+          userMessage: `Reply to ${owner.inputId}`,
+        },
+      }),
+    events,
+    diagnostics: { run: () => undefined, session: () => undefined },
+    recordScreenNote: (runId, turnId, text) =>
+      transcript.recordScreenNote(runId, turnId, text),
+    recordUiChange: (runId, turnId, text) =>
+      transcript.recordUiChange(runId, turnId, text),
+    logger: silentLogger,
+    scheduleTimeout: () => () => undefined,
+    acknowledgementTimeoutMs: 5_000,
+  });
+  const runs = createUiOnlyRuns({
+    screenChanges,
+    events,
+    observe: (_runId, inputId, kind) => {
+      if (kind === 'engine.agent.run.started')
+        historyAtStart.set(inputId, transcript.readHistory(SESSION_ID));
+    },
+    clock: () => 0,
+    wallClock: () => 0,
+    transcript,
+  });
+  return { runs, transcript, historyAtStart };
 }
 
 function fakeQueue() {
@@ -338,8 +504,11 @@ function fakeQueue() {
     closed: false,
     onRequest: () => {},
     startOnRequest: false,
+    // Like the real queue: the settled event arrives at once and never after close.
     settle(index: number, result: ScreenChangeResult) {
       answers[index]?.(result);
+      if (!state.closed)
+        listeners[index]?.({ type: 'settled', results: [result] });
     },
     queue: undefined as unknown as ScreenChangeQueue,
   };

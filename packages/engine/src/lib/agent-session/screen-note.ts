@@ -23,3 +23,14 @@ export function capScreenNote(text: string): string {
   if (text.length <= SCREEN_NOTE_MAX_CHARS) return text;
   return `${text.slice(0, SCREEN_NOTE_MAX_CHARS - 1)}…`;
 }
+
+/**
+ * Describes a UI change that went out for a run, for that run's history
+ * turn, such as `applied: "show order o-1"`.
+ *
+ * @param summary - The result summary from `describeScreenChangeResult`.
+ * Never Planner text.
+ */
+export function describeUiChange(summary: string): string {
+  return capScreenNote(summary);
+}

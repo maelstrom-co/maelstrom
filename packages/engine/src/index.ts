@@ -15,6 +15,7 @@ export type {
   AgentRunBudgets,
   AgentRunContext,
   AgentRunRetry,
+  AssistantMessageOutcome,
   OpenConnectionOptions,
   RegistrableServerTool,
   ServerTool,

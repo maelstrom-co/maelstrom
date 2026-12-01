@@ -31,7 +31,11 @@ import {
   type ScreenChangeOutcome,
   type ScreenChangeResult,
 } from './screen-change-result.js';
-import { capScreenNote, describeLateScreenChange } from './screen-note.js';
+import {
+  capScreenNote,
+  describeLateScreenChange,
+  describeUiChange,
+} from './screen-note.js';
 import type { PlanOutcome, SessionPlanner } from './session-planner.js';
 
 /**
@@ -75,7 +79,19 @@ export type ScreenChangeJobEvent =
    * is known. A listener that throws on it fails the job with
    * `internal_error`.
    */
-  { readonly type: 'started' };
+  | { readonly type: 'started' }
+  /**
+   * The job's goals settled, with their results in goal order. Delivered
+   * once, before the next Screen Change starts, so the next job's `started`
+   * comes after it. Also delivered for a job that never started, such as one
+   * cancelled while queued or failed because no Chart is known. Never
+   * delivered once the queue closed. A listener that throws on it is logged
+   * and the next Screen Change still starts.
+   */
+  | {
+      readonly type: 'settled';
+      readonly results: readonly ScreenChangeResult[];
+    };
 
 /** Per-request options of {@link ScreenChangeQueue.request}. */
 export interface ScreenChangeRequestOptions {
@@ -114,6 +130,16 @@ export interface ScreenChangeQueueOptions {
   readonly recordScreenNote: (
     runId: RunId,
     turnId: string,
+    text: string,
+  ) => void;
+  /**
+   * Records a UI change note for every goal that settled with a change sent
+   * for it, live or late, under the run and model turn that asked for it.
+   * Not called once the queue closed.
+   */
+  readonly recordUiChange: (
+    runId: RunId,
+    turnId: string | undefined,
     text: string,
   ) => void;
   /** Receives warnings for Screen Changes dropped without a Chart and for failed Screen Changes. */
@@ -210,6 +236,7 @@ export function createScreenChangeQueue({
   events,
   diagnostics,
   recordScreenNote,
+  recordUiChange,
   logger,
   scheduleTimeout,
   acknowledgementTimeoutMs,
@@ -223,6 +250,8 @@ export function createScreenChangeQueue({
   // False from an acknowledgement timeout until a Chart arrives: the browser may show that change.
   let chartConfirmed = true;
   let closed = false;
+  let settling = 0;
+  let pumping = false;
 
   return {
     request(job, options) {
@@ -310,40 +339,41 @@ export function createScreenChangeQueue({
         );
         return;
       }
-      cancelTimeout();
-      state = { phase: 'idle' };
-      chart = input.chart;
-      chartConfirmed = true;
-      const failed = input.actionOutcomes.filter((outcome) => !outcome.ok);
-      diagnostics.run(
-        job.runId,
-        job.inputId,
-        'engine.agent.ui_change.applied',
-        {
-          changeId: planned.changeId,
-          ...turnIdOf(job),
-          actions: executionPlan.length,
-          failed: failed.length,
-        },
-        () => ({
-          chart: input.chart,
-          actionOutcomes: input.actionOutcomes,
-        }),
-      );
-      settleEach(planned.queued, (goal) =>
-        settlementOf(
-          decision,
-          goal,
-          failed.length === 0
-            ? { outcome: 'applied', changeId: planned.changeId }
-            : {
-                outcome: 'partially_failed',
-                changeId: planned.changeId,
-                code: 'ui_apply_failed',
-              },
-        ),
-      );
-      startNextScreenChange();
+      holdingQueuedWork(() => {
+        cancelTimeout();
+        state = { phase: 'idle' };
+        chart = input.chart;
+        chartConfirmed = true;
+        const failed = input.actionOutcomes.filter((outcome) => !outcome.ok);
+        diagnostics.run(
+          job.runId,
+          job.inputId,
+          'engine.agent.ui_change.applied',
+          {
+            changeId: planned.changeId,
+            ...turnIdOf(job),
+            actions: executionPlan.length,
+            failed: failed.length,
+          },
+          () => ({
+            chart: input.chart,
+            actionOutcomes: input.actionOutcomes,
+          }),
+        );
+        settleEach(planned.queued, (goal) =>
+          settlementOf(
+            decision,
+            goal,
+            failed.length === 0
+              ? { outcome: 'applied', changeId: planned.changeId }
+              : {
+                  outcome: 'partially_failed',
+                  changeId: planned.changeId,
+                  code: 'ui_apply_failed',
+                },
+          ),
+        );
+      });
     },
     whenIdle() {
       if (closed || (state.phase === 'idle' && queue.length === 0))
@@ -362,13 +392,14 @@ export function createScreenChangeQueue({
         state.phase === 'planning' && state.planned.queued.job.runId === runId
           ? state.planned
           : undefined;
-      if (planning !== undefined) {
-        abortPlanning(planning);
-        state = { phase: 'idle' };
-        cancel(planning.queued, planning.changeId);
-      }
-      for (const queued of dropped) cancel(queued, undefined);
-      if (state.phase === 'idle') startNextScreenChange();
+      holdingQueuedWork(() => {
+        if (planning !== undefined) {
+          abortPlanning(planning);
+          state = { phase: 'idle' };
+          cancel(planning.queued, planning.changeId);
+        }
+        for (const queued of dropped) cancel(queued, undefined);
+      });
     },
     close() {
       closed = true;
@@ -408,9 +439,9 @@ export function createScreenChangeQueue({
   }
 
   // Callers leave their Screen Change first. A listener may already have started the next one.
+  // Inside a pump its loop starts the next one: pumping again here would recurse once per queued job.
   function startNextScreenChange() {
-    pump();
-    if (state.phase === 'idle') resolveIdleWaiters();
+    if (!pumping) pump();
   }
 
   function cancel(queued: QueuedScreenChange, changeId: ChangeId | undefined) {
@@ -429,18 +460,41 @@ export function createScreenChangeQueue({
   }
 
   /**
-   * Settles every goal of a Screen Change once. When the run stopped waiting
-   * and the job belongs to a model turn, the outcome becomes a Screen Note,
-   * unless `live` says the run's calls still receive it.
+   * Settles every goal of a Screen Change once. A goal whose change went out
+   * records a UI change note. When the run stopped waiting and the job
+   * belongs to a model turn, the outcome also becomes a Screen Note, unless
+   * `live` says the run's calls still receive it. The job's listener then
+   * receives every result in a `settled` event.
    */
   function settleEach(
     queued: QueuedScreenChange,
     settlementOf: (goal: ScreenChangeBatchGoal) => GoalSettlement,
     { live = false }: { readonly live?: boolean } = {},
   ) {
+    holdingQueuedWork(() => settleGoals(queued, settlementOf, live));
+  }
+
+  // Observers and listeners inside the step may request a job. It starts after the step, so each settled event precedes the next started event.
+  function holdingQueuedWork(step: () => void) {
+    settling += 1;
+    try {
+      step();
+    } finally {
+      settling -= 1;
+    }
+    if (settling === 0) startNextScreenChange();
+  }
+
+  function settleGoals(
+    queued: QueuedScreenChange,
+    settlementOf: (goal: ScreenChangeBatchGoal) => GoalSettlement,
+    live: boolean,
+  ) {
     const { job } = queued;
+    const results: ScreenChangeResult[] = [];
     for (const [index, goal] of job.goals.entries()) {
       const result = resultOf(goal, settlementOf(goal), job.reply === true);
+      results.push(result);
       queued.answers[index]?.resolve(result);
       if (closed) continue;
       diagnostics.run(
@@ -458,6 +512,8 @@ export function createScreenChangeQueue({
         },
       );
       // The observer may close the queue.
+      if (!closed && result.changeId !== undefined)
+        recordUiChange(job.runId, job.turnId, describeUiChange(result.summary));
       if (
         !closed &&
         !live &&
@@ -469,6 +525,18 @@ export function createScreenChangeQueue({
           job.turnId,
           describeLateScreenChange(result.summary),
         );
+    }
+    // An observer may have closed the queue.
+    if (closed || queued.onEvent === undefined) return;
+    try {
+      queued.onEvent({ type: 'settled', results });
+    } catch (error) {
+      // Only the error's name: its message may carry model text.
+      logger.warn('Screen Change settled listener failed', {
+        runId: job.runId,
+        ...turnIdOf(job),
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     }
   }
 
@@ -530,6 +598,13 @@ export function createScreenChangeQueue({
   }
 
   function expireChange(planned: PlannedScreenChange, decision: PlanDecision) {
+    holdingQueuedWork(() => expireHeldChange(planned, decision));
+  }
+
+  function expireHeldChange(
+    planned: PlannedScreenChange,
+    decision: PlanDecision,
+  ) {
     const { changeId } = planned;
     const { job } = planned.queued;
     // Leave awaiting acknowledgement first so a late ui_applied is refused as unknown.
@@ -563,13 +638,20 @@ export function createScreenChangeQueue({
         code: 'ui_ack_timeout',
       }),
     );
-    startNextScreenChange();
   }
 
   function failScreenChange(
     planned: PlannedScreenChange,
     code: string,
     logContext?: ScreenChangeFailureLogContext,
+  ) {
+    holdingQueuedWork(() => failHeldScreenChange(planned, code, logContext));
+  }
+
+  function failHeldScreenChange(
+    planned: PlannedScreenChange,
+    code: string,
+    logContext: ScreenChangeFailureLogContext | undefined,
   ) {
     const { changeId } = planned;
     const { job } = planned.queued;
@@ -604,7 +686,6 @@ export function createScreenChangeQueue({
       },
     );
     settleEach(planned.queued, () => ({ outcome: 'failed', code }));
-    startNextScreenChange();
   }
 
   function settle(planned: PlannedScreenChange, settled: PlanSettlement) {
@@ -676,18 +757,19 @@ export function createScreenChangeQueue({
   }
 
   function settleUnsent(planned: PlannedScreenChange, decision: PlanDecision) {
-    state = { phase: 'idle' };
-    // After an acknowledgement timeout the request's Chart may no longer be what the browser shows.
-    const confirmed = chartConfirmed;
-    const shown = confirmed
-      ? withOnScreen(decision, planned.request.layout, planned.request)
-      : decision;
-    settleEach(planned.queued, (goal) =>
-      settlementOf(shown, goal, {
-        outcome: confirmed ? 'already_on_screen' : 'unknown',
-      }),
-    );
-    startNextScreenChange();
+    holdingQueuedWork(() => {
+      state = { phase: 'idle' };
+      // After an acknowledgement timeout the request's Chart may no longer be what the browser shows.
+      const confirmed = chartConfirmed;
+      const shown = confirmed
+        ? withOnScreen(decision, planned.request.layout, planned.request)
+        : decision;
+      settleEach(planned.queued, (goal) =>
+        settlementOf(shown, goal, {
+          outcome: confirmed ? 'already_on_screen' : 'unknown',
+        }),
+      );
+    });
   }
 
   async function plan(planned: PlannedScreenChange) {
@@ -712,7 +794,19 @@ export function createScreenChangeQueue({
   }
 
   function pump() {
-    while (!closed && state.phase === 'idle') {
+    const outermost = !pumping;
+    pumping = true;
+    try {
+      drainQueue();
+    } finally {
+      if (outermost) pumping = false;
+    }
+    if (outermost && settling === 0 && state.phase === 'idle')
+      resolveIdleWaiters();
+  }
+
+  function drainQueue() {
+    while (!closed && settling === 0 && state.phase === 'idle') {
       const queued = queue.shift();
       if (queued === undefined) return;
       if (chart === undefined) {

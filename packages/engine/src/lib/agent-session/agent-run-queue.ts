@@ -60,6 +60,8 @@ export interface AgentRunQueueOptions {
   readonly logger: Logger;
   /** Monotonic millisecond clock for run timing and budgets. */
   readonly clock: () => number;
+  /** Wall-clock milliseconds stamped on each run's user input in the transcript. */
+  readonly wallClock: () => number;
   /** Schedules a callback and returns a function that cancels it. */
   readonly scheduleTimeout: AgentRunClock['scheduleTimeout'];
   /**
@@ -123,6 +125,7 @@ export function createAgentRunQueue({
   observe,
   logger,
   clock,
+  wallClock,
   scheduleTimeout,
   screenChanges,
   transcript,
@@ -251,7 +254,7 @@ export function createAgentRunQueue({
     if (finished.reason === 'budget' || finished.reason === 'error') {
       screenChanges.dropRun(run.runId);
     }
-    transcript.recordEnding(run.runId, finished);
+    if (run.inputRecorded) transcript.recordEnding(run.runId, finished);
     const now = clock();
     const ending = buildRunEnding(
       { runId: run.runId, started: now },
@@ -340,12 +343,21 @@ export function createAgentRunQueue({
 
   async function drive(run: ActiveAgentRun): Promise<void> {
     const turnBegan = clock();
-    const priorMessages = transcript.renderPriorMessages();
-    transcript.recordUserInput(run.runId, run.input.text);
-    const aborted = whenAborted(run.controller.signal);
-    const deadline = setupDeadline(agent, scheduleTimeout);
+    let priorMessages: AgentRunInput['priorMessages'];
+    let aborted: AbortWatch | undefined;
+    let deadline: SetupDeadline | undefined;
     let setup: AgentRunSetup | typeof SETUP_ABORTED | typeof SETUP_TIMED_OUT;
     try {
+      priorMessages = transcript.renderPriorMessages();
+      transcript.recordUserInput(
+        run.runId,
+        run.input.inputId,
+        run.input.text,
+        wallClock(),
+      );
+      run.inputRecorded = true;
+      aborted = whenAborted(run.controller.signal);
+      deadline = setupDeadline(agent, scheduleTimeout);
       setup = await Promise.race([
         resolveAgentRunSetup(agent, identity),
         aborted.promise,
@@ -361,8 +373,8 @@ export function createAgentRunQueue({
       finish(run, measuredSince(SETUP_FAILURE, turnBegan));
       return;
     } finally {
-      aborted.dispose();
-      deadline.dispose();
+      aborted?.dispose();
+      deadline?.dispose();
     }
     if (!isCurrent(run)) return;
     if (setup === SETUP_ABORTED || run.controller.signal.aborted) {
@@ -466,6 +478,7 @@ export function createAgentRunQueue({
       ...next,
       controller: new AbortController(),
       cancelled: false,
+      inputRecorded: false,
       sessionNotes: [],
     };
     active = run;
@@ -483,6 +496,7 @@ interface ActiveAgentRun extends QueuedAgentRun {
   readonly controller: AbortController;
   iterator?: AsyncIterator<AgentRunEvent>;
   cancelled: boolean;
+  inputRecorded: boolean;
   readonly sessionNotes: string[];
 }
 
