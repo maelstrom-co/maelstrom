@@ -4,6 +4,11 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import {
+  promptLibraryDirectory,
+  promptLibraryRepositoryPath,
+} from '@maelstrom-co/prompt-library';
+
 import { checkPromptVersions } from './check';
 import { comparePromptSets } from './compare';
 import {
@@ -13,6 +18,7 @@ import {
 } from './library';
 
 const roots: string[] = [];
+const previousLibraryPath = 'apps/docs/prompts/library';
 const source = (id = 'sample', version = '1.0.0', body = 'Prompt body.\n') =>
   `---\nid: ${id}\nprompt_version: ${version}\ncompatibility:\n  sdk:\n    "@maelstrom-co/react": ">=1.0.0 <2.0.0"\n---\n${body}`;
 
@@ -35,9 +41,11 @@ function git(cwd: string, ...args: string[]): string {
 async function commitLibrary(
   root: string,
   files: Record<string, string>,
+  directory = promptLibraryRepositoryPath,
 ): Promise<string> {
-  const library = join(root, 'apps/docs/prompts/library');
-  await rm(library, { recursive: true, force: true });
+  for (const path of [promptLibraryRepositoryPath, previousLibraryPath])
+    await rm(join(root, path), { recursive: true, force: true });
+  const library = join(root, directory);
   await mkdir(library, { recursive: true });
   if (!(await Bun.file(join(root, 'README')).exists()))
     await writeFile(join(root, 'README'), 'fixture\n');
@@ -59,9 +67,7 @@ async function commitLibrary(
 
 describe('canonical prompt source', () => {
   test('loads the app-owned canonical sources with their stable IDs', async () => {
-    const prompts = await loadPromptLibrary(
-      join(import.meta.dir, '../../prompts/library'),
-    );
+    const prompts = await loadPromptLibrary(promptLibraryDirectory);
     expect(prompts.map(({ metadata }) => metadata.id).sort()).toEqual([
       'maelstrom-connector-auth',
       'maelstrom-debugging',
@@ -207,6 +213,26 @@ describe('canonical prompt source', () => {
     ).resolves.toBeUndefined();
     const changed = await commitLibrary(root, {
       'renamed.md': source('sample', '1.0.0', 'Different body\n'),
+    });
+    await expect(checkPromptVersions(base, changed, root)).rejects.toThrow(
+      'body changed without a higher',
+    );
+  });
+
+  test('git revision comparison reads a base from before the library moved', async () => {
+    const root = await temporaryDirectory();
+    git(root, 'init', '-q');
+    const base = await commitLibrary(
+      root,
+      { 'sample.md': source() },
+      previousLibraryPath,
+    );
+    const moved = await commitLibrary(root, { 'sample.md': source() });
+    await expect(
+      checkPromptVersions(base, moved, root),
+    ).resolves.toBeUndefined();
+    const changed = await commitLibrary(root, {
+      'sample.md': source('sample', '1.0.0', 'Different body\n'),
     });
     await expect(checkPromptVersions(base, changed, root)).rejects.toThrow(
       'body changed without a higher',
