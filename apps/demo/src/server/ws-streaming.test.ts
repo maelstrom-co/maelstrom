@@ -127,6 +127,7 @@ describe('local streaming WebSocket boundary', () => {
     expect(ws.events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
     ]);
     expect(settled).toBe(false);
@@ -144,7 +145,10 @@ describe('local streaming WebSocket boundary', () => {
     expect(ws.events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
+      'history',
+      'history',
       'message',
       'finished',
     ]);
@@ -193,6 +197,7 @@ describe('local streaming WebSocket boundary', () => {
     expect(ws.events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
     ]);
     await handlers.message(
       client,

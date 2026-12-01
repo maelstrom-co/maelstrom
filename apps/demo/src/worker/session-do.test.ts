@@ -777,7 +777,9 @@ describe('SessionDO history and injection frames', () => {
       ),
     );
 
-    expect(JSON.parse(ws.sent[before]!)).toEqual({
+    const replies = withoutHistoryFrames(ws.sent.slice(before));
+    expect(replies).toHaveLength(1);
+    expect(JSON.parse(replies[0]!)).toEqual({
       type: 'engine.assistant_message.result',
       requestId: 'inject-1',
       sessionId: 's-1',
@@ -957,7 +959,7 @@ describe('SessionDO history and injection frames', () => {
       ),
     );
 
-    expect(ws.sent).toHaveLength(before);
+    expect(withoutHistoryFrames(ws.sent.slice(before))).toHaveLength(0);
     expect(await historyKinds(does, ws)).toEqual(['turn', 'injection']);
   });
 
@@ -1002,8 +1004,9 @@ async function injectAcknowledged(
       }),
     ),
   );
-  expect(ws.sent).toHaveLength(before + 1);
-  return JSON.parse(ws.sent[before]!) as unknown;
+  const replies = withoutHistoryFrames(ws.sent.slice(before));
+  expect(replies).toHaveLength(1);
+  return JSON.parse(replies[0]!) as unknown;
 }
 
 async function historyKinds(does: SessionDOInstance, ws: FakeWs) {
@@ -1078,4 +1081,15 @@ async function requestHistory(
   const decoded = decodeServerEnvelope(ws.sent[before]);
   if (!decoded.ok) throw new Error('expected a decodable reply');
   return decoded.value;
+}
+
+function withoutHistoryFrames(sent: readonly string[]): string[] {
+  return sent.filter((wire) => {
+    const decoded = decodeServerEnvelope(wire);
+    return !(
+      decoded.ok &&
+      decoded.value.type === 'engine.agent.event' &&
+      decoded.value.event.type === 'history'
+    );
+  });
 }

@@ -312,7 +312,7 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
       assistantFrame,
     );
 
-    expect(ws.sent).toHaveLength(0);
+    expect(withoutHistoryFrames(ws.sent)).toHaveLength(0);
   });
 
   it('sends a correlated result for an acknowledged assistant_message', async () => {
@@ -334,8 +334,9 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
       assistantFrame,
     );
 
-    expect(ws.sent).toHaveLength(1);
-    const decoded = decodeServerEnvelope(ws.sent[0]);
+    const replies = withoutHistoryFrames(ws.sent);
+    expect(replies).toHaveLength(1);
+    const decoded = decodeServerEnvelope(replies[0]);
     expect(decoded.ok).toBe(true);
     if (
       !decoded.ok ||
@@ -631,7 +632,9 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
       ),
     );
 
-    expect(JSON.parse(ws.sent[before]!)).toEqual({
+    const replies = withoutHistoryFrames(ws.sent.slice(before));
+    expect(replies).toHaveLength(1);
+    expect(JSON.parse(replies[0]!)).toEqual({
       type: 'engine.assistant_message.result',
       requestId: 'inject-1',
       sessionId: 's-1',
@@ -768,8 +771,9 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
         }),
       ),
     );
-    expect(ws.sent).toHaveLength(before + 1);
-    return JSON.parse(ws.sent[before]!) as unknown;
+    const replies = withoutHistoryFrames(ws.sent.slice(before));
+    expect(replies).toHaveLength(1);
+    return JSON.parse(replies[0]!) as unknown;
   }
 
   async function historyKinds(
@@ -834,7 +838,7 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
       ),
     );
 
-    expect(ws.sent).toHaveLength(before);
+    expect(withoutHistoryFrames(ws.sent.slice(before))).toHaveLength(0);
     expect(await historyKinds(handlers, ws)).toEqual(['turn', 'injection']);
   });
 
@@ -951,3 +955,14 @@ describe('buildSharedEngine redaction', () => {
     }
   });
 });
+
+function withoutHistoryFrames(sent: readonly string[]): string[] {
+  return sent.filter((wire) => {
+    const decoded = decodeServerEnvelope(wire);
+    return !(
+      decoded.ok &&
+      decoded.value.type === 'engine.agent.event' &&
+      decoded.value.event.type === 'history'
+    );
+  });
+}
