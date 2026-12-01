@@ -214,12 +214,13 @@ The protocol defines message shapes between client and Engine host, independent 
 
 #### Message Types
 
-Messages travel as **envelopes** over the duplex stream. `EngineMessage` describes the `chart_request` and `assistant_message` inputs handled by the Engine. The envelope layer also contains transport and session-history frames and Agent Session frames. An assistant-message injection is persisted into history; it is not itself a planner request.
+Messages travel as **envelopes** over the duplex stream. `EngineMessage` describes the `chart_request` and `assistant_message` inputs handled by the Engine. The envelope layer also contains transport and session-history frames and Agent Session frames. An assistant-message injection is recorded into history (the Agent Session transcript when one is open, otherwise the Engine's history store). It is not itself a planner request.
 
 **Client → Engine host (`ClientEnvelope`):**
 
 - `chart_request` (`ChartRequestMessage`): User intent and current Chart state
 - `assistant_message` (`AssistantInjectionMessage`): Inject an assistant turn into session history
+- `client.assistant_message.acknowledged` (`AcknowledgedAssistantMessage`): Inject an assistant turn and ask for a correlated outcome
 - `client.history.get` (`HistoryGetMessage`): Ask the host to replay recorded session history
 - `client.agent.input` (`AgentInputMessage`): Wraps one `AgentInput` (`utterance`, `ui_applied`) under `input`
 
@@ -227,6 +228,7 @@ Messages travel as **envelopes** over the duplex stream. `EngineMessage` describ
 
 - `engine.maelstrom.response` (`MaelstromResponseMessage`): User-facing message, execution plan, and layout
 - `engine.history.response` (`HistoryResponseMessage`): The recorded session-history entries
+- `engine.assistant_message.result` (`AssistantMessageResultMessage`): The outcome of an acknowledged injection, `inserted` or `deduped`
 - `engine.error` (`EngineErrorMessage`): A failure, correlated to the request when recoverable
 - `engine.agent.event` (`AgentEventMessage`): Wraps one `AgentEvent` (`placeholder`, `accepted`, `started`, `message`, `ui_change`, `tool_call`, `tool_result`, `finished`, `error`) under `event`
 
@@ -236,7 +238,7 @@ The client applies agent events through `Orchestrator.sendMessage` and `Orchestr
 
 The protocol package owns the envelope codecs: `encodeEnvelope` serializes an envelope, and `decodeClientEnvelope` / `decodeServerEnvelope` return a `Result` and never throw. A malformed frame yields an `EnvelopeError` rather than a rejected promise. The client `WebSocketConnector` and the Engine-side `handleEnvelope` use these codecs to adapt the wire contract to their respective boundaries; hosts should not hand-build or hand-parse wire shapes.
 
-A host answers history reads and assistant injections (`client.history.get`, `client.assistant_message.acknowledged` and the legacy `assistant_message`) per browser connection. While the connection has an open Agent Session, `handleAgentConnectionEnvelope` answers them from that session's transcript through the connection's `getHistory()` and `addAssistantMessage()`, with `isAgentConnectionEnvelope` selecting the frames. Otherwise `handleEnvelope` answers them from the Engine's history store, so a history read before the first agent input returns an empty list. The transcript lives in memory with its connection and does not survive a reconnect, a `playground.hello` or a Durable Object hibernation.
+A host answers history reads and assistant injections (`client.history.get`, `client.assistant_message.acknowledged` and the legacy `assistant_message`) per browser connection. While the connection has an open Agent Session, `handleAgentConnectionEnvelope` answers them from that session's transcript through the connection's `getHistory()` and `addAssistantMessage()`, with `isAgentConnectionEnvelope` selecting the frames. Otherwise `handleEnvelope` answers history reads from the Engine's history store, so a history read before the first agent input or injection is answered rather than refused (an empty list for a fresh session on an Engine with history configured). An injection opens the Agent Session. Entries written to the store before the Agent Session opened, such as `chart_request` turns, do not appear in history read from the transcript. The transcript lives in memory with its connection and does not survive a reconnect, a `playground.hello` or a Durable Object hibernation.
 
 #### Transport Agnostic
 

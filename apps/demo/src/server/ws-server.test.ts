@@ -124,6 +124,35 @@ function stubEngine(): Engine {
   };
 }
 
+const notes = InstanceId('notes-main');
+
+async function uiOnlyEngine() {
+  const { createEngine, createInMemoryStore } = await vi.importActual<
+    typeof import('@maelstrom-co/engine')
+  >('@maelstrom-co/engine');
+  return createEngine({
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    retry: false,
+    history: { store: createInMemoryStore() },
+    planner: async () =>
+      ok({
+        type: 'plan',
+        userMessage: 'Here you go.',
+        rationale: 'Asked for it.',
+        executionPlan: [],
+        layout: {
+          positions: [
+            {
+              instanceId: notes,
+              position: { row: 0, column: 6 },
+              size: { width: 6, height: 4 },
+            },
+          ],
+        },
+      }),
+  });
+}
+
 describe('truncateCloseReason (Finding #1)', () => {
   it('cuts a multibyte string on a valid UTF-8 character boundary, never mid-character', () => {
     // An em dash is 3 UTF-8 bytes; placed so the 123-byte RFC 6455 cap lands
@@ -266,7 +295,7 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
 
   it('sends no result or error frame for a legacy assistant_message', async () => {
     const handlers = createWebSocketHandlers({
-      sharedEngine: stubEngine(),
+      sharedEngine: await uiOnlyEngine(),
       sharedEngineInitError: null,
     });
     const ws = makeFakeWs();
@@ -288,7 +317,7 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
 
   it('sends a correlated result for an acknowledged assistant_message', async () => {
     const handlers = createWebSocketHandlers({
-      sharedEngine: stubEngine(),
+      sharedEngine: await uiOnlyEngine(),
       sharedEngineInitError: null,
     });
     const ws = makeFakeWs();
@@ -337,7 +366,6 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
 });
 
 describe('createWebSocketHandlers agent frames (UI-only route)', () => {
-  const notes = InstanceId('notes-main');
   const chart: ChartRequest = {
     type: 'chart_request',
     context: {
@@ -480,33 +508,6 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
     });
     expect(settled[1]).toMatchObject({ type: 'finished', ok: true });
   });
-
-  async function uiOnlyEngine() {
-    const { createEngine, createInMemoryStore } = await vi.importActual<
-      typeof import('@maelstrom-co/engine')
-    >('@maelstrom-co/engine');
-    return createEngine({
-      logger: { debug() {}, info() {}, warn() {}, error() {} },
-      retry: false,
-      history: { store: createInMemoryStore() },
-      planner: async () =>
-        ok({
-          type: 'plan',
-          userMessage: 'Here you go.',
-          rationale: 'Asked for it.',
-          executionPlan: [],
-          layout: {
-            positions: [
-              {
-                instanceId: notes,
-                position: { row: 0, column: 6 },
-                size: { width: 6, height: 4 },
-              },
-            ],
-          },
-        }),
-    });
-  }
 
   async function sendAcknowledgedUtterance(
     handlers: ReturnType<typeof createWebSocketHandlers>,
@@ -665,6 +666,116 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
       sessionId: SessionId('other-session'),
       code: 'session_mismatch',
     });
+  });
+
+  async function injectAcknowledged(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+    id: MessageId,
+  ) {
+    const before = ws.sent.length;
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AcknowledgedAssistantMessage({
+          sessionId: SessionId('s-1'),
+          id,
+          content: 'Welcome back.',
+        }),
+      ),
+    );
+    expect(ws.sent).toHaveLength(before + 1);
+    return JSON.parse(ws.sent[before]!) as unknown;
+  }
+
+  async function historyKinds(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+  ) {
+    const reply = await requestHistory(handlers, ws);
+    if (reply.type !== 'engine.history.response')
+      throw new Error('expected engine.history.response');
+    return reply.entries.map((entry) => entry.kind);
+  }
+
+  it('records an acknowledged injection sent before the first utterance in the transcript, ahead of that turn', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+
+    expect(
+      await injectAcknowledged(handlers, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'inserted' });
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    expect(await historyKinds(handlers, ws)).toEqual(['injection', 'turn']);
+  });
+
+  it('dedupes an acknowledged injection id sent again after the first utterance', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+
+    expect(
+      await injectAcknowledged(handlers, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'inserted' });
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    expect(
+      await injectAcknowledged(handlers, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'deduped' });
+  });
+
+  it('records a legacy injection in the open transcript without sending a frame', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AssistantInjectionMessage({
+          sessionId: SessionId('s-1'),
+          id: MessageId('legacy-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    expect(ws.sent).toHaveLength(before);
+    expect(await historyKinds(handlers, ws)).toEqual(['turn', 'injection']);
+  });
+
+  it('sends no frame for a legacy injection that belongs to another session', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AssistantInjectionMessage({
+          sessionId: SessionId('other-session'),
+          id: MessageId('legacy-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    expect(ws.sent).toHaveLength(before);
+    expect(await historyKinds(handlers, ws)).toEqual(['turn']);
   });
 });
 

@@ -7,6 +7,7 @@ import {
   AGENT_WIRE_VERSION,
   type AgentEvent,
   AgentInputMessage,
+  AssistantInjectionMessage,
   type ChartRequest,
   ChartRequestMessage,
   decodeServerEnvelope,
@@ -791,7 +792,7 @@ describe('SessionDO history and injection frames', () => {
     ]);
   });
 
-  it('falls back to the empty engine history store after a wake whose rehello hello left no agent session open', async () => {
+  it('answers a history frame buffered across a wake from the empty engine history store once the rehello lands', async () => {
     const ws = new FakeWs();
     const does = new SessionDO(makeCtx([ws]) as never, {} as never);
     await does.webSocketMessage(ws as never, HELLO);
@@ -834,9 +835,108 @@ describe('SessionDO history and injection frames', () => {
       code: 'session_mismatch',
     });
   });
+
+  it('records an acknowledged injection sent before the first utterance in the transcript, ahead of that turn', async () => {
+    const ws = new FakeWs();
+    const does = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await does.webSocketMessage(ws as never, HELLO);
+
+    expect(
+      await injectAcknowledged(does, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'inserted' });
+    await sendAcknowledgedUtterance(does, ws);
+
+    expect(await historyKinds(does, ws)).toEqual(['injection', 'turn']);
+  });
+
+  it('dedupes an acknowledged injection id sent again after the first utterance', async () => {
+    const ws = new FakeWs();
+    const does = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await does.webSocketMessage(ws as never, HELLO);
+
+    expect(
+      await injectAcknowledged(does, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'inserted' });
+    await sendAcknowledgedUtterance(does, ws);
+
+    expect(
+      await injectAcknowledged(does, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'deduped' });
+  });
+
+  it('records a legacy injection in the open transcript without sending a frame', async () => {
+    const ws = new FakeWs();
+    const does = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await does.webSocketMessage(ws as never, HELLO);
+    await sendAcknowledgedUtterance(does, ws);
+    const before = ws.sent.length;
+
+    await does.webSocketMessage(
+      ws as never,
+      encodeEnvelope(
+        AssistantInjectionMessage({
+          sessionId: SessionId('s-1'),
+          id: MessageId('legacy-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    expect(ws.sent).toHaveLength(before);
+    expect(await historyKinds(does, ws)).toEqual(['turn', 'injection']);
+  });
+
+  it('sends no frame for a legacy injection that belongs to another session', async () => {
+    const ws = new FakeWs();
+    const does = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await does.webSocketMessage(ws as never, HELLO);
+    await sendAcknowledgedUtterance(does, ws);
+    const before = ws.sent.length;
+
+    await does.webSocketMessage(
+      ws as never,
+      encodeEnvelope(
+        AssistantInjectionMessage({
+          sessionId: SessionId('other-session'),
+          id: MessageId('legacy-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    expect(ws.sent).toHaveLength(before);
+    expect(await historyKinds(does, ws)).toEqual(['turn']);
+  });
 });
 
 type SessionDOInstance = InstanceType<typeof SessionDO>;
+
+async function injectAcknowledged(
+  does: SessionDOInstance,
+  ws: FakeWs,
+  id: MessageId,
+) {
+  const before = ws.sent.length;
+  await does.webSocketMessage(
+    ws as never,
+    encodeEnvelope(
+      AcknowledgedAssistantMessage({
+        sessionId: SessionId('s-1'),
+        id,
+        content: 'Welcome back.',
+      }),
+    ),
+  );
+  expect(ws.sent).toHaveLength(before + 1);
+  return JSON.parse(ws.sent[before]!) as unknown;
+}
+
+async function historyKinds(does: SessionDOInstance, ws: FakeWs) {
+  const reply = await requestHistory(does, ws);
+  if (reply.type !== 'engine.history.response')
+    throw new Error('expected engine.history.response');
+  return reply.entries.map((entry) => entry.kind);
+}
 
 function agentEventsOf(ws: FakeWs): AgentEvent[] {
   return ws.sent.flatMap((wire) => {

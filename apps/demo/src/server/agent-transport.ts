@@ -1,7 +1,9 @@
 import type { AgentConnection, Engine } from '@maelstrom-co/engine';
 import {
   AgentEventMessage,
+  EngineErrorMessage,
   encodeEnvelope,
+  type MessageId,
   type SessionId,
 } from '@maelstrom-co/protocol';
 
@@ -24,4 +26,18 @@ export function openAgentTransport(
     send(encodeEnvelope(AgentEventMessage({ sessionId, event })));
   });
   return { sessionId, connection };
+}
+
+export function encodeSessionMismatch(envelope: {
+  readonly id: MessageId;
+  readonly sessionId: SessionId;
+}): string {
+  return encodeEnvelope(
+    EngineErrorMessage({
+      sessionId: envelope.sessionId,
+      requestId: envelope.id,
+      code: 'session_mismatch',
+      error: 'The input belongs to a different session.',
+    }),
+  );
 }

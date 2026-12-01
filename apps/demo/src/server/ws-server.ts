@@ -7,12 +7,13 @@
  * browser's memory-only key through playground.hello and each connection
  * owns its engine.
  *
- * Routes agent frames through one streaming connection handle. While that
- * handle is open, history reads and assistant injections are answered from
- * its transcript through handleAgentConnectionEnvelope. Every other frame,
- * and history before the first agent input, keeps the
- * handleEnvelope/encodeEnvelope path shared with the hosted transport
- * (`src/worker/session-do.ts`) through `dispatchFrame`.
+ * Routes agent frames through one streaming connection handle, which the
+ * first agent input or assistant injection opens. While that handle is open,
+ * history reads and assistant injections are answered from its transcript
+ * through handleAgentConnectionEnvelope. Every other frame, and history
+ * before the handle opens, keeps the handleEnvelope/encodeEnvelope path
+ * shared with the hosted transport (`src/worker/session-do.ts`) through
+ * `dispatchFrame`.
  */
 import { HEARTBEAT_PONG_FRAME } from '@maelstrom-co/connectors';
 import {
@@ -25,14 +26,16 @@ import {
 } from '@maelstrom-co/engine';
 import {
   decodeClientEnvelope,
-  EngineErrorMessage,
   encodeEnvelope,
   isErr,
-  type MessageId,
   SessionId,
 } from '@maelstrom-co/protocol';
 
-import { type AgentTransport, openAgentTransport } from './agent-transport';
+import {
+  type AgentTransport,
+  encodeSessionMismatch,
+  openAgentTransport,
+} from './agent-transport';
 import { dispatchFrame } from './dispatch';
 import { engineMetadataFrame } from './engine-model';
 import { buildLocalEngine, buildSharedEngine } from './local-planner';
@@ -120,15 +123,10 @@ export function createWebSocketHandlers(
         handle: async (engine, frame) => {
           if (ws.data.closed) return null;
           const decoded = decodeClientEnvelope(frame);
-          if (!isErr(decoded) && decoded.value.type === 'client.agent.input') {
-            const envelope = decoded.value;
-            const sessionId =
-              ws.data.sessionId ??
-              ws.data.agent?.sessionId ??
-              envelope.sessionId;
-            if (sessionId !== envelope.sessionId)
-              return encodeEnvelope(sessionMismatch(envelope));
-            ws.data.agent ??= openAgentTransport(engine, sessionId, (wire) => {
+          const boundSessionId = (frameSessionId: SessionId) =>
+            ws.data.sessionId ?? ws.data.agent?.sessionId ?? frameSessionId;
+          const agentFor = (sessionId: SessionId) =>
+            (ws.data.agent ??= openAgentTransport(engine, sessionId, (wire) => {
               if (!ws.data.closed)
                 ws.send(
                   redactSecrets(wire, [
@@ -136,21 +134,28 @@ export function createWebSocketHandlers(
                     ...(ws.data.browserApiKey ? [ws.data.browserApiKey] : []),
                   ]),
                 );
-            });
-            await ws.data.agent.connection.send(envelope.input);
+            }));
+          if (!isErr(decoded) && decoded.value.type === 'client.agent.input') {
+            const envelope = decoded.value;
+            const sessionId = boundSessionId(envelope.sessionId);
+            if (sessionId !== envelope.sessionId)
+              return encodeSessionMismatch(envelope);
+            await agentFor(sessionId).connection.send(envelope.input);
             return null;
           }
           if (
-            ws.data.agent &&
             !isErr(decoded) &&
-            isAgentConnectionEnvelope(decoded.value)
+            isAgentConnectionEnvelope(decoded.value) &&
+            (ws.data.agent || decoded.value.type !== 'client.history.get')
           ) {
             const envelope = decoded.value;
-            const sessionId = ws.data.sessionId ?? ws.data.agent.sessionId;
+            const sessionId = boundSessionId(envelope.sessionId);
             if (sessionId !== envelope.sessionId)
-              return encodeEnvelope(sessionMismatch(envelope));
+              return envelope.type === 'assistant_message'
+                ? null
+                : encodeSessionMismatch(envelope);
             const reply = await handleAgentConnectionEnvelope(
-              ws.data.agent.connection,
+              agentFor(sessionId).connection,
               envelope,
             );
             return reply ? encodeEnvelope(reply) : null;
@@ -225,18 +230,6 @@ export function createWebSocketHandlers(
       }
     },
   };
-}
-
-function sessionMismatch(envelope: {
-  readonly id: MessageId;
-  readonly sessionId: SessionId;
-}) {
-  return EngineErrorMessage({
-    sessionId: envelope.sessionId,
-    requestId: envelope.id,
-    code: 'session_mismatch',
-    error: 'The input belongs to a different session.',
-  });
 }
 
 // Guarded so importing this module (e.g. from a test) builds nothing and
