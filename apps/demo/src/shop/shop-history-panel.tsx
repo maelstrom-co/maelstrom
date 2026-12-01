@@ -4,9 +4,9 @@ import { useLayoutEffect, useRef } from 'react';
 import { useShopHistory } from './use-shop-history';
 
 /**
- * Lists the whole shop conversation, typed and voice turns alike: each
- * request, the assistant reply, the screen change it caused and any
- * message the app added.
+ * Lists the shop conversation as of the newest history read, typed and voice
+ * turns alike: each request, the assistant reply, the screen change it caused
+ * and any assistant message stored in the session.
  */
 export function ShopHistoryPanel({
   sessionId,
