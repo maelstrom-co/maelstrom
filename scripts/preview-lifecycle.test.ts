@@ -2649,6 +2649,7 @@ test('preview comparison pins the live upstream tip and keeps rename provenance 
     files?: unknown[];
     liveTip?: string;
     stale?: boolean;
+    changedCount?: number;
   }) => {
     let reads = 0;
     return readPreviewBlogChanges(
@@ -2664,6 +2665,8 @@ test('preview comparison pins the live upstream tip and keeps rename provenance 
           const url = new URL(String(input));
           if (url.pathname.endsWith('/pulls/42')) {
             const value = pull();
+            if (overrides?.changedCount !== undefined)
+              value.changed_files = overrides.changedCount;
             if (++reads === 2) {
               if (overrides?.liveTip) value.base.sha = overrides.liveTip;
               if (overrides?.stale) value.labels = [];
@@ -2696,6 +2699,36 @@ test('preview comparison pins the live upstream tip and keeps rename provenance 
       files: [{ ...files[0], status: 'unknown' }, ...files.slice(1)],
     }),
   ).toBeUndefined();
+  expect(
+    await compare({
+      files: [
+        {
+          status: 'renamed',
+          filename: `${prefix}from-docs.mdx`,
+          previous_filename: 'docs/draft.mdx',
+        },
+      ],
+      changedCount: 1,
+    }),
+  ).toMatchObject({
+    posts: [{ path: '/blog/from-docs/', previousPath: null }],
+    removedPaths: [],
+  });
+  expect(
+    await compare({
+      files: [
+        {
+          status: 'renamed',
+          filename: 'docs/draft.mdx',
+          previous_filename: `${prefix}to-docs.mdx`,
+        },
+      ],
+      changedCount: 1,
+    }),
+  ).toMatchObject({
+    posts: [],
+    removedPaths: ['/blog/to-docs/'],
+  });
   expect(await compare({ liveTip: 'a'.repeat(40) })).toBeUndefined();
   expect(await compare({ stale: true })).toBeUndefined();
 });

@@ -206,6 +206,13 @@ export async function publishPreviewNarration(options: PreviewPublication) {
   const cacheOnly = new Error(
     'Preview narration has no verified spoken-text change',
   );
+  const requirePaidComparison = async () => {
+    try {
+      await options.requireSynthesisCurrent?.();
+    } catch {
+      throw cacheOnly;
+    }
+  };
   let published = 0;
   for (const { path, text, legacyText } of articles) {
     try {
@@ -216,7 +223,7 @@ export async function publishPreviewNarration(options: PreviewPublication) {
           legacyText,
           async beforeSend() {
             await requireCurrent();
-            await options.requireSynthesisCurrent?.();
+            await requirePaidComparison();
           },
           async beforeSynthesis(length) {
             if (options.maySynthesize?.(path, text) !== true) {
@@ -227,7 +234,7 @@ export async function publishPreviewNarration(options: PreviewPublication) {
             }
             await options.publication.beforeSynthesis?.(length);
             await requireCurrent();
-            await options.requireSynthesisCurrent?.();
+            await requirePaidComparison();
             remainingSynthesis -= length;
           },
         },

@@ -649,8 +649,8 @@ export const readPreviewBlogChanges = async (
         return;
       renameSources.add(file.previous_filename);
       const previousPath = blogRoute(file.previous_filename);
-      if (path && previousPath) posts.push({ path, previousPath });
-      if (!path && previousPath) removedPaths.push(previousPath);
+      if (path) posts.push({ path, previousPath: previousPath ?? null });
+      else if (previousPath) removedPaths.push(previousPath);
     } else if (file.status === 'added') {
       if (path) posts.push({ path, previousPath: null });
     } else if (file.status === 'modified' || file.status === 'changed') {

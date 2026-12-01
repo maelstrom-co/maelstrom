@@ -12,12 +12,10 @@ export const maxTotalBytes = 10 * 1024 * 1024;
 export const maxArticleCharacters = 20_000;
 export const maxTotalCharacters = 100_000;
 const maxBaselineRoutes = 300;
-const maxRouteLength = 200;
 const maxInventoryLength = 90_000;
 const hashPattern = /^[a-f0-9]{64}$/u;
 
-const validRoute = (path: string) =>
-  path.length <= maxRouteLength && articlePath.exec(path)?.[0] === path;
+const validRoute = (path: string) => articlePath.exec(path)?.[0] === path;
 
 const textHash = (text: string) =>
   createHash('sha256').update(text.replace(/\s+/gu, ' '), 'utf8').digest('hex');
@@ -149,21 +147,13 @@ export async function buildNarrationBaseline(
   const routes = new Map<string, string | null>(
     [...archivePaths].map((path) => [path, null]),
   );
-  let characters = 0;
   for (const path of new Set(selectedPaths)) {
     if (!builtPaths.has(path)) continue;
     const slug = path.slice('/blog/'.length, -1);
     const document = await page(`${slug}/index.html`).catch(() => undefined);
     if (!document) continue;
     const text = readNarrationText(document, true);
-    if (
-      !text ||
-      text.length > maxArticleCharacters ||
-      characters + text.length > maxTotalCharacters
-    )
-      continue;
-    characters += text.length;
-    routes.set(path, textHash(text));
+    if (text) routes.set(path, textHash(text));
   }
   const inventory = JSON.stringify({ identity, routes: [...routes] });
   if (inventory.length > maxInventoryLength)

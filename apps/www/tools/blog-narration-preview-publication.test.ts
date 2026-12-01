@@ -716,97 +716,205 @@ test('only added or changed speech from a complete legacy baseline consumes the 
   }
 });
 
-for (const afterClaim of [false, true]) {
-  test(
-    afterClaim
-      ? 'a PR retargeted during claim persistence makes no paid request'
-      : 'retargeting an otherwise approved PR between chunks stops further paid requests',
-    async () => {
-      const context = {
-        repository: 'example/project',
-        prNumber: '42',
-        approvedSha: 'a'.repeat(40),
-      };
-      const baseTip = {
-        repository: context.repository,
-        ref: 'main',
-        sha: 'b'.repeat(40),
-      };
-      let baseRef = baseTip.ref;
-      let providerCalls = 0;
-      let manifests = 0;
-      const store = memoryStore();
-      const github = {
-        githubToken: 'mock',
-        fetch: (async () =>
-          Response.json({
-            state: 'open',
-            head: {
-              sha: context.approvedSha,
-              ref: 'topic',
-              repo: { full_name: context.repository },
-            },
-            base: {
-              sha: baseTip.sha,
-              ref: baseRef,
-              repo: { full_name: context.repository },
-            },
-            labels: [{ name: 'deploy-preview' }],
-          })) as typeof fetch,
-      };
-      await expect(
-        publishPreviewNarration({
-          deliveryBase: base,
-          readTarget: async () => 'https://preview.example/',
-          maySynthesize: () => true,
-          async requireSynthesisCurrent() {
-            if (!(await isPreviewComparisonCurrent(context, baseTip, github))) {
-              throw new Error(
-                'Preview narration comparison is no longer current',
-              );
-            }
+for (const [failedRead, reason, timing] of [
+  [1, 'retargeted', 'before claim'],
+  [1, 'unavailable', 'before claim'],
+  [2, 'retargeted', 'after claim'],
+  [2, 'unavailable', 'after claim'],
+  [3, 'retargeted', 'between chunks'],
+] as const) {
+  test(`a ${reason} baseline ${timing} still allows cached articles`, async () => {
+    const context = {
+      repository: 'example/project',
+      prNumber: '42',
+      approvedSha: 'a'.repeat(40),
+    };
+    const baseTip = {
+      repository: context.repository,
+      ref: 'main',
+      sha: 'b'.repeat(40),
+    };
+    const cached = '/blog/cached/';
+    const now = 40_000;
+    const betweenChunks = timing === 'between chunks';
+    const objects = new Map<string, string>();
+    const store = memoryStore(objects);
+    const publication = {
+      ...settings,
+      store,
+      now: () => now,
+      limit: 60,
+      request: fixtureSpeech,
+    };
+    await publishNarrationArticle(
+      'Story title Short description. The cached article.',
+      publication,
+      { async writeAudio() {}, async writeManifest() {} },
+    );
+    const existingKeys = new Set(objects.keys());
+    let comparisonReads = 0;
+    let providerCalls = 0;
+    const manifests: string[] = [];
+    const github = {
+      githubToken: 'mock',
+      fetch: (async () => {
+        const failed = ++comparisonReads >= failedRead;
+        if (failed && reason === 'unavailable') {
+          throw new Error('GitHub comparison read timed out');
+        }
+        return Response.json({
+          state: 'open',
+          head: {
+            sha: context.approvedSha,
+            ref: 'topic',
+            repo: { full_name: context.repository },
           },
-          requestPage: async (url) =>
-            url.pathname === '/blog/'
-              ? html(archive())
-              : html(
-                  article(
-                    'Multiple chunks to cover a retarget between requests. '.repeat(
-                      5,
-                    ),
-                  ),
+          base: {
+            sha: baseTip.sha,
+            ref: failed ? 'release' : baseTip.ref,
+            repo: { full_name: context.repository },
+          },
+          labels: [{ name: 'deploy-preview' }],
+        });
+      }) as typeof fetch,
+    };
+    const outcome = await publishPreviewNarration({
+      deliveryBase: base,
+      readTarget: async () => 'https://preview.example/',
+      maySynthesize: (route) => route === path,
+      async requireSynthesisCurrent() {
+        if (!(await isPreviewComparisonCurrent(context, baseTip, github))) {
+          throw new Error('Preview narration comparison is no longer current');
+        }
+      },
+      requestPage: async (url) =>
+        url.pathname === '/blog/'
+          ? html(archive([path, cached]))
+          : html(
+              article(
+                url.pathname === cached
+                  ? 'The cached article.'
+                  : betweenChunks
+                    ? 'The new article has more than one chunk. '.repeat(5)
+                    : 'The new article.',
+                undefined,
+                url.pathname,
+              ),
+            ),
+      async deliver(key) {
+        if (key.endsWith('narration.json')) manifests.push(key);
+      },
+      publication: {
+        ...publication,
+        async request(url, init) {
+          providerCalls++;
+          return fixtureSpeech(url, init);
+        },
+      },
+    });
+    expect(outcome).toMatchObject({
+      published: 1,
+      skipped: { cacheOnly: 1, held: 0 },
+    });
+    expect(providerCalls).toBe(betweenChunks ? 1 : 0);
+    expect(comparisonReads).toBe(failedRead);
+    expect(manifests).toEqual([`${prefix}${cached.slice(1)}narration.json`]);
+    const newObjects = [...objects].filter(([key]) => !existingKeys.has(key));
+    const attemptObjects = newObjects.filter(([key]) =>
+      key.startsWith('blog-narration-attempts/'),
+    );
+    if (timing === 'after claim') {
+      expect(attemptObjects).toHaveLength(1);
+      const [key, claim] = attemptObjects[0];
+      expect(key).toMatch(/^blog-narration-attempts\/.+\/0\.json$/u);
+      expect(JSON.parse(claim)).toMatchObject({ retryAt: now + 60_000 });
+      expect(
+        newObjects.some(([key]) => key.startsWith('blog-narration/')),
+      ).toBe(false);
+    } else if (betweenChunks) {
+      expect(
+        attemptObjects.filter(([key]) => key.endsWith('.response')),
+      ).toHaveLength(1);
+      expect(
+        attemptObjects.filter(([key]) => key.endsWith('.json')),
+      ).toHaveLength(1);
+    } else {
+      expect(newObjects).toEqual([]);
+    }
+  });
+}
+
+for (const situation of ['long route', 'shortened transcript'] as const) {
+  test(`baseline can verify new speech beside a ${situation}`, async () => {
+    const output = await mkdtemp(join(tmpdir(), 'narration-baseline-'));
+    const other = `/blog/${'a'.repeat(194)}/`;
+    const oldBody =
+      situation === 'shortened transcript'
+        ? 'x'.repeat(20_001 - 'Story title Short description. '.length)
+        : 'Original prose.';
+    const body =
+      situation === 'shortened transcript'
+        ? 'y'.repeat(1_000 - 'Story title Short description. '.length)
+        : 'Replacement prose.';
+    const routes = situation === 'long route' ? [path, other] : [path];
+    const identity = {
+      run: '100',
+      attempt: '1',
+      job: 'render-blog-narration-baseline',
+      repository: 'example/project',
+      pull: '42',
+      head: 'a'.repeat(40),
+      mergeBase: 'b'.repeat(40),
+    };
+    const changes = [{ path, previousPath: path }];
+    const paid: string[] = [];
+    try {
+      await mkdir(join(output, path), { recursive: true });
+      await writeFile(join(output, 'blog/index.html'), archive(routes));
+      await writeFile(join(output, path, 'index.html'), article(oldBody));
+      if (situation === 'long route') {
+        await mkdir(join(output, other), { recursive: true });
+        await writeFile(
+          join(output, other, 'index.html'),
+          article('Unchanged prose.', undefined, other),
+        );
+      }
+      const inventory = await buildNarrationBaseline(output, identity, [path]);
+      const outcome = await publishPreviewNarration({
+        deliveryBase: base,
+        readTarget: async () => 'https://preview.example/',
+        maySynthesize: compareNarrationBaseline(
+          inventory,
+          identity,
+          changes,
+          [],
+        ),
+        requestPage: async (url) =>
+          url.pathname === '/blog/'
+            ? html(archive(routes))
+            : html(
+                article(
+                  url.pathname === path ? body : 'Unchanged prose.',
+                  undefined,
+                  url.pathname,
                 ),
-          async deliver(key) {
-            if (key.endsWith('narration.json')) manifests++;
+              ),
+        async deliver() {},
+        publication: {
+          ...settings,
+          store: memoryStore(),
+          async request(url, init) {
+            paid.push(JSON.parse(String(init.body)).text);
+            return fixtureSpeech(url, init);
           },
-          publication: {
-            ...settings,
-            limit: 60,
-            store: {
-              ...store,
-              async compareAndSet(key, value, etag) {
-                const persisted = await store.compareAndSet(key, value, etag);
-                if (
-                  persisted &&
-                  afterClaim &&
-                  key.startsWith('blog-narration-attempts/')
-                )
-                  baseRef = 'release';
-                return persisted;
-              },
-            },
-            async request(url, init) {
-              providerCalls++;
-              baseRef = 'release';
-              return fixtureSpeech(url, init);
-            },
-          },
-        }),
-      ).rejects.toThrow('comparison is no longer current');
-      expect(providerCalls).toBe(afterClaim ? 0 : 1);
-      expect(manifests).toBe(0);
-    },
-  );
+        },
+      });
+      expect(outcome).toMatchObject({ status: 'published', published: 1 });
+      expect(paid).toEqual([`Story title Short description. ${body}`]);
+    } finally {
+      await rm(output, { recursive: true, force: true });
+    }
+  });
 }
 
 test('a transient response from one article preserves publication of other articles', async () => {
