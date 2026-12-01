@@ -836,6 +836,23 @@ describe('SessionDO history and injection frames', () => {
     });
   });
 
+  it('rejects a playground.hello on a live keyed connection and keeps the transcript', async () => {
+    const ws = new FakeWs();
+    const does = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await does.webSocketMessage(ws as never, HELLO);
+    await sendAcknowledgedUtterance(does, ws);
+    const before = ws.sent.length;
+
+    await does.webSocketMessage(ws as never, OTHER_HELLO);
+
+    expect(ws.sent).toHaveLength(before + 1);
+    expect(JSON.parse(ws.sent[before]!)).toMatchObject({
+      type: 'engine.error',
+      code: 'invalid_envelope',
+    });
+    expect(await historyKinds(does, ws)).toEqual(['turn']);
+  });
+
   it('records an acknowledged injection sent before the first utterance in the transcript, ahead of that turn', async () => {
     const ws = new FakeWs();
     const does = new SessionDO(makeCtx([ws]) as never, {} as never);

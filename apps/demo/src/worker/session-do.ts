@@ -35,9 +35,13 @@ import {
  * The first agent input or assistant injection opens the connection's Agent
  * Session. While it is open, history reads and assistant injections are
  * answered from that session's transcript, which lives and dies with the
- * connection's Agent Session (a `hello` closes it). Before it opens, history
- * reads fall back to the engine's in-memory store. Hibernation discards both
- * along with the key, and the rehello handshake restores only the key. A
+ * connection's Agent Session. A `hello` only runs on a keyless connection,
+ * such as one woken from hibernation, and starts a fresh Agent Session. A
+ * repeated `hello` on a live keyed connection is rejected as an invalid
+ * envelope and the transcript is kept. Before the Agent Session opens,
+ * history reads fall back to the engine's in-memory store. Hibernation
+ * discards both along with the key, and the rehello handshake restores only
+ * the key. A
  * visitor whose session hibernates keeps their connection and their key but
  * resumes with an empty history. That is a deliberate consequence of persisting
  * nothing — see the migration design doc; giving history durability means

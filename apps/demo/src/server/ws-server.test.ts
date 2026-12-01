@@ -668,6 +668,32 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
     });
   });
 
+  it('rejects a playground.hello on a live connection and keeps the transcript', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      JSON.stringify({
+        type: 'playground.hello',
+        sessionId: 's-1',
+        apiKey: 'sk-visitor-key-1234567',
+      }),
+    );
+
+    expect(ws.sent).toHaveLength(before + 1);
+    expect(JSON.parse(ws.sent[before]!)).toMatchObject({
+      type: 'engine.error',
+      code: 'invalid_envelope',
+    });
+    expect(await historyKinds(handlers, ws)).toEqual(['turn']);
+  });
+
   async function injectAcknowledged(
     handlers: ReturnType<typeof createWebSocketHandlers>,
     ws: ReturnType<typeof makeFakeWs>,
