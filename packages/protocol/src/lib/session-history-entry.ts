@@ -26,8 +26,8 @@ import { SessionIdSchema } from './session.ts';
  *    when the turn carried no user intent (e.g. a layout-only update from a
  *    resize). Empty is a legal value with semantic meaning ("no user input on
  *    this turn"). `assistantMessage` is the assistant's reply, absent when
- *    the turn shipped without one. `uiChange` describes the UI change the turn
- *    caused, absent when it changed nothing.
+ *    the turn shipped without one. `uiChange` is a line about the UI changes
+ *    the turn sent and their outcomes, absent until one settles.
  *  - `injection`: `content` is the injected assistant text verbatim.
  *
  * The exact derivation of `userIntent` is the engine's choice. Clients SHOULD
@@ -47,9 +47,16 @@ export type SessionHistoryEntry =
       readonly userIntent: string;
       readonly assistantMessage?: string;
       /**
-       * One line describing the UI change this turn caused, built from Chart
-       * structure only, never Instance content. Absent when the turn changed
-       * nothing on screen.
+       * One line about the UI changes this turn sent to the browser, written
+       * by the Engine as `<outcome>: "<goal>"`, such as
+       * `applied: "show order o-1"`. The goal is quoted as given: the user's
+       * utterance on the UI-only route, or the goal the agent passed to
+       * `change_screen`, which can carry exact values such as an order id.
+       * Set for every change that went out whatever its outcome, so it also
+       * reports a change that `failed` or whose outcome is `unknown`. Several
+       * changes are joined by `; `. Absent when no change went out for the
+       * turn, while a change still awaits its outcome, and on turns from the
+       * request/reply history.
        */
       readonly uiChange?: string;
     }
@@ -101,7 +108,7 @@ const InjectionEntrySchema = z.object({
  * upstream by `AssistantInjectionMessageSchema`, but a `turn` recorded with
  * no user-intent reasons legitimately has `userIntent: ''`). An absent
  * `assistantMessage` means the turn shipped without a reply, and an absent
- * `uiChange` means the turn changed nothing on screen.
+ * `uiChange` means no UI change from the turn has settled.
  */
 export const SessionHistoryEntrySchema = z.discriminatedUnion('kind', [
   TurnEntrySchema,
