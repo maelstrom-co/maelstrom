@@ -1,4 +1,4 @@
-import { named, withFallback } from '@maelstrom-co/engine';
+import { named, pipeline, withFallback } from '@maelstrom-co/engine';
 import {
   asReplyRequiredPlanner,
   buildJevKeepLayoutPlanner,
@@ -12,6 +12,9 @@ import { TYPESAFE_ENV, typesafeSettings } from '../jev/typesafe-settings.js';
 
 /** The full-planner arm name of the keep-layout tier composed in front of the fallback planner. */
 export const KEEP_LAYOUT_ARM = 'jev-keep-layout';
+
+/** The stage name the {@link KEEP_LAYOUT_ARM} arm records for the keep-layout tier. */
+export const KEEP_LAYOUT_STAGE = 'jevKeepLayout';
 
 /** What {@link keepLayoutPluginWith} takes: TypeSafe settings, for tests that script the transport. */
 export interface KeepLayoutPluginOptions {
@@ -34,6 +37,8 @@ export function keepLayoutPluginWith(
   const typesafe = typesafeSettings(options.typesafe);
   return {
     name: 'keep-layout',
+    stageOrder: [KEEP_LAYOUT_STAGE],
+    phases: { select: KEEP_LAYOUT_STAGE, layout: KEEP_LAYOUT_STAGE },
     arms: [
       {
         name: KEEP_LAYOUT_ARM,
@@ -42,14 +47,16 @@ export function keepLayoutPluginWith(
         build: (deps) =>
           asReplyRequiredPlanner(
             withFallback(
-              named(
-                'jevKeepLayout',
-                buildJevKeepLayoutPlanner({
-                  ask: createTypeSafeClient({
-                    ...typesafe(),
-                    onCall: deps.onCall,
+              pipeline(
+                named(
+                  KEEP_LAYOUT_STAGE,
+                  buildJevKeepLayoutPlanner({
+                    ask: createTypeSafeClient({
+                      ...typesafe(),
+                      onCall: deps.onCall,
+                    }),
                   }),
-                }),
+                ),
               ),
               deps.fallback,
             ),

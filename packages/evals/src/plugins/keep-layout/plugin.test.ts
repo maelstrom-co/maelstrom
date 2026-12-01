@@ -18,11 +18,15 @@ import {
 } from '@maelstrom-co/protocol';
 
 import { pluginProblems, resolveArms } from '../../core/arms.js';
+import { createRecorder } from '../../core/instrument.js';
+import { unmappedPhases } from '../../core/run.js';
+import { scenarios } from '../../core/scenarios.js';
 import { evalPlugins } from '../index.js';
 import { shopChartRequest } from './fixtures/shop-charts.js';
 import { loadShopVessels } from './fixtures/shop-vessels.js';
 import {
   KEEP_LAYOUT_ARM,
+  KEEP_LAYOUT_STAGE,
   keepLayoutPlugin,
   keepLayoutPluginWith,
 } from './plugin.js';
@@ -41,6 +45,13 @@ describe('the keep-layout plugin', () => {
       'TYPESAFE_API_KEY',
       'JEV_MODEL',
     ]);
+  });
+
+  test('maps every scenario deferral phase to the recorded tier stage', () => {
+    expect(keepLayoutPlugin.stageOrder).toEqual([KEEP_LAYOUT_STAGE]);
+    expect(
+      unmappedPhases(resolveArms(evalPlugins, [KEEP_LAYOUT_ARM]), scenarios),
+    ).toEqual([]);
   });
 
   test('hands a deferred intent to the fallback planner through the composed arm', async () => {
@@ -79,7 +90,13 @@ describe('the keep-layout plugin', () => {
       fallback,
       onCall: (call) => reported.push(call as JevCall),
     });
-    const engine = createEngine({ planner, retry: false, logger: silent });
+    const recorder = createRecorder();
+    const engine = createEngine({
+      planner,
+      retry: false,
+      logger: silent,
+      instrument: recorder.instrument,
+    });
 
     const result = await engine.handle(
       ChartRequestMessage({
@@ -95,5 +112,18 @@ describe('the keep-layout plugin', () => {
     expect(calls).toHaveLength(1);
     expect(reported).toHaveLength(1);
     expect(fallbackCalls).toHaveLength(1);
+    expect(
+      recorder.stages.map(({ stage, outcome, reason }) => ({
+        stage,
+        outcome,
+        reason,
+      })),
+    ).toEqual([
+      {
+        stage: KEEP_LAYOUT_STAGE,
+        outcome: 'deferred',
+        reason: `${KEEP_LAYOUT_STAGE}/screen_must_change`,
+      },
+    ]);
   });
 });
