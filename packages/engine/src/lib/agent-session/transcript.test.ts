@@ -522,6 +522,13 @@ describe('history records', () => {
         timestamp: 0,
       }),
     ).toBe('capacity_reached');
+    expect(
+      transcript.recordInjectedMessage({
+        id: MessageId('injected-1'),
+        content: 'x'.repeat(10),
+        timestamp: 0,
+      }),
+    ).toBe('deduped');
     expect(transcript.readHistory(sessionId)).toHaveLength(1);
   });
 
@@ -595,6 +602,133 @@ describe('history records', () => {
     expect(
       transcript.readHistory(sessionId).map((entry) => entry.kind),
     ).toEqual(['turn', 'injection']);
+
+    transcript.recordInjectedMessage({
+      id: MessageId('injected-2'),
+      content: 'j'.repeat(10),
+      timestamp: 0,
+    });
+
+    expect(transcript.readHistory(sessionId).map((entry) => entry.id)).toEqual([
+      inputIdOf(firstRun),
+      MessageId('injected-2'),
+    ]);
+    expect(transcript.renderPriorMessages()).toEqual([
+      { role: 'user', content: 'a'.repeat(20) },
+      { role: 'assistant', content: 'j'.repeat(10) },
+    ]);
+  });
+
+  describe('UI change retention', () => {
+    test('UI change text counts toward maxChars and leaves with its run, freeing its characters', () => {
+      const transcript = createTranscript({ maxChars: 30 });
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'a'.repeat(10),
+        0,
+      );
+      transcript.recordUiChange(firstRun, undefined, 'u'.repeat(15));
+      expect(transcript.readHistory(sessionId)).toHaveLength(1);
+
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'b'.repeat(10),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun)]);
+
+      transcript.recordMessage(secondRun, 'run-2:t1', 'd'.repeat(15));
+      transcript.recordUserInput(
+        thirdRun,
+        inputIdOf(thirdRun),
+        'c'.repeat(3),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun), inputIdOf(thirdRun)]);
+    });
+
+    test('a late UI change for an evicted run never shows and is itself evicted by the bound', () => {
+      const transcript = createTranscript({ maxChars: 60 });
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'a'.repeat(10),
+        0,
+      );
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'b'.repeat(55),
+        0,
+      );
+      const history = transcript.readHistory(sessionId);
+      const rendered = transcript.renderPriorMessages();
+      expect(history.map((entry) => entry.id)).toEqual([inputIdOf(secondRun)]);
+
+      transcript.recordUiChange(firstRun, undefined, 'z'.repeat(3));
+
+      expect(transcript.readHistory(sessionId)).toEqual(history);
+      expect(transcript.renderPriorMessages()).toEqual(rendered);
+
+      transcript.recordUiChange(firstRun, undefined, 'y'.repeat(30));
+      transcript.recordUserInput(
+        thirdRun,
+        inputIdOf(thirdRun),
+        'c'.repeat(4),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun), inputIdOf(thirdRun)]);
+    });
+  });
+
+  test('an injection recorded between two deltas of one turn renders the reply whole before it', () => {
+    const transcript = createTranscript();
+    transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'Hi', 0);
+    transcript.recordMessage(firstRun, 'run-1:t1', 'Looking ');
+    transcript.recordInjectedMessage({
+      id: MessageId('injected-1'),
+      content: 'Your refund was approved.',
+      timestamp: 3,
+    });
+    transcript.recordUiChange(firstRun, 'run-1:t1', 'applied: "x"');
+    transcript.recordMessage(firstRun, 'run-1:t1', 'now.');
+
+    expect(transcript.renderPriorMessages()).toEqual([
+      { role: 'user', content: 'Hi' },
+      {
+        role: 'assistant',
+        content: 'Looking now.\nYour refund was approved.',
+      },
+    ]);
+    expect(transcript.readHistory(sessionId)).toEqual([
+      {
+        kind: 'turn',
+        id: inputIdOf(firstRun),
+        sessionId,
+        timestamp: 0,
+        userIntent: 'Hi',
+        assistantMessage: 'Looking now.',
+        uiChange: 'applied: "x"',
+      },
+      {
+        kind: 'injection',
+        id: MessageId('injected-1'),
+        sessionId,
+        timestamp: 3,
+        content: 'Your refund was approved.',
+      },
+    ]);
   });
 });
 

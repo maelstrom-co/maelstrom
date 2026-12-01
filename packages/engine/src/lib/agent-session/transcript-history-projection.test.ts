@@ -61,9 +61,14 @@ describe('projectTranscriptHistory', () => {
         sessionId,
       ),
     ).toEqual([
-      expect.objectContaining({
+      {
+        kind: 'turn',
+        id: MessageId('input-1'),
+        sessionId,
+        timestamp: 100,
+        userIntent: 'show my order',
         assistantMessage: 'Looking now.\n\nFound it.\n\nOut of budget.',
-      }),
+      },
     ]);
   });
 
@@ -100,6 +105,16 @@ describe('projectTranscriptHistory', () => {
             runId: otherRunId,
             turnId: 'run-2:t1',
             text: 'orphan',
+          },
+          {
+            kind: 'ui_change',
+            runId: otherRunId,
+            text: 'applied: "orphan"',
+          },
+          {
+            kind: 'closing_message',
+            runId: otherRunId,
+            text: 'Orphan closing.',
           },
           {
             kind: 'injected_message',

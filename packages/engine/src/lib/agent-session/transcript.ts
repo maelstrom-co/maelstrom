@@ -158,8 +158,10 @@ export type InjectedMessageOutcome =
   | 'capacity_reached';
 
 /**
- * Default most rendered characters a {@link Transcript} keeps before evicting
- * its oldest runs.
+ * Default most characters a {@link Transcript} keeps across its recorded
+ * groups, runs and injected messages, UI change notes included, before
+ * evicting the oldest. Also the default most characters one injected message
+ * may have.
  */
 export const TRANSCRIPT_MAX_CHARS = 64_000;
 
@@ -237,9 +239,9 @@ export function createTranscript({
     recordMessage(runId, turnId, text) {
       if (text.length === 0) return;
       runsWithReplyText.add(runId);
-      const last = entries.at(-1);
-      if (last?.kind === 'reply_text' && last.turnId === turnId) {
-        last.text += text;
+      const open = openReplyOf(entries, turnId);
+      if (open !== undefined) {
+        open.text += text;
         totalChars += text.length;
         evictOldestGroups();
         return;
@@ -383,6 +385,20 @@ export type TranscriptEntry =
       readonly runId: RunId;
       readonly line: string;
     };
+
+function openReplyOf(
+  entries: readonly TranscriptEntry[],
+  turnId: string,
+): Extract<TranscriptEntry, { kind: 'reply_text' }> | undefined {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry?.kind === 'reply_text')
+      return entry.turnId === turnId ? entry : undefined;
+    if (entry?.kind !== 'ui_change' && entry?.kind !== 'injected_message')
+      return undefined;
+  }
+  return undefined;
+}
 
 function groupOf(entry: TranscriptEntry): string {
   return entry.kind === 'injected_message'
