@@ -20,10 +20,7 @@
   ],
   "nx": {
     "sync": {
-      "ignoredDependencies": [
-        "@maelstrom-co/demo",
-        "@maelstrom-co/platform-infra"
-      ]
+      "ignoredDependencies": ["@maelstrom-co/demo"]
     }
   }
 }
