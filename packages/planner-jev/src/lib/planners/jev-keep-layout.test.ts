@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   createEngine,
   type Deferred,
+  deferred,
   type Instrument,
   isDeferred,
   type PlannerOutput,
@@ -40,9 +41,13 @@ import {
   type Payload,
   type Script,
   scriptedAsk,
+  scriptedFetch,
+  TEST_MODEL,
 } from '../__test-helpers__/scripted-fetch.js';
+import type { Ask } from '../ask.js';
 import {
   buildJevKeepLayoutPlanner,
+  jevKeepLayoutPlanner,
   KEEP_LAYOUT_DEFERRAL_CODES,
   type KeepLayoutDeferralCode,
   type KeepLayoutPicks,
@@ -413,6 +418,118 @@ describe('jevKeepLayoutPlanner', () => {
         },
       );
     });
+
+    test.each([
+      ['skips the Action', { skippedActions: 1, droppedLayoutEntries: 0 }],
+      ['drops a layout entry', { skippedActions: 0, droppedLayoutEntries: 1 }],
+    ])(
+      'validation_rejected: validation %s with no retry recommended',
+      async (_label, counts) => {
+        await expectDeferral(
+          makeRequest('add a task buy milk'),
+          'validation_rejected',
+          1,
+          (payload) => ({ choices: pickAddTask(payload, '"buy milk"') }),
+          { validate: withCounts(counts) },
+        );
+      },
+    );
+
+    test('decision_error: a parameter answer that is not an option of its question', async () => {
+      const { ask: inner } = scriptedAsk(
+        (payload) => ({ choices: pickAddTask(payload, '"buy milk"') }),
+        { timeoutMs: 5000 },
+      );
+      let slot = '';
+      const ask: Ask = async (source, evaluation, ctx) => {
+        const reply = await inner(source, evaluation, ctx);
+        if (isErr(reply)) return reply;
+        const action = reply.value.answers.action?.choice ?? '';
+        slot = `${action}/title`;
+        const answer = reply.value.answers[slot];
+        if (!answer) throw new Error(`no answer for ${slot}`);
+        return ok({
+          ...reply.value,
+          answers: {
+            ...reply.value.answers,
+            [slot]: { ...answer, choice: 'v99' },
+          },
+        });
+      };
+      const result = await runPlanner(
+        buildJevKeepLayoutPlanner({ ask }),
+        makeRequest('add a task buy milk'),
+      );
+      const deferral = deferralFrom(result);
+      expect(deferral.code).toBe('decision_error');
+      expect(deferral.detail).toEqual({ question: slot, choice: 'v99' });
+    });
+
+    test('decision_timeout: an ask that never settles loses to the deadline', async () => {
+      const ask: Ask = () => new Promise(() => {});
+      const result = await runPlanner(
+        buildJevKeepLayoutPlanner({ ask }, { timeoutMs: 20 }),
+        makeRequest('add a task buy milk'),
+      );
+      const deferral = deferralFrom(result);
+      expect(deferral.code).toBe('decision_timeout');
+      expect(deferral.detail).toEqual({ timeoutMs: 20 });
+    });
+  });
+
+  describe('timeoutMs', () => {
+    test.each([-1, 0, Number.NaN, Number.POSITIVE_INFINITY, 800.5, 2 ** 31])(
+      'rejects %p at construction',
+      (timeoutMs) => {
+        const { ask } = scriptedAsk(() => ({ choices: {} }));
+        expect(() => buildJevKeepLayoutPlanner({ ask }, { timeoutMs })).toThrow(
+          /timeoutMs/,
+        );
+        expect(() =>
+          jevKeepLayoutPlanner({ timeoutMs, typesafe: typesafeOptions() }),
+        ).toThrow(/timeoutMs/);
+      },
+    );
+
+    test('accepts a positive integer', () => {
+      const { ask } = scriptedAsk(() => ({ choices: {} }));
+      expect(() =>
+        buildJevKeepLayoutPlanner({ ask }, { timeoutMs: 800 }),
+      ).not.toThrow();
+      expect(() =>
+        buildJevKeepLayoutPlanner({ ask }, { timeoutMs: 2_147_483_647 }),
+      ).not.toThrow();
+    });
+
+    test('the planner timeout wins over the TypeSafe one and reaches the client', async () => {
+      const { deferral, entries } = await timedOutTurn({
+        timeoutMs: 30,
+        typesafe: typesafeOptions({ timeoutMs: 5000 }),
+      });
+      expect(deferral.detail).toEqual({ timeoutMs: 30 });
+      expect(providerFailureDetail(entries)).toBe('no reply within 30 ms');
+    });
+
+    test('the TypeSafe timeout applies to the deadline and the client when the planner sets none', async () => {
+      const { deferral, entries } = await timedOutTurn({
+        typesafe: typesafeOptions({ timeoutMs: 40 }),
+      });
+      expect(deferral.detail).toEqual({ timeoutMs: 40 });
+      expect(providerFailureDetail(entries)).toBe('no reply within 40 ms');
+    });
+
+    test('a slow transport reports provider_timeout, not cancelled', async () => {
+      const { deferral, entries } = await timedOutTurn({
+        timeoutMs: 30,
+        typesafe: typesafeOptions(),
+      });
+      expect(deferral.code).toBe('decision_timeout');
+      expect(
+        entries
+          .filter((entry) => entry.msg === 'jev.call')
+          .map((entry) => entry.data?.outcome),
+      ).toEqual(['provider_timeout']);
+    });
   });
 
   test('an aborted signal stops the call and returns no candidate', async () => {
@@ -429,6 +546,148 @@ describe('jevKeepLayoutPlanner', () => {
     expect(calls).toHaveLength(1);
     expect(isErr(result)).toBe(true);
     if (isErr(result)) expect(result.error._tag).toBe('CancellationError');
+  });
+
+  describe('cancellation', () => {
+    test('a pre-aborted signal returns a CancellationError before any guard, with no call', async () => {
+      const controller = new AbortController();
+      controller.abort(new Error('user left'));
+      const { result, calls } = await plan(
+        makeRequest('add a task', { layoutMode: 'grid' }),
+        () => ({ choices: {} }),
+        { signal: controller.signal },
+      );
+
+      expect(calls).toHaveLength(0);
+      expect(isErr(result) && result.error._tag).toBe('CancellationError');
+    });
+
+    test.each([
+      ['answers', 'ok'],
+      ['defers option_cap', 'option_cap'],
+    ] as const)(
+      'an abort while the ask settles wins when the ask %s',
+      async (_label, settle) => {
+        const controller = new AbortController();
+        const { ask: inner } = scriptedAsk(
+          (payload) => ({ choices: pickAddTask(payload, '"buy milk"') }),
+          { timeoutMs: 5000 },
+        );
+        const ask: Ask = async (source, evaluation, ctx) => {
+          const reply = await inner(source, evaluation, {
+            ...ctx,
+            signal: undefined,
+          });
+          controller.abort(new Error('user left'));
+          if (settle === 'ok') return reply;
+          return err(deferred({ source, code: 'option_cap' }));
+        };
+        const result = await runPlanner(
+          buildJevKeepLayoutPlanner({ ask }),
+          makeRequest('add a task buy milk'),
+          controller.signal,
+        );
+
+        expect(isErr(result) && result.error._tag).toBe('CancellationError');
+      },
+    );
+  });
+
+  test('checks the fit against Instances the layout declares beyond the runtime list', async () => {
+    const base = makeRequest('add a task buy milk');
+    if (base.layout.type !== 'tiling') throw new Error('expected tiling');
+    const request = {
+      ...base,
+      layout: {
+        ...base.layout,
+        tree: [
+          'V:1,1,1,1',
+          'ID:calendar-main',
+          'ID:weather-main',
+          'ID:tasks-main',
+          'ID:calendar-extra',
+        ],
+        instances: [
+          ...base.layout.instances,
+          {
+            instanceId: 'calendar-extra',
+            vesselId: 'calendar',
+            variant: 'month',
+          },
+        ],
+      },
+    } as ChartRequest;
+    const { result } = await plan(request, (payload) => ({
+      choices: pickAddTask(payload, '"buy milk"'),
+    }));
+
+    expect(shipped(result).executionPlan).toEqual([
+      {
+        instanceId: 'tasks-main',
+        action: 'addTask',
+        paramsJson: JSON.stringify({ title: 'buy milk' }),
+      },
+    ]);
+  });
+
+  describe('object referents', () => {
+    const filtered = vessels.map((vessel) =>
+      vessel.id === 'tasks' ? withFilterAction(vessel) : vessel,
+    );
+    const FILTER_OPTION = 'tasks-main, currently list: applyFilter.';
+
+    test('bind regardless of key order, with no parameter question', async () => {
+      const request = makeRequest(
+        [
+          {
+            type: 'user_intent',
+            intent: 'apply that filter',
+            referents: { filter: { country: 'FR', city: 'Paris' } },
+          },
+        ] as UpdateReason[],
+        { vessels: filtered },
+      );
+      const { result, calls } = await plan(request, (payload) => ({
+        choices: { action: optionContaining(payload, 'action', FILTER_OPTION) },
+      }));
+
+      const action = optionContaining(
+        calls[0] as Payload,
+        'action',
+        FILTER_OPTION,
+      );
+      expect(Object.keys(calls[0]?.questions ?? {})).not.toContain(
+        `${action}/filter`,
+      );
+      expect(shipped(result).executionPlan[0]?.paramsJson).toBe(
+        JSON.stringify({ filter: { country: 'FR', city: 'Paris' } }),
+      );
+    });
+
+    test('do not bind a different object', async () => {
+      const request = makeRequest(
+        [
+          {
+            type: 'user_intent',
+            intent: 'apply that filter',
+            referents: { filter: { country: 'DE', city: 'Paris' } },
+          },
+        ] as UpdateReason[],
+        { vessels: filtered },
+      );
+      const { calls } = await plan(request, (payload) => ({
+        choices: { action: optionContaining(payload, 'action', FILTER_OPTION) },
+      }));
+
+      const action = optionContaining(
+        calls[0] as Payload,
+        'action',
+        FILTER_OPTION,
+      );
+      expect(Object.keys(calls[0]?.questions ?? {})).toContain(
+        `${action}/filter`,
+      );
+    });
   });
 
   describe('composed with withFallback in the Engine', () => {
@@ -554,6 +813,91 @@ function pickAddTask(payload: Payload, titleOption: string) {
     ),
     [`${action}/urgent`]: 'omit',
   };
+}
+
+async function runPlanner(
+  planner: Stage<PlanningInput, PlannerOutput>,
+  request: ChartRequest,
+  signal?: AbortSignal,
+) {
+  const input = makeInput(request);
+  return planner(input, makeContext(input, { ...(signal && { signal }) }));
+}
+
+function typesafeOptions(overrides: { readonly timeoutMs?: number } = {}) {
+  return {
+    apiKey: 'typesafe-test-key',
+    model: TEST_MODEL,
+    fetch: scriptedFetch(() => 'hang').fetch,
+    ...overrides,
+  };
+}
+
+async function timedOutTurn(
+  options: Parameters<typeof jevKeepLayoutPlanner>[0],
+) {
+  const { logger, entries } = spyLogger();
+  const planner = jevKeepLayoutPlanner(options);
+  const input = makeInput(makeRequest('add a task buy milk'));
+  const result = await planner(input, makeContext(input, { logger }));
+  for (let waited = 0; waited < 50; waited += 1) {
+    if (entries.some((entry) => entry.msg === 'jev.call')) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return { deferral: deferralFrom(result), entries };
+}
+
+function providerFailureDetail(
+  entries: readonly { readonly msg: string; readonly data?: unknown }[],
+): unknown {
+  const failure = entries.find((entry) => entry.msg === 'jev.provider_failure');
+  return (failure?.data as { detail?: unknown } | undefined)?.detail;
+}
+
+function withCounts(counts: {
+  readonly skippedActions: number;
+  readonly droppedLayoutEntries: number;
+}): NonNullable<PlanOptions['validate']> {
+  return (candidate) => {
+    const report = acceptAll(candidate as never);
+    if (!isOk(report)) return report;
+    return ok({
+      ...report.value,
+      diagnostics: {
+        ...report.value.diagnostics,
+        counts: { ...report.value.diagnostics.counts, ...counts },
+      },
+    } as never);
+  };
+}
+
+function withFilterAction(vessel: Vessel): Vessel {
+  return {
+    ...vessel,
+    variants: Object.fromEntries(
+      Object.entries(vessel.variants).map(([name, variant]) => [
+        name,
+        {
+          ...variant,
+          actions: [
+            ...variant.actions,
+            {
+              name: 'applyFilter',
+              description: 'Filter the tasks by place',
+              parameters: [
+                {
+                  name: 'filter',
+                  type: 'object',
+                  description: 'The place filter',
+                  enum: [{ city: 'Paris', country: 'FR' }],
+                },
+              ],
+            },
+          ],
+        },
+      ]),
+    ),
+  } as Vessel;
 }
 
 function withEffect(

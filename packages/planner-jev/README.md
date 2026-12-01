@@ -60,9 +60,9 @@ const planner = withFallback(
 const engine = createEngine({ planner, retry: false });
 ```
 
-Without `skipReply`, the `userMessage` is the `reply` hook's text for the picks, or `Done.` when there is no hook. With `skipReply: true` the candidate has no `userMessage` and the hook is not called. `timeoutMs` (800 ms by default) bounds the Jev call.
+Without `skipReply`, the `userMessage` is the `reply` hook's text for the picks, or `Done.` when there is no hook. With `skipReply: true` the candidate has no `userMessage` and the hook is not called. `timeoutMs` (800 ms by default, a positive integer) bounds the Jev call. In `jevKeepLayoutPlanner` it wins over `typesafe.timeoutMs`, which applies only when `timeoutMs` is unset, and the resolved value is also the TypeSafe client's per-call timeout. The request's signal reaches `ask` unchanged, so a caller abort reports as cancelled and a timeout as `provider_timeout`. With `buildJevKeepLayoutPlanner`, a custom `ask` owns aborting its own transport: the deadline only stops waiting for it.
 
-There is no side-effect gate: Jev may pick any offered Action, `effect: 'any'` included. The Engine validates every candidate as usual, and a validation error or a recommended retry defers instead of shipping a healed plan.
+There is no side-effect gate: Jev may pick any offered Action, `effect: 'any'` included. The Engine validates every candidate as usual, and a validation error, a recommended retry, a skipped Action or a dropped layout entry defers instead of shipping a healed plan.
 
 | Code | Meaning |
 | --- | --- |
@@ -78,7 +78,7 @@ There is no side-effect gate: Jev may pick any offered Action, `effect: 'any'` i
 | `sequence_too_long` | Jev judged that the intent needs more than one Action. |
 | `decision_timeout` | Jev did not answer within `timeoutMs`. |
 | `decision_error` | The provider call failed or its reply lacked a needed answer. `detail` names the provider code or the missing question. |
-| `validation_rejected` | Engine validation rejected the candidate or recommended a retry. |
+| `validation_rejected` | Engine validation rejected the candidate, recommended a retry, skipped the Action or dropped a layout entry. |
 
 A user cancellation returns a `CancellationError` and does not defer.
 

@@ -25,6 +25,7 @@ import {
   type TilingLayout,
   type UserIntentReason,
   type VesselAction,
+  type VesselId,
   type VesselInstanceSnapshot,
 } from '@maelstrom-co/protocol';
 
@@ -78,7 +79,7 @@ export interface KeepLayoutPick {
   /** The visible Instance the Action runs on. */
   readonly instanceId: InstanceId;
   /** The Vessel of that Instance. */
-  readonly vesselId: string;
+  readonly vesselId: VesselId;
   /** The Action's name, offered at the Instance's current Variant. */
   readonly action: VesselAction['name'];
   /** The bound parameter values, keyed by parameter name. */
@@ -97,7 +98,10 @@ export interface KeepLayoutPicks {
 export interface JevKeepLayoutOptions {
   /**
    * Hand off with `decision_timeout` when Jev has not answered by then, in
-   * milliseconds. Defaults to 800.
+   * milliseconds. A positive integer no larger than 2147483647. Defaults to
+   * 800. In {@link jevKeepLayoutPlanner} it wins over `typesafe.timeoutMs`,
+   * and the resolved value is both this deadline and the TypeSafe client's
+   * per-call timeout.
    */
   readonly timeoutMs?: number;
   /**
@@ -109,7 +113,14 @@ export interface JevKeepLayoutOptions {
 
 /** Options of {@link jevKeepLayoutPlanner}. */
 export interface JevKeepLayoutPlannerOptions extends JevKeepLayoutOptions {
-  /** TypeSafe Jev credentials and transport settings. */
+  /**
+   * TypeSafe Jev credentials and transport settings. Its `timeoutMs` applies
+   * only when {@link JevKeepLayoutOptions.timeoutMs} is unset, and it then
+   * replaces the 800 ms default for both the deadline and the client. Its
+   * `logReplies` logs each raw Jev reply at debug as `jev.reply`. This
+   * planner logs no `jev.request` or `jev.result`: each turn is logged at
+   * info as `jev.keep_layout`.
+   */
   readonly typesafe: TypeSafeOptions;
 }
 
@@ -123,6 +134,7 @@ export interface JevKeepLayoutDeps {
 export const KEEP_LAYOUT_TIMEOUT_MS = 800;
 
 const DEFAULT_REPLY = 'Done.';
+const MAX_TIMER_MS = 2_147_483_647;
 const MIN_ACTION_CONFIDENCE = 0.5;
 const YES_THRESHOLD = 0.5;
 const SCREEN_QUESTION = 'screen';
@@ -143,8 +155,11 @@ const SEVERAL_FIT = 'several_fit';
  * fallback: anything it cannot plan defers with `source: 'jevKeepLayout'`
  * and a {@link KeepLayoutDeferralCode}, so compose it with `withFallback`.
  * It may pick any offered Action, side effects included. The Engine still
- * validates the candidate, and a validation error or a recommended retry
- * defers instead of shipping a healed plan.
+ * validates the candidate, and a validation error, a recommended retry, a
+ * skipped Action or a dropped layout entry defers instead of shipping a
+ * healed plan.
+ *
+ * @throws {Error} If an option is invalid. The message never contains the key.
  *
  * @example
  * ```ts
@@ -160,21 +175,29 @@ const SEVERAL_FIT = 'several_fit';
 export function jevKeepLayoutPlanner(
   options: JevKeepLayoutPlannerOptions,
 ): Stage<PlanningInput, PlannerOutput> {
+  const timeoutMs = validTimeout(
+    options.timeoutMs ?? options.typesafe.timeoutMs ?? KEEP_LAYOUT_TIMEOUT_MS,
+  );
   return buildJevKeepLayoutPlanner(
-    { ask: createTypeSafeClient(options.typesafe) },
-    options,
+    { ask: createTypeSafeClient({ ...options.typesafe, timeoutMs }) },
+    { ...options, timeoutMs },
   );
 }
 
 /**
  * {@link jevKeepLayoutPlanner} over any provider's `ask`, for evals and
- * alternative decision providers.
+ * alternative decision providers. The request's signal reaches `ask`
+ * unchanged. The `timeoutMs` deadline only stops waiting for the answer, so
+ * a custom `ask` owns aborting its own transport.
+ *
+ * @throws {Error} If `timeoutMs` is not a positive integer no larger than
+ * 2147483647.
  */
 export function buildJevKeepLayoutPlanner(
   deps: JevKeepLayoutDeps,
   options: JevKeepLayoutOptions = {},
 ): Stage<PlanningInput, PlannerOutput> {
-  const timeoutMs = options.timeoutMs ?? KEEP_LAYOUT_TIMEOUT_MS;
+  const timeoutMs = validTimeout(options.timeoutMs ?? KEEP_LAYOUT_TIMEOUT_MS);
   return async (input, ctx) => {
     const turn = new TurnRecord(input, ctx);
     const outcome = await planKeepingLayout(
@@ -209,6 +232,7 @@ async function planKeepingLayout(
   reply: JevKeepLayoutOptions['reply'],
   turn: TurnRecord,
 ): Promise<Outcome> {
+  if (ctx.signal?.aborted) return cancelled(ctx.signal);
   const { request } = input;
   const reasons = request.context.updateReasons;
   const reason = reasons[0];
@@ -288,7 +312,7 @@ async function planKeepingLayout(
 
   const finalVariant =
     option.definition.transitionsTo ?? option.instance.variant;
-  const visibleAfter = request.instances
+  const visibleAfter = declaredInstances(request, layout)
     .filter((instance) => visible.has(instance.instanceId))
     .map((instance) =>
       instance.instanceId === option.instance.instanceId
@@ -367,6 +391,15 @@ function bindOption(
     const answer = answers[slot.id];
     if (!answer)
       return keepLayoutDeferral('decision_error', { missing: slot.id });
+    const question = option.questions[slot.id];
+    if (
+      question?.type !== 'choice' ||
+      !Object.hasOwn(question.criteria, answer.choice)
+    )
+      return keepLayoutDeferral('decision_error', {
+        question: slot.id,
+        choice: answer.choice,
+      });
     const optional =
       option.definition.parameters?.find(
         (parameter) => parameter.name === slot.name,
@@ -424,9 +457,14 @@ function validated(
     return keepLayoutDeferral('validation_rejected', {
       error: report.error._tag,
     });
-  if (report.value.diagnostics.retryHint.recommend)
+  const { counts, retryHint, feedback } = report.value.diagnostics;
+  if (
+    retryHint.recommend ||
+    counts.skippedActions > 0 ||
+    counts.droppedLayoutEntries > 0
+  )
     return keepLayoutDeferral('validation_rejected', {
-      feedback: report.value.diagnostics.feedback.slice(0, 200),
+      feedback: feedback.slice(0, 200),
     });
   return ok(candidate);
 }
@@ -438,35 +476,61 @@ async function askWithTimeout(
   timeoutMs: number,
   turn: TurnRecord,
 ): Promise<Result<Reply, Deferred | CancellationError>> {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
   const started = performance.now();
-  let result: Result<Reply, Deferred | CancellationError>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+    timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
+  });
+  let result:
+    | Result<Reply, Deferred | CancellationError>
+    | typeof TIMED_OUT
+    | typeof THREW;
   try {
-    result = await ask(KEEP_LAYOUT_SOURCE, evaluation, { ...ctx, signal });
+    result = await Promise.race([
+      ask(KEEP_LAYOUT_SOURCE, evaluation, ctx),
+      deadline,
+    ]);
   } catch {
+    result = THREW;
+  } finally {
+    clearTimeout(timer);
     turn.decisionMs = Math.round(performance.now() - started);
-    if (ctx.signal?.aborted)
-      return err(
-        cancellationError('keep-layout decision cancelled', ctx.signal.reason),
-      );
-    if (timeout.aborted)
-      return keepLayoutDeferral('decision_timeout', { timeoutMs });
+  }
+  if (ctx.signal?.aborted) return cancelled(ctx.signal);
+  if (result === TIMED_OUT)
+    return keepLayoutDeferral('decision_timeout', { timeoutMs });
+  if (result === THREW)
     return keepLayoutDeferral('decision_error', {
       provider: 'transport_error',
     });
-  }
-  turn.decisionMs = Math.round(performance.now() - started);
   if (!isErr(result)) return result;
-  if (ctx.signal?.aborted) return result;
-  if (timeout.aborted)
-    return keepLayoutDeferral('decision_timeout', { timeoutMs });
   if (!isDeferred(result.error)) return result;
   if (result.error.code === 'provider_timeout')
     return keepLayoutDeferral('decision_timeout', { timeoutMs });
   return keepLayoutDeferral('decision_error', {
     provider: result.error.code ?? result.error.reason,
   });
+}
+
+const TIMED_OUT = Symbol('timed out');
+const THREW = Symbol('threw');
+
+function cancelled(signal: AbortSignal): Result<never, CancellationError> {
+  return err(
+    cancellationError('keep-layout decision cancelled', signal.reason),
+  );
+}
+
+function validTimeout(timeoutMs: number): number {
+  if (
+    !Number.isInteger(timeoutMs) ||
+    timeoutMs <= 0 ||
+    timeoutMs > MAX_TIMER_MS
+  )
+    throw new Error(
+      `jevKeepLayout: timeoutMs must be a positive integer no larger than ${MAX_TIMER_MS}, got ${timeoutMs}`,
+    );
+  return timeoutMs;
 }
 
 function keepLayoutDeferral(
@@ -489,8 +553,7 @@ function referentValue(
   if (!matchesType(parameter, value)) return undefined;
   const allowed = enumValues(parameter, snapshot);
   if (allowed.length === 0) return { value };
-  const json = JSON.stringify(value);
-  return allowed.some((entry) => JSON.stringify(entry) === json)
+  return allowed.some((entry) => jsonEqual(entry, value))
     ? { value }
     : undefined;
 }
@@ -583,4 +646,35 @@ class TurnRecord {
       picks: this.picks.map((pick) => `${pick.instanceId}.${pick.action}`),
     });
   }
+}
+
+function jsonEqual(left: unknown, right: unknown): boolean {
+  const pending: [unknown, unknown][] = [[left, right]];
+  for (let pair = pending.pop(); pair; pair = pending.pop()) {
+    const [a, b] = pair;
+    if (Object.is(a, b)) continue;
+    if (
+      a === null ||
+      b === null ||
+      typeof a !== 'object' ||
+      typeof b !== 'object'
+    )
+      return false;
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+        return false;
+      a.forEach((item, index) => pending.push([item, b[index]]));
+      continue;
+    }
+    const aRecord = a as Record<string, unknown>;
+    const bRecord = b as Record<string, unknown>;
+    const keys = Object.keys(aRecord);
+    if (
+      keys.length !== Object.keys(bRecord).length ||
+      keys.some((key) => !Object.hasOwn(bRecord, key))
+    )
+      return false;
+    for (const key of keys) pending.push([aRecord[key], bRecord[key]]);
+  }
+  return true;
 }
