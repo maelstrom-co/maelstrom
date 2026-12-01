@@ -1,7 +1,7 @@
 import {
   PRODUCTION_RATE_LIMIT,
   PRODUCTION_RATE_LIMIT_RULES,
-} from '../infra/platform/src/RateLimitContract.js';
+} from './rate-limit-contract.ts';
 
 const toApiRule = (rule: (typeof PRODUCTION_RATE_LIMIT_RULES)[number]) => ({
   id: rule.id,

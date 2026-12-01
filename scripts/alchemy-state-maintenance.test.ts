@@ -10,10 +10,6 @@ import {
 import { join, resolve } from 'node:path';
 
 import {
-  OSS_PREVIEW_STATE_STORE_WORKER,
-  PREVIEW_ISOLATION_WORKFLOW,
-} from '../infra/platform/src/PreviewStateStoreContract.ts';
-import {
   assertCandidate,
   assertPreviewReceipt,
   assertPreviewRun,
@@ -25,6 +21,10 @@ import {
   maintenanceCliCommand,
 } from './alchemy-state-maintenance.ts';
 import { alchemyProjects } from './alchemy-version.ts';
+import {
+  OSS_PREVIEW_STATE_STORE_WORKER,
+  PREVIEW_ISOLATION_WORKFLOW,
+} from './preview-state-store-contract.ts';
 
 const sourceSha = 'b'.repeat(40);
 const controlSha = 'a'.repeat(40);
