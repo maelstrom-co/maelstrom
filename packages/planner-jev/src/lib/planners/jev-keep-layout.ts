@@ -217,7 +217,7 @@ type Outcome = Result<PlannerOutput, Deferred | CancellationError>;
 
 interface ActionOption {
   readonly key: string;
-  readonly instance: VesselInstanceSnapshot;
+  readonly instance: DeclaredInstance;
   readonly definition: VesselAction;
   readonly slots: readonly ParameterSlot[];
   readonly questions: Readonly<Record<string, Question>>;
@@ -247,7 +247,7 @@ async function planKeepingLayout(
     });
   const layout = request.layout;
   const visible = getVisibleInstanceIds(layout);
-  const options = actionOptions(request, ctx, reason, visible);
+  const options = actionOptions(request, layout, ctx, reason, visible);
   if (options.length === 0) return keepLayoutDeferral('no_visible_actions');
 
   const questions: Record<string, Question> = {
@@ -263,7 +263,7 @@ async function planKeepingLayout(
         intent: reason.intent,
         ...(reason.referents && { referents: reason.referents }),
         history: recentHistory(input.history),
-        screen: request.instances.map((instance) => ({
+        screen: declaredInstances(request, layout).map((instance) => ({
           instanceId: instance.instanceId,
           vesselId: instance.vesselId,
           variant: instance.variant,
@@ -279,8 +279,10 @@ async function planKeepingLayout(
   if (isErr(asked)) return asked;
   const answers = asked.value.answers;
 
-  if (isYes(answers[SCREEN_QUESTION]))
-    return keepLayoutDeferral('screen_must_change');
+  const screen = answers[SCREEN_QUESTION];
+  if (!screen)
+    return keepLayoutDeferral('decision_error', { missing: SCREEN_QUESTION });
+  if (isYes(screen)) return keepLayoutDeferral('screen_must_change');
   const picked = answers[ACTION_QUESTION];
   if (!picked)
     return keepLayoutDeferral('decision_error', { missing: ACTION_QUESTION });
@@ -297,8 +299,12 @@ async function planKeepingLayout(
     return keepLayoutDeferral('ambiguous_target', {
       confidence: picked.confidence,
     });
-  if (isYes(answers[MORE_STEPS_QUESTION]))
-    return keepLayoutDeferral('sequence_too_long');
+  const moreSteps = answers[MORE_STEPS_QUESTION];
+  if (!moreSteps)
+    return keepLayoutDeferral('decision_error', {
+      missing: MORE_STEPS_QUESTION,
+    });
+  if (isYes(moreSteps)) return keepLayoutDeferral('sequence_too_long');
 
   const bound = bindOption(option, answers);
   if (isErr(bound)) return bound;
@@ -338,13 +344,14 @@ async function planKeepingLayout(
 
 function actionOptions(
   request: ChartRequest,
+  layout: TilingLayout,
   ctx: StageContext,
   reason: UserIntentReason,
   visible: ReadonlySet<InstanceId>,
 ): ActionOption[] {
   const snapshot = enumSnapshotOf(request, ctx);
   const options: ActionOption[] = [];
-  for (const instance of request.instances) {
+  for (const instance of declaredInstances(request, layout)) {
     if (!visible.has(instance.instanceId)) continue;
     for (const definition of legalActions(
       instance.vesselId,
@@ -478,12 +485,16 @@ async function askWithTimeout(
 ): Promise<Result<Reply, Deferred | CancellationError>> {
   const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const deadline = new Promise<typeof TIMED_OUT>((resolve) => {
+  let onAbort: (() => void) | undefined;
+  const deadline = new Promise<typeof TIMED_OUT | typeof ABORTED>((resolve) => {
     timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs);
+    onAbort = () => resolve(ABORTED);
+    ctx.signal?.addEventListener('abort', onAbort, { once: true });
   });
   let result:
     | Result<Reply, Deferred | CancellationError>
     | typeof TIMED_OUT
+    | typeof ABORTED
     | typeof THREW;
   try {
     result = await Promise.race([
@@ -494,9 +505,10 @@ async function askWithTimeout(
     result = THREW;
   } finally {
     clearTimeout(timer);
+    if (onAbort) ctx.signal?.removeEventListener('abort', onAbort);
     turn.decisionMs = Math.round(performance.now() - started);
   }
-  if (ctx.signal?.aborted) return cancelled(ctx.signal);
+  if (result === ABORTED || ctx.signal?.aborted) return cancelled(ctx.signal);
   if (result === TIMED_OUT)
     return keepLayoutDeferral('decision_timeout', { timeoutMs });
   if (result === THREW)
@@ -513,11 +525,14 @@ async function askWithTimeout(
 }
 
 const TIMED_OUT = Symbol('timed out');
+const ABORTED = Symbol('aborted');
 const THREW = Symbol('threw');
 
-function cancelled(signal: AbortSignal): Result<never, CancellationError> {
+function cancelled(
+  signal: AbortSignal | undefined,
+): Result<never, CancellationError> {
   return err(
-    cancellationError('keep-layout decision cancelled', signal.reason),
+    cancellationError('keep-layout decision cancelled', signal?.reason),
   );
 }
 
@@ -571,7 +586,15 @@ function matchesType(parameter: ActionParameter, value: unknown): boolean {
   }
 }
 
-function declaredInstances(request: ChartRequest, layout: TilingLayout) {
+type DeclaredInstance = Pick<
+  VesselInstanceSnapshot,
+  'instanceId' | 'vesselId' | 'variant'
+>;
+
+function declaredInstances(
+  request: ChartRequest,
+  layout: TilingLayout,
+): DeclaredInstance[] {
   const declared = new Map<InstanceId, VesselInstanceSnapshot>();
   for (const instance of [...request.instances, ...layout.instances])
     if (!declared.has(instance.instanceId))
@@ -584,7 +607,7 @@ function declaredInstances(request: ChartRequest, layout: TilingLayout) {
 }
 
 function parameterLead(
-  instance: VesselInstanceSnapshot,
+  instance: DeclaredInstance,
   definition: VesselAction,
 ): string {
   return `If the action is ${definition.name} on ${instance.instanceId}`;
@@ -618,8 +641,8 @@ const MORE_STEPS: Question = noul(
   'Does the latest intent need more than one action, for example two things joined by "and" or "then", or a step that only becomes possible after the first action changes a view?',
 );
 
-function isYes(answer: Answer | undefined): boolean {
-  return (answer?.probability ?? 0) >= YES_THRESHOLD;
+function isYes(answer: Answer): boolean {
+  return (answer.probability ?? 0) >= YES_THRESHOLD;
 }
 
 class TurnRecord {

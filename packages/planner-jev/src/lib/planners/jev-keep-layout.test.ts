@@ -591,6 +591,94 @@ describe('jevKeepLayoutPlanner', () => {
         expect(isErr(result) && result.error._tag).toBe('CancellationError');
       },
     );
+
+    test('an abort stops waiting on an ask that never settles', async () => {
+      const controller = new AbortController();
+      const ask: Ask = () => {
+        queueMicrotask(() => controller.abort(new Error('user left')));
+        return new Promise(() => {});
+      };
+      const started = performance.now();
+      const result = await runPlanner(
+        buildJevKeepLayoutPlanner({ ask }, { timeoutMs: 4000 }),
+        makeRequest('add a task buy milk'),
+        controller.signal,
+      );
+
+      expect(isErr(result) && result.error._tag).toBe('CancellationError');
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+  });
+
+  test.each(['screen', 'more_steps'])(
+    'decision_error when a custom ask leaves out the %s answer',
+    async (omitted) => {
+      const { ask: inner } = scriptedAsk((payload) => ({
+        choices: pickAddTask(payload, '"buy milk"'),
+      }));
+      const ask: Ask = async (source, evaluation, ctx) => {
+        const reply = await inner(source, evaluation, ctx);
+        if (isErr(reply)) return reply;
+        const { [omitted]: _left, ...answers } = reply.value.answers;
+        return ok({ ...reply.value, answers });
+      };
+      const result = await runPlanner(
+        buildJevKeepLayoutPlanner({ ask }),
+        makeRequest('add a task buy milk'),
+      );
+
+      const deferral = deferralFrom(result);
+      expect(deferral.code).toBe('decision_error');
+      expect(deferral.detail).toEqual({ missing: omitted });
+    },
+  );
+
+  test('offers Actions on a visible Instance the layout declares beyond the runtime list', async () => {
+    const base = makeRequest('add a task buy milk');
+    if (base.layout.type !== 'tiling') throw new Error('expected tiling');
+    const request = {
+      ...base,
+      layout: {
+        ...base.layout,
+        tree: [
+          'V:1,1,1,1',
+          'ID:calendar-main',
+          'ID:weather-main',
+          'ID:tasks-main',
+          'ID:tasks-extra',
+        ],
+        instances: [
+          ...base.layout.instances,
+          { instanceId: 'tasks-extra', vesselId: 'tasks', variant: 'list' },
+        ],
+      },
+    } as ChartRequest;
+    const { result } = await plan(request, (payload) => {
+      const action = optionContaining(
+        payload,
+        'action',
+        'tasks-extra, currently list: addTask.',
+      );
+      return {
+        choices: {
+          action,
+          [`${action}/title`]: optionContaining(
+            payload,
+            `${action}/title`,
+            '"buy milk"',
+          ),
+          [`${action}/urgent`]: 'omit',
+        },
+      };
+    });
+
+    expect(shipped(result).executionPlan).toEqual([
+      {
+        instanceId: 'tasks-extra',
+        action: 'addTask',
+        paramsJson: JSON.stringify({ title: 'buy milk' }),
+      },
+    ]);
   });
 
   test('checks the fit against Instances the layout declares beyond the runtime list', async () => {
