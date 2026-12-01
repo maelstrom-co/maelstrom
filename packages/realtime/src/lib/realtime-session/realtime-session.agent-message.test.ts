@@ -281,6 +281,56 @@ describe('RealtimeSession agent message submission', () => {
     expect(state.reads).toEqual({ snapshot: 1, summarize: 1 });
   });
 
+  it('answers a finished UI-only run on an unconfirmed screen with its reply alone, recorded as unconfirmed, without reading the screen', async () => {
+    const state = await setup();
+
+    state.provider.call('call-1', 'show my last order');
+    await clock.tickAsync(250);
+    await state.settle(
+      finishedRun('  Here is your last order.  ', 'ui_only', true),
+    );
+
+    expect(state.provider.results).toEqual([
+      {
+        callId: ToolCallId('call-1'),
+        result: { ok: true, userMessage: 'Here is your last order.' },
+      },
+    ]);
+    expect(updateEvents(state.events)).toEqual([
+      { type: 'tool.submitted', intent: 'show my last order', retry: false },
+      { type: 'timing', label: 'update_ui.agent_run', ms: 250 },
+      {
+        type: 'tool.unconfirmed',
+        intent: 'show my last order',
+        summary: 'Here is your last order.',
+      },
+      { type: 'tool.result', ok: true },
+    ]);
+    expect(
+      state.session.memory.getSnapshot().outcomes.map((value) => value.status),
+    ).toEqual(['unknown']);
+    expect(state.reads).toEqual({ snapshot: 0, summarize: 0 });
+  });
+
+  it('answers a finished UI-only run on an unconfirmed screen without a reply with the fixed handled sentence, recorded as unconfirmed', async () => {
+    const state = await setup();
+
+    state.provider.call('call-1', 'show my last order');
+    await clock.tickAsync(250);
+    await state.settle(finishedRun('   ', 'ui_only', true));
+
+    expect(state.provider.results).toEqual([
+      {
+        callId: ToolCallId('call-1'),
+        result: { ok: true, summary: AGENT_RUN_FINISHED_SUMMARY },
+      },
+    ]);
+    expect(
+      state.session.memory.getSnapshot().outcomes.map((value) => value.status),
+    ).toEqual(['unknown']);
+    expect(state.reads).toEqual({ snapshot: 0, summarize: 0 });
+  });
+
   it('answers a finished UI-only run whose change was refused as a failure carrying the change error, without reading the screen', async () => {
     const state = await setup();
 
@@ -572,6 +622,7 @@ const NOT_ACCEPTED = { runId: null, disposition: null, ack: null } as const;
 function finishedRun(
   reply: string,
   disposition: Exclude<AgentDisposition, 'noise'> = 'agent',
+  screenUnconfirmed = false,
 ): SettledAgentRun {
   return {
     ...BASE,
@@ -588,6 +639,7 @@ function finishedRun(
         inputTokens: 1,
         outputTokens: 1,
       },
+      ...(screenUnconfirmed ? { screenUnconfirmed: true } : {}),
     },
   };
 }

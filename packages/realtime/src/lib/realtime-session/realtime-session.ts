@@ -231,8 +231,9 @@ function defaultSummarize(
  * agent run and answer when the run settles. Only a run with the `ui_only`
  * disposition confirms its UI change, because it finishes after the client
  * acknowledged the change. A `ui_only` run that reports a failed change
- * answers as a failure. Other runs answer with the reply alone and leave
- * the outcome unconfirmed. An ignored input answers that nothing was done.
+ * answers as a failure. Other runs, and a `ui_only` run that reports its
+ * screen unconfirmed, answer with the reply alone and leave the outcome
+ * unconfirmed. An ignored input answers that nothing was done.
  * The message is sent once and never replayed when its outcome is lost. Instances with `createIntentScope` share the application's bounded
  * FIFO with typed input. Each connection owns only its pending work;
  * disconnect retires that work without cancelling a submitted turn. Tickets
@@ -1718,8 +1719,9 @@ export class RealtimeSession implements VoiceSession {
     switch (run.status) {
       case 'finished': {
         // A UI-only run finishes after the client acknowledged its change, so
-        // the screen already shows it. Other runs can finish before their
-        // changes are applied, so the answer never describes the screen.
+        // the screen already shows it, unless the run reports the screen
+        // unconfirmed. Other runs can finish before their changes are
+        // applied, so the answer never describes the screen.
         if (refusedChange !== undefined)
           return this.#answerApplyFailed(
             epoch,
@@ -1727,7 +1729,10 @@ export class RealtimeSession implements VoiceSession {
             invocation,
             refusedChange.message,
           );
-        if (run.disposition === 'ui_only') {
+        if (
+          run.disposition === 'ui_only' &&
+          run.outcome.screenUnconfirmed !== true
+        ) {
           await this.#sendSubmitIntentResult(
             epoch,
             callId,

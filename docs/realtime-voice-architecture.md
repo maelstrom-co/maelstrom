@@ -246,9 +246,17 @@ Instances that supply `sendAgentMessage` send voice intents to the agent
 instead and answer from the settled Agent Run state that
 `Orchestrator.sendMessage` returns as `result`. That path does not use the
 bounded FIFO. A finished run with the `ui_only` disposition finishes after the
-client acknowledged its change, so its answer carries the screen summary and
-counts as confirmed. When that run carries a change error, the answer is a
-failure with the error text and never describes the screen. Other finished
+client acknowledged its change, or with no change when the plan changed
+nothing, so its answer carries the screen summary and counts as confirmed.
+A `ui_only` run whose plan changed nothing while an earlier change was never
+acknowledged finishes with `screenUnconfirmed`, because the screen may not
+show what it planned on. It answers with the reply only and stays
+unconfirmed, like the other finished runs below. A `ui_only` run whose change failed or was not acknowledged, its partial
+clarification change included, ends as a failed run (for example with
+`ui_ack_timeout`, which ends only that run), so the answer is a failure with
+the error text and never describes the screen. A finished `ui_only` run that
+still carries a change error, such as a refused `ui_applied` before a valid
+one, answers the same way. Other finished
 runs answer with the reply only and stay unconfirmed, because their UI changes
 can still be applying. An ignored input is answered as not acted on, a lost
 input as unconfirmed and never replayed.

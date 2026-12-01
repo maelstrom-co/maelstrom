@@ -2513,7 +2513,7 @@ describe('agent route through the Engine handle', () => {
       const engine = createEngine({
         logger: silentLogger,
         retry: false,
-        planner: (input) => {
+        planner: () => {
           plannerCalls += 1;
           return Promise.resolve(
             ok({
@@ -2521,10 +2521,7 @@ describe('agent route through the Engine handle', () => {
               userMessage: 'Your calendar is visible.',
               rationale: '',
               executionPlan: [],
-              layout:
-                input.request.layout.type === 'tiling'
-                  ? input.request.layout
-                  : { tree: [], instances: [] },
+              layout: { tree: [], instances: [] },
             }),
           );
         },
@@ -2538,14 +2535,27 @@ describe('agent route through the Engine handle', () => {
         received.push(event);
       });
 
-      await connection.send(utterance('input-1', 'keep my calendar visible'));
+      const sending = connection.send(
+        utterance('input-1', 'keep my calendar visible'),
+      );
+      await waitUntil(() => uiChangesOf(received).length === 1);
+      const [change] = uiChangesOf(received);
+      if (change === undefined) throw new Error('Missing change');
+      await connection.send(acknowledgementOf(change, calendarChart()));
+      await sending;
       connection.close();
 
       expect(received.map(typeOf)).toEqual([
         'placeholder',
         'accepted',
         'ui_change',
+        'message',
+        'finished',
       ]);
+      expect(received.at(-1)).toMatchObject({
+        ok: true,
+        reply: 'Your calendar is visible.',
+      });
       expect(received[1]).toMatchObject({ disposition: 'ui_only' });
       expect(plannerCalls).toBe(1);
       expect(sessionInternals).toHaveLength(createdBefore);

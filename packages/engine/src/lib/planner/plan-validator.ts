@@ -25,8 +25,10 @@ export interface PlanValidationInput {
  * array to accept the response. Issues join the existing bounded retry feedback;
  * unresolved issues prevent the Engine from shipping the final response.
  * A response to a `skipReply: true` request runs through this hook even when
- * its `userMessage` is absent or blank. Clarification results bypass it, since
- * the Engine refuses them at its delivery boundary.
+ * its `userMessage` is absent or blank. Clarification results bypass it.
+ * `Engine.handle` refuses them at its delivery boundary, but an agent
+ * connection ships a clarification's partial layout and Actions to the client
+ * without running this hook.
  *
  * Runs synchronously at most once per candidate object per request. Keep it
  * deterministic and side-effect free; never mutate its inputs. Promises and

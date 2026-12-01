@@ -62,6 +62,14 @@ export interface ScreenChangeResult {
    * that asked for a reply, never on a `change_screen` answer.
    */
   readonly code?: string;
+  /**
+   * Present on a `needs_clarification` result without a `code` whose plan
+   * sent nothing while an earlier change was still unconfirmed, so the
+   * screen may not show what the question assumes. Present only on results
+   * of Screen Change jobs that asked for a reply, never on a `change_screen`
+   * answer.
+   */
+  readonly screenUnconfirmed?: true;
 }
 
 /**

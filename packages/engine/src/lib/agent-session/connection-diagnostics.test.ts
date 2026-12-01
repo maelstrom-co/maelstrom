@@ -157,7 +157,7 @@ describe('session-level input diagnostics', () => {
   test('on a UI-only connection a repeated input id yields one input.ignored', async () => {
     const session = openUiOnlySession();
 
-    await session.connection.send(utterance('input-1', 'hello'));
+    const original = session.connection.send(utterance('input-1', 'hello'));
     await session.connection.send(utterance('input-1', 'hello'));
 
     const ignored = sessionEventsOfKind(
@@ -170,6 +170,7 @@ describe('session-level input diagnostics', () => {
       reason: 'duplicate_input',
     });
     session.connection.close();
+    await original;
   });
 });
 
@@ -216,11 +217,10 @@ describe('acknowledgement refusal diagnostics', () => {
 
   test('on a UI-only connection a ui_applied with the wrong outcome count yields a ui_applied.rejected owned by the run of the change', async () => {
     const session = openUiOnlySession();
-    await session.connection.send(utterance('input-1', 'show my calendar'));
-    const change = session.received.find(
-      (event): event is AgentUiChangeEvent => event.type === 'ui_change',
+    const sending = session.connection.send(
+      utterance('input-1', 'show my calendar'),
     );
-    if (change === undefined) throw new Error('no ui_change event');
+    const change = await uiOnlyChangeOf(session.received);
 
     await session.connection.send({
       type: 'ui_applied',
@@ -242,6 +242,7 @@ describe('acknowledgement refusal diagnostics', () => {
       inputId: 'input-1',
     });
     session.connection.close();
+    await sending;
   });
 });
 
@@ -266,11 +267,10 @@ describe('run.finished durationMs', () => {
 
   test('a UI-only run reports durationMs equal to the wire elapsedMs', async () => {
     const session = openUiOnlySession(40);
-    await session.connection.send(utterance('input-1', 'show my calendar'));
-    const change = session.received.find(
-      (event): event is AgentUiChangeEvent => event.type === 'ui_change',
+    const sending = session.connection.send(
+      utterance('input-1', 'show my calendar'),
     );
-    if (change === undefined) throw new Error('no ui_change event');
+    const change = await uiOnlyChangeOf(session.received);
 
     await session.connection.send({
       type: 'ui_applied',
@@ -279,6 +279,7 @@ describe('run.finished durationMs', () => {
       chart: makeTilingRequest(),
       actionOutcomes: [],
     });
+    await sending;
 
     const finished = finishedOf(session.received);
     expect(finished.metrics.elapsedMs).toBe(40);
@@ -1162,6 +1163,19 @@ const keepScreenPlanner: ClarifyingPlanner = (input) =>
     }),
   );
 
+async function uiOnlyChangeOf(
+  received: readonly AgentEvent[],
+): Promise<AgentUiChangeEvent> {
+  for (let tick = 0; tick < 1_000; tick++) {
+    const change = received.find(
+      (event): event is AgentUiChangeEvent => event.type === 'ui_change',
+    );
+    if (change !== undefined) return change;
+    await Promise.resolve();
+  }
+  throw new Error('no ui_change event');
+}
+
 function openUiOnlySession(planningMs = 0) {
   const received: AgentEvent[] = [];
   const diagnostics: DiagnosticEvent[] = [];
@@ -1169,9 +1183,15 @@ function openUiOnlySession(planningMs = 0) {
   const engine = createEngine({
     logger: silentLogger,
     retry: false,
-    planner: (input, ctx) => {
+    planner: async () => {
       now += planningMs;
-      return keepScreenPlanner(input, ctx);
+      return ok({
+        type: 'plan',
+        userMessage: 'Cleared.',
+        rationale: '',
+        executionPlan: [],
+        layout: { tree: [], instances: [] },
+      });
     },
   });
   engine.observeDiagnostics?.((event) => {

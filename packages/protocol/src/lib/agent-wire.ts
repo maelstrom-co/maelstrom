@@ -382,7 +382,9 @@ export interface AgentUiChangeEvent {
  * text for clients that do not assemble `message` deltas, or the closing
  * message on a budget ending. It is absent when the run failed, was cancelled
  * or ended without text. `error` and `code`
- * carry the cause when the run did not end as intended.
+ * carry the cause when the run did not end as intended. `screenUnconfirmed`
+ * marks a successful `ui_only` run whose screen is not known to match its
+ * reply.
  */
 export const AgentFinishedEventSchema = z
   .object({
@@ -395,6 +397,7 @@ export const AgentFinishedEventSchema = z
     metrics: AgentRunMetricsSchema,
     error: z.string().optional(),
     code: z.string().optional(),
+    screenUnconfirmed: z.literal(true).optional(),
   })
   .refine(
     (e) => e.ok === (e.reason === 'completed' || e.reason === 'waiting'),
@@ -437,19 +440,26 @@ export interface AgentFinishedEvent {
    * meaning as on the `error` event.
    */
   code?: string;
+  /**
+   * Present and `true` only on a successful `ui_only` run whose plan changed
+   * nothing while the screen was unconfirmed, because an earlier change was
+   * never acknowledged. The reply holds, but the screen is not known to match
+   * it. Its absence confirms the screen only on a `ui_only` run.
+   */
+  screenUnconfirmed?: true;
 }
 
 /**
  * A failure the Engine detects after the frame decoded that is not the run's
- * own ending, such as an unknown `ui_applied` or a failed loop-driven UI
- * change. `inputId`
+ * own ending, such as an unknown `ui_applied` or a failed UI change. `inputId`
  * names the offending input and `changeId` the UI change a failed
- * `ui_applied` refers to. `runId` names the run whose loop-driven UI change
- * failed. A frame that does not decode is reported by the `engine.error` frame
- * instead, never by this event. Failures of the run itself are reported by
- * `finished` with reason `error`, while a failed loop-driven UI change is
- * reported here. `error` and `code` have the same meaning as on the
- * `engine.error` frame.
+ * `ui_applied` refers to. `runId` and `changeId` name the run and the UI
+ * change whose planning failed or whose acknowledgement timed out, on both
+ * `ui_only` and agent runs. A frame that does not decode is reported by the
+ * `engine.error` frame instead, never by this event. The run's own ending is
+ * reported by `finished`: a `ui_only` run whose change failed sends this event
+ * and then `finished` with reason `error`. `error` and `code` have the same
+ * meaning as on the `engine.error` frame.
  */
 export const AgentErrorEventSchema = z.object({
   type: z.literal('error'),
@@ -463,8 +473,8 @@ export const AgentErrorEventSchema = z.object({
 
 /**
  * A failure the Engine detects after the frame decoded that is not the run's
- * own ending, such as an unknown `ui_applied` or a failed loop-driven UI
- * change.
+ * own ending, such as an unknown `ui_applied` or a failed UI change of a
+ * `ui_only` or agent run.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
@@ -477,14 +487,16 @@ export interface AgentErrorEvent {
   inputId?: MessageId;
   /**
    * The UI change the failure belongs to: the change a failed `ui_applied`
-   * refers to, or a loop-driven change whose planning failed or whose
-   * acknowledgement timed out.
+   * refers to, or a change of a `ui_only` or agent run whose planning failed
+   * or whose acknowledgement timed out.
    */
   changeId?: ChangeId;
   /**
-   * The run whose loop-driven UI change failed. The event can arrive after that
-   * run's `finished`, and its `changeId` may name a change that no `ui_change`
-   * carried, because a change is named before it is planned.
+   * The run whose UI change failed, on a `ui_only` or agent run. On a
+   * `ui_only` run the event precedes that run's `finished`. On an agent run it
+   * can arrive after that run's `finished`. Its `changeId` may name a change
+   * that no `ui_change` carried, because a change is named before it is
+   * planned.
    */
   runId?: RunId;
   /** Human-readable failure description. */

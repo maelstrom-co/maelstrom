@@ -2184,6 +2184,49 @@ describe('reply jobs', () => {
     });
   });
 
+  test('a reply job answering a clarification that sends nothing on an unconfirmed screen carries screenUnconfirmed and no code', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    harness.queue.request(replyJob(1));
+    harness.planner.respond(0, changeResponse(monthChart));
+    await harness.nextUiChange();
+    const nextCall = harness.planner.nextCall();
+    const [answer] = harness.queue.request(replyJob(2));
+    harness.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+    await nextCall;
+
+    harness.planner.outcome(1, {
+      type: 'needs_clarification',
+      question: 'Which order do you mean?',
+    });
+
+    expect(await answer).toEqual({
+      status: 'needs_clarification',
+      summary: 'needs clarification: "Show order 2.1"',
+      question: 'Which order do you mean?',
+      screenUnconfirmed: true,
+    });
+  });
+
+  test('a reply job answering a clarification that sends nothing on a confirmed screen omits screenUnconfirmed', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(replyJob(1));
+
+    harness.planner.outcome(0, {
+      type: 'needs_clarification',
+      question: 'Which order do you mean?',
+    });
+
+    const settled = await answer;
+    expect(settled).toMatchObject({
+      status: 'needs_clarification',
+      question: 'Which order do you mean?',
+    });
+    expect(settled).not.toHaveProperty('screenUnconfirmed');
+    expect(settled).not.toHaveProperty('code');
+  });
+
   test('a reply job answers failed with ui_apply_failed when an Action outcome is not ok, a non-reply job carries no code', async () => {
     const replying = createHarness();
     replying.queue.noteChart(monthChart);

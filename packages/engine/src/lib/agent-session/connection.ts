@@ -11,11 +11,11 @@ import {
   createOrderedEmitter,
   type OrderedEmitter,
 } from './ordered-emitter.js';
-import { createRunScheduler, type RunScheduler } from './run-scheduler.js';
 import { createScreenChangeQueue } from './screen-change-queue.js';
 import type { SessionPlanner } from './session-planner.js';
 import { createToolResultStore } from './tool-result-store.js';
 import { createTranscript, TRANSCRIPT_MAX_CHARS } from './transcript.js';
+import { createUiOnlyRuns } from './ui-only-run.js';
 
 /**
  * Server-owned context and clock for one connection. Never supplied to the Planner.
@@ -35,7 +35,9 @@ export interface OpenConnectionOptions {
   readonly clock?: () => number;
   /**
    * Schedules a callback after a delay in milliseconds and returns a function
-   * that cancels it. Agent Runs use it for their deadline. Defaults to
+   * that cancels it. On both routes the Screen Change queue uses it for the
+   * planning timeout and the acknowledgement timeout. Agent connections also
+   * use it for Agent Run deadlines and the batch fill timeout. Defaults to
    * `globalThis.setTimeout`, cancelled with `globalThis.clearTimeout`.
    */
   readonly scheduleTimeout?: AgentRunClock['scheduleTimeout'];
@@ -43,9 +45,9 @@ export interface OpenConnectionOptions {
    * Maximum wait in milliseconds for the browser to acknowledge a UI change
    * with `ui_applied`. Defaults to 30,000. Must be a positive integer no
    * greater than 2,147,483,647, or opening the connection throws. On the
-   * UI-only route, when it elapses, the run finishes with code
-   * `ui_ack_timeout`, every queued utterance finishes as `cancelled`, and the
-   * next utterance plans against its own Chart. A `change_screen` change of
+   * UI-only route, when it elapses, the queue sends an `error` event for the
+   * change, only that run finishes with code `ui_ack_timeout`, and the next
+   * queued utterance is planned. A `change_screen` change of
    * an Agent Run waits as long, then its goals that depend on the change
    * answer `unknown`, a goal with a clarification verdict keeps
    * `needs_clarification`, and the next queued Screen Change starts on the
@@ -67,22 +69,23 @@ export interface OpenConnectionOptions {
  *   to continue.
  * - Each UI change waits for acknowledgement for at most
  *   {@link OpenConnectionOptions.acknowledgementTimeoutMs}, 30 seconds by
- *   default. On the UI-only route a timeout fails the run and cancels queued
- *   work. On an agent connection a timeout of a `change_screen` change
- *   answers the goals that depend on it `unknown`, leaves a goal with a
- *   clarification verdict at `needs_clarification`, and lets the next queued
- *   Screen Change start.
+ *   default. On the UI-only route a timeout fails only that run and the
+ *   next queued utterance is planned. On an agent connection a timeout of a
+ *   `change_screen` change answers the goals that depend on it `unknown`,
+ *   leaves a goal with a clarification verdict at `needs_clarification`, and
+ *   lets the next queued Screen Change start.
+ * - Each Planner call for a UI change may run for at most 30 seconds. On the
+ *   UI-only route the run then fails with code `planning_timeout`.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
 export interface AgentConnection {
   /**
-   * Accepts untrusted input. An utterance resolves according to its route:
-   * the UI-only route resolves when it emits `ui_change`, before the later
-   * `ui_applied`; an Agent Run route resolves when the run finishes, so a
-   * `change_screen` call can keep it pending until `ui_applied` or the
-   * acknowledgement timeout. Sends queued behind earlier work can also
-   * remain pending. Input sent after `close()` is dropped without an event or
+   * Accepts untrusted input. An utterance resolves when its run finishes, on
+   * either route. A UI change keeps it pending until `ui_applied` or the
+   * acknowledgement timeout, and a UI-only run with no change finishes once
+   * its plan settled. Sends queued behind earlier work can also remain
+   * pending. Input sent after `close()` is dropped without an event or
    * a diagnostic.
    */
   send(input: unknown): Promise<void>;
@@ -131,30 +134,34 @@ export function createAgentConnection(
       ),
   });
   const admission = createInputAdmission();
-  const runs =
+  const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
+  const runs: ConnectionRoute =
     agent === undefined
-      ? createRunScheduler({
+      ? createUiOnlyRuns({
+          screenChanges: createScreenChangeQueue({
+            planner,
+            events,
+            diagnostics,
+            recordScreenNote: () => undefined,
+            logger,
+            scheduleTimeout,
+            acknowledgementTimeoutMs,
+          }),
+          events,
+          observe: diagnostics.run,
+          clock,
+        })
+      : createAgentRoute({
+          options,
+          agent,
           planner,
           diagnostics,
           logger,
           events,
-          signal: controller.signal,
           clock,
+          scheduleTimeout,
           acknowledgementTimeoutMs,
-        })
-      : agentRuns(
-          createAgentRoute({
-            options,
-            agent,
-            planner,
-            diagnostics,
-            logger,
-            events,
-            clock,
-            acknowledgementTimeoutMs,
-          }),
-          events,
-        );
+        });
   return {
     subscribe: (listener) => events.subscribe(listener),
     close() {
@@ -174,7 +181,7 @@ export function createAgentConnection(
             code,
             ...(inputId === undefined ? {} : { inputId }),
           });
-          runs.reject(admitted.event);
+          events.emit(admitted.event);
           return;
         }
         case 'ignored':
@@ -204,6 +211,7 @@ function createAgentRoute({
   logger,
   events,
   clock,
+  scheduleTimeout,
   acknowledgementTimeoutMs,
 }: {
   readonly options: OpenConnectionOptions;
@@ -213,9 +221,9 @@ function createAgentRoute({
   readonly logger: Logger;
   readonly events: OrderedEmitter<AgentEvent>;
   readonly clock: () => number;
+  readonly scheduleTimeout: AgentRunClock['scheduleTimeout'];
   readonly acknowledgementTimeoutMs: number;
 }): AgentRunQueue {
-  const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
   const transcript = createTranscript({ maxChars: TRANSCRIPT_MAX_CHARS });
   const screenChanges = createScreenChangeQueue({
     planner,
@@ -244,18 +252,10 @@ function createAgentRoute({
   });
 }
 
-function agentRuns(
-  queue: AgentRunQueue,
-  events: OrderedEmitter<AgentEvent>,
-): RunScheduler {
-  return {
-    pendingRuns: () => queue.pendingRuns(),
-    reject: (event) => events.emit(event),
-    enqueue: (input) => queue.enqueue(input),
-    acknowledge: (input) => queue.acknowledge(input),
-    close: () => queue.close(),
-  };
-}
+type ConnectionRoute = Pick<
+  AgentRunQueue,
+  'pendingRuns' | 'enqueue' | 'acknowledge' | 'close'
+>;
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 

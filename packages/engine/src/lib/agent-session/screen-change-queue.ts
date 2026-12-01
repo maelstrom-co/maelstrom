@@ -59,8 +59,10 @@ export interface ScreenChangeJob {
    * known (`missing_chart`), or when the change sent fails or is not
    * acknowledged (`ui_apply_failed` or `ui_ack_timeout`), also on a
    * `needs_clarification` result whose partial change did. A `cancelled`
-   * result, a no-op plan settled `unknown` and a goal the Planner's own
-   * verdict failed carry no `code`.
+   * result, a no-op plan settled `unknown` because the screen was
+   * unconfirmed and a goal the Planner's own verdict failed carry no `code`.
+   * A clarification without a `code` that sent nothing while the screen was
+   * unconfirmed carries `screenUnconfirmed`.
    */
   readonly reply?: true;
 }
@@ -797,17 +799,20 @@ interface GoalSettlement {
   readonly onScreen?: readonly string[];
   readonly userMessage?: string;
   readonly code?: string;
+  readonly screenUnconfirmed?: true;
 }
 
 function resultOf(
   goal: ScreenChangeBatchGoal,
-  { outcome, userMessage, code, ...fields }: GoalSettlement,
+  { outcome, userMessage, code, screenUnconfirmed, ...fields }: GoalSettlement,
   reply: boolean,
 ): ScreenChangeResult {
   return {
     status: STATUS_OF[outcome],
     summary: describeScreenChangeResult(goal.goal, outcome),
-    ...definedFields(reply ? { ...fields, userMessage, code } : fields),
+    ...definedFields(
+      reply ? { ...fields, userMessage, code, screenUnconfirmed } : fields,
+    ),
   };
 }
 
@@ -939,12 +944,17 @@ function goalSettlementOf(
 ): GoalSettlement {
   const verdict = decision.verdicts.get(goal.reasonId);
   const { changeId } = change;
+  const screenUnconfirmed =
+    change.outcome === 'unknown' && change.code === undefined
+      ? true
+      : undefined;
   if (verdict === undefined) {
     if (decision.clarification === undefined) return change;
     return {
       outcome: 'needs_clarification',
       changeId,
       code: change.code,
+      screenUnconfirmed,
       question: decision.clarification.question,
       options: decision.clarification.options,
       onScreen: decision.onScreen,
@@ -958,6 +968,7 @@ function goalSettlementOf(
         outcome: 'needs_clarification',
         changeId,
         code: change.code,
+        screenUnconfirmed,
         question: capScreenNote(verdict.question),
         options: verdict.options,
       };
