@@ -35,6 +35,8 @@ import { SessionIdSchema } from './session.ts';
  *
  * `id` is the MessageId of the input that started the turn, or of the
  * injected message, so callers can dedupe against locally-known requests.
+ * A turn and an injection can carry the same `id`, so `kind` and `id`
+ * together identify an entry.
  * `timestamp` is wall-clock milliseconds (guaranteed finite by the wire
  * schema).
  */

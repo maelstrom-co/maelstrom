@@ -112,6 +112,63 @@ describe('AgentHistoryTracker', () => {
     expect(tracker.store.state.entries).toEqual([turn('c', 'fresh')]);
   });
 
+  it('reads again when a subscriber returns after a reconnect with none present', async () => {
+    const { tracker, loads } = setup();
+    const first = tracker.store.subscribe(() => undefined);
+    tracker.connected();
+    loads[0]?.resolve([turn('a', 'hi')]);
+    await flush();
+    first.unsubscribe();
+
+    tracker.disconnected();
+    tracker.connected();
+    expect(loads.length).toBe(1);
+
+    tracker.store.subscribe(() => undefined);
+    expect(loads.length).toBe(2);
+    loads[1]?.resolve([turn('c', 'fresh')]);
+    await flush();
+
+    expect(tracker.store.state.entries).toEqual([turn('c', 'fresh')]);
+  });
+
+  it('does not read again when a subscriber returns on the same connection', async () => {
+    const { tracker, loads } = setup();
+    const first = tracker.store.subscribe(() => undefined);
+    tracker.connected();
+    loads[0]?.resolve([turn('a', 'hi')]);
+    await flush();
+    first.unsubscribe();
+
+    tracker.store.subscribe(() => undefined);
+
+    expect(loads.length).toBe(1);
+    expect(tracker.store.state.status).toBe('ready');
+  });
+
+  it('keeps a turn and an injected message that share an id apart', async () => {
+    const { tracker, loads } = await loaded([turn('x', 'hi')]);
+
+    tracker.receive(injection('x', 'Welcome back'));
+    tracker.receive(turn('x', 'hi', 'hello'));
+    expect(tracker.store.state.entries).toEqual([
+      turn('x', 'hi', 'hello'),
+      injection('x', 'Welcome back'),
+    ]);
+
+    tracker.disconnected();
+    tracker.connected();
+    tracker.receive(injection('x', 'Welcome back'));
+    loads[1]?.resolve([turn('x', 'hi', 'hello')]);
+    await flush();
+    tracker.receive(turn('x', 'hi', 'hello there'));
+
+    expect(tracker.store.state.entries).toEqual([
+      turn('x', 'hi', 'hello there'),
+      injection('x', 'Welcome back'),
+    ]);
+  });
+
   it('resets on a new session and ignores the earlier load', async () => {
     const { tracker, loads } = setup();
     tracker.store.subscribe(() => undefined);
@@ -183,6 +240,16 @@ function turn(
     timestamp: 1,
     userIntent,
     ...(assistantMessage === undefined ? {} : { assistantMessage }),
+  };
+}
+
+function injection(id: string, content: string): SessionHistoryEntry {
+  return {
+    kind: 'injection',
+    id: MessageId(id),
+    sessionId: SESSION,
+    timestamp: 1,
+    content,
   };
 }
 

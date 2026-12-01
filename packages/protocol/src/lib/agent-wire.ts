@@ -645,7 +645,8 @@ export const AgentHistoryEventSchema = z.object({
  * starts a run, streamed reply text, a closing message, a UI change line or
  * an injected assistant message. A run that is still going sends its turn
  * as it stands, so the turn grows with each event. The entry replaces any
- * earlier entry with the same `id`.
+ * earlier entry with the same `kind` and `id`. A turn and an injected message
+ * can carry the same `id` and are distinct entries.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
