@@ -69,15 +69,6 @@ export interface ScreenChangeJob {
    * unconfirmed carries `screenUnconfirmed`.
    */
   readonly reply?: true;
-  /**
-   * Called once with the job's results, in goal order, right after its goals
-   * settle and before the next Screen Change starts, so the next job's
-   * `started` event comes after it. Also called for a job that never started,
-   * such as one cancelled while queued or failed because no Chart is known.
-   * Never called once the queue closed. A hook that throws is logged and the
-   * next Screen Change still starts.
-   */
-  readonly onSettled?: (results: readonly ScreenChangeResult[]) => void;
 }
 
 /** One lifecycle event of a Screen Change job, delivered synchronously. */
@@ -88,7 +79,19 @@ export type ScreenChangeJobEvent =
    * is known. A listener that throws on it fails the job with
    * `internal_error`.
    */
-  { readonly type: 'started' };
+  | { readonly type: 'started' }
+  /**
+   * The job's goals settled, with their results in goal order. Delivered
+   * once, before the next Screen Change starts, so the next job's `started`
+   * comes after it. Also delivered for a job that never started, such as one
+   * cancelled while queued or failed because no Chart is known. Never
+   * delivered once the queue closed. A listener that throws on it is logged
+   * and the next Screen Change still starts.
+   */
+  | {
+      readonly type: 'settled';
+      readonly results: readonly ScreenChangeResult[];
+    };
 
 /** Per-request options of {@link ScreenChangeQueue.request}. */
 export interface ScreenChangeRequestOptions {
@@ -460,8 +463,8 @@ export function createScreenChangeQueue({
    * Settles every goal of a Screen Change once. A goal whose change went out
    * records a UI change note. When the run stopped waiting and the job
    * belongs to a model turn, the outcome also becomes a Screen Note, unless
-   * `live` says the run's calls still receive it. The job's settled hook
-   * then receives every result.
+   * `live` says the run's calls still receive it. The job's listener then
+   * receives every result in a `settled` event.
    */
   function settleEach(
     queued: QueuedScreenChange,
@@ -471,7 +474,7 @@ export function createScreenChangeQueue({
     holdingQueuedWork(() => settleGoals(queued, settlementOf, live));
   }
 
-  // Observers and hooks inside the step may request a job. It starts after the step, so each settled hook precedes the next start hook.
+  // Observers and listeners inside the step may request a job. It starts after the step, so each settled event precedes the next started event.
   function holdingQueuedWork(step: () => void) {
     settling += 1;
     try {
@@ -524,12 +527,12 @@ export function createScreenChangeQueue({
         );
     }
     // An observer may have closed the queue.
-    if (closed || job.onSettled === undefined) return;
+    if (closed || queued.onEvent === undefined) return;
     try {
-      job.onSettled(results);
+      queued.onEvent({ type: 'settled', results });
     } catch (error) {
       // Only the error's name: its message may carry model text.
-      logger.warn('Screen Change settled hook failed', {
+      logger.warn('Screen Change settled listener failed', {
         runId: job.runId,
         ...turnIdOf(job),
         errorName: error instanceof Error ? error.name : typeof error,

@@ -504,10 +504,11 @@ function fakeQueue() {
     closed: false,
     onRequest: () => {},
     startOnRequest: false,
-    // Like the real queue: the settled hook runs at once and never after close.
+    // Like the real queue: the settled event arrives at once and never after close.
     settle(index: number, result: ScreenChangeResult) {
       answers[index]?.(result);
-      if (!state.closed) jobs[index]?.onSettled?.([result]);
+      if (!state.closed)
+        listeners[index]?.({ type: 'settled', results: [result] });
     },
     queue: undefined as unknown as ScreenChangeQueue,
   };

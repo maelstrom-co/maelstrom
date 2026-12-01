@@ -2354,13 +2354,13 @@ describe('reply jobs', () => {
     const harness = createHarness();
     const backlog = 50_000;
     const answers: Promise<unknown>[] = [];
-    const [first] = harness.queue.request({
-      ...screenChange(1),
-      onSettled: () => {
+    const [first] = harness.queue.request(
+      screenChange(1),
+      onSettled(() => {
         for (let index = 2; index <= backlog + 1; index += 1)
           answers.push(...harness.queue.request(screenChange(index)));
-      },
-    });
+      }),
+    );
     const idle = harness.queue.whenIdle();
 
     await first;
@@ -2679,7 +2679,7 @@ describe('started event', () => {
   });
 });
 
-describe('settled hook', () => {
+describe('settled event', () => {
   test.each([
     {
       path: 'an acknowledged change',
@@ -2720,23 +2720,21 @@ describe('settled hook', () => {
       const calls: string[] = [];
       const settledWith: (readonly ScreenChangeResult[])[] = [];
       harness.queue.noteChart(monthChart);
-      const answers = harness.queue.request({
-        ...screenChange(1, 1, 2),
-        onSettled: (results) => {
+      const answers = harness.queue.request(
+        screenChange(1, 1, 2),
+        onSettled((results) => {
           calls.push('settled 1');
           settledWith.push(results);
-        },
-      });
-      harness.queue.request({
-        ...screenChange(2),
-        onStart: () => calls.push('start 2'),
-        onSettled: () => calls.push('settled 2'),
+        }),
+      );
+      harness.queue.request(screenChange(2), {
+        onEvent: (event) => calls.push(`${event.type} 2`),
       });
 
       await settle(harness);
       await flushMicrotasks();
 
-      expect(calls).toEqual(['settled 1', 'start 2']);
+      expect(calls).toEqual(['settled 1', 'started 2']);
       expect(settledWith).toEqual([await Promise.all(answers)]);
     },
   );
@@ -2787,7 +2785,7 @@ describe('settled hook', () => {
       },
     },
   ])(
-    'a job requested by the $kind observer starts only after the settled hook of $path ran, even when the hook throws',
+    'a job requested by the $kind observer starts only after the settled listener of $path ran, even when the listener throws',
     async ({ kind, settle }) => {
       const calls: string[] = [];
       let requestNext = () => {};
@@ -2798,19 +2796,19 @@ describe('settled hook', () => {
       });
       requestNext = () => {
         requestNext = () => {};
-        harness.queue.request({
-          ...screenChange(2, 2),
-          onStart: () => calls.push('start 2'),
-        });
+        harness.queue.request(
+          screenChange(2, 2),
+          onStarted(() => calls.push('start 2')),
+        );
       };
       harness.queue.noteChart(monthChart);
-      harness.queue.request({
-        ...screenChange(1),
-        onSettled: () => {
+      harness.queue.request(
+        screenChange(1),
+        onSettled(() => {
           calls.push('settled 1');
-          throw new Error('hook failed');
-        },
-      });
+          throw new Error('listener failed');
+        }),
+      );
 
       await settle(harness);
       await flushMicrotasks();
@@ -2822,18 +2820,20 @@ describe('settled hook', () => {
   test('also fires for a job failed for want of a Chart and for the planning and queued jobs dropRun cancels', async () => {
     const harness = createHarness();
     const settled: string[] = [];
-    const job = (index: number, run: number): ScreenChangeJob => ({
-      ...screenChange(index, run),
-      onSettled: (results) =>
-        settled.push(
-          `${index} ${results.map((result) => result.status).join(',')}`,
+    const request = (index: number, run: number) =>
+      harness.queue.request(
+        screenChange(index, run),
+        onSettled((results) =>
+          settled.push(
+            `${index} ${results.map((result) => result.status).join(',')}`,
+          ),
         ),
-    });
+      );
 
-    harness.queue.request(job(1, 1));
+    request(1, 1);
     harness.queue.noteChart(monthChart);
-    harness.queue.request(job(2, 2));
-    harness.queue.request(job(3, 2));
+    request(2, 2);
+    request(3, 2);
     harness.queue.dropRun(screenChange(2, 2).runId);
     await flushMicrotasks();
 
@@ -2843,17 +2843,17 @@ describe('settled hook', () => {
   test('never fires for a job the queue cancels on close or answers after close', async () => {
     const harness = createHarness();
     let settled = 0;
-    const onSettled = () => {
+    const options = onSettled(() => {
       settled += 1;
-    };
+    });
     harness.queue.noteChart(monthChart);
-    const sent = harness.queue.request({ ...screenChange(1), onSettled });
-    const queued = harness.queue.request({ ...screenChange(2), onSettled });
+    const sent = harness.queue.request(screenChange(1), options);
+    const queued = harness.queue.request(screenChange(2), options);
     harness.planner.respond(0, changeResponse(monthChart));
     await harness.nextUiChange();
 
     harness.queue.close();
-    const afterClose = harness.queue.request({ ...screenChange(3), onSettled });
+    const afterClose = harness.queue.request(screenChange(3), options);
 
     expect(
       (await Promise.all([...sent, ...queued, ...afterClose])).map(
@@ -2873,12 +2873,12 @@ describe('settled hook', () => {
     close = () => harness.queue.close();
     let settled = 0;
     harness.queue.noteChart(monthChart);
-    const [answer] = harness.queue.request({
-      ...screenChange(1),
-      onSettled: () => {
+    const [answer] = harness.queue.request(
+      screenChange(1),
+      onSettled(() => {
         settled += 1;
-      },
-    });
+      }),
+    );
 
     harness.planner.respond(0, noScreenChange(monthChart));
 
@@ -2886,15 +2886,15 @@ describe('settled hook', () => {
     expect(settled).toBe(0);
   });
 
-  test('a settled hook that throws is logged by error name only, keeps its answers and lets the next job plan', async () => {
+  test('a settled listener that throws is logged by error name only, keeps its answers and lets the next job plan', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
-    const [answer] = harness.queue.request({
-      ...screenChange(1),
-      onSettled: () => {
+    const [answer] = harness.queue.request(
+      screenChange(1),
+      onSettled(() => {
         throw new TypeError(ERROR_SENTINEL);
-      },
-    });
+      }),
+    );
     harness.queue.request(screenChange(2));
 
     harness.planner.respond(0, noScreenChange(monthChart));
@@ -2905,7 +2905,7 @@ describe('settled hook', () => {
     expect(harness.errors()).toEqual([]);
     expect(harness.warnings()).toEqual([
       {
-        message: 'Screen Change settled hook failed',
+        message: 'Screen Change settled listener failed',
         data: {
           runId: screenChange(1).runId,
           turnId: screenChange(1).turnId,
@@ -2916,15 +2916,15 @@ describe('settled hook', () => {
     expect(JSON.stringify(harness.logs)).not.toContain(ERROR_SENTINEL);
   });
 
-  test('a settled hook that throws on the last job still resolves whenIdle', async () => {
+  test('a settled listener that throws on the last job still resolves whenIdle', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
-    harness.queue.request({
-      ...screenChange(1),
-      onSettled: () => {
+    harness.queue.request(
+      screenChange(1),
+      onSettled(() => {
         throw new TypeError(ERROR_SENTINEL);
-      },
-    });
+      }),
+    );
     const idle = trackSettled(harness.queue.whenIdle());
 
     harness.planner.respond(0, noScreenChange(monthChart));
@@ -3180,6 +3180,16 @@ function onStarted(listener: () => void): ScreenChangeRequestOptions {
   return {
     onEvent: (event) => {
       if (event.type === 'started') listener();
+    },
+  };
+}
+
+function onSettled(
+  listener: (results: readonly ScreenChangeResult[]) => void,
+): ScreenChangeRequestOptions {
+  return {
+    onEvent: (event) => {
+      if (event.type === 'settled') listener(event.results);
     },
   };
 }

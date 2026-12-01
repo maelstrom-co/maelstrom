@@ -148,10 +148,6 @@ export function createUiOnlyRuns({
           },
         ],
         reply: true,
-        // Before the next run's started event, so each reply and ending follow their own input.
-        onSettled: ([settled]) => {
-          if (settled !== undefined) record(run, settled);
-        },
       },
       {
         onEvent: (event) => {
@@ -168,6 +164,12 @@ export function createUiOnlyRuns({
                 disposition: 'ui_only',
               });
               break;
+            // Before the next run's started event, so each reply and ending follow their own input.
+            case 'settled': {
+              const [settled] = event.results;
+              if (settled !== undefined) record(run, settled);
+              break;
+            }
           }
         },
       },
