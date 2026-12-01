@@ -12,6 +12,10 @@ import { MaelstromResponseSchema } from './maelstrom-response-schema.ts';
 import { type MessageId, MessageIdSchema } from './message.ts';
 import { type ChartRequest, ChartRequestSchema } from './request.ts';
 import type { MaelstromResponse } from './response.ts';
+import {
+  type SessionHistoryEntry,
+  SessionHistoryEntrySchema,
+} from './session-history-entry.ts';
 
 /**
  * Version of the agent wire contract that every {@link AgentInput} and
@@ -625,6 +629,36 @@ export interface AgentToolResultEvent {
 }
 
 /**
+ * Wire-format Zod schema for {@link AgentHistoryEvent}.
+ *
+ * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+ */
+export const AgentHistoryEventSchema = z.object({
+  type: z.literal('history'),
+  version: z.literal(AGENT_WIRE_VERSION),
+  entry: SessionHistoryEntrySchema,
+});
+
+/**
+ * The current projection of one session history entry, sent whenever the
+ * conversation records something that entry shows: the user input that
+ * starts a run, streamed reply text, a closing message, a UI change line or
+ * an injected assistant message. A run that is still going sends its turn
+ * as it stands, so the turn grows with each event. The entry replaces any
+ * earlier entry with the same `id`.
+ *
+ * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+ */
+export interface AgentHistoryEvent {
+  /** Member discriminator. */
+  type: 'history';
+  /** Agent wire version, always {@link AGENT_WIRE_VERSION}. */
+  version: typeof AGENT_WIRE_VERSION;
+  /** The entry as the Engine projects it now. */
+  entry: SessionHistoryEntry;
+}
+
+/**
  * Every event the Engine may send on the agent event stream, discriminated on
  * `type`. Each member carries `version` equal to {@link AGENT_WIRE_VERSION}.
  *
@@ -640,6 +674,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   AgentStartedEventSchema,
   AgentToolCallEventSchema,
   AgentToolResultEventSchema,
+  AgentHistoryEventSchema,
 ]);
 
 /**
@@ -656,7 +691,8 @@ export type AgentEvent =
   | AgentErrorEvent
   | AgentStartedEvent
   | AgentToolCallEvent
-  | AgentToolResultEvent;
+  | AgentToolResultEvent
+  | AgentHistoryEvent;
 
 // The reused schemas infer mutable arrays, so values typed with the read-only
 // `ChartRequest` / `MaelstromResponse` interfaces would not be assignable.
@@ -789,6 +825,14 @@ const _toolResultEventBwd: AgentToolResultEvent extends _InferredAgentToolResult
   ? true
   : false = true;
 
+type _InferredAgentHistoryEvent = z.infer<typeof AgentHistoryEventSchema>;
+const _historyEventFwd: _InferredAgentHistoryEvent extends AgentHistoryEvent
+  ? true
+  : false = true;
+const _historyEventBwd: AgentHistoryEvent extends _InferredAgentHistoryEvent
+  ? true
+  : false = true;
+
 type _InferredAgentEvent = z.infer<typeof AgentEventSchema>;
 const _eventFwd: _InferredAgentEvent extends AgentEvent ? true : false = true;
 const _eventBwd: AgentEvent extends _InferredAgentEvent ? true : false = true;
@@ -822,6 +866,8 @@ void [
   _toolCallEventBwd,
   _toolResultEventFwd,
   _toolResultEventBwd,
+  _historyEventFwd,
+  _historyEventBwd,
   _eventFwd,
   _eventBwd,
 ];
