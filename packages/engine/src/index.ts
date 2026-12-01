@@ -44,7 +44,7 @@ export type {
 export { createDiagnosticConnection } from './lib/diagnostics.js';
 export type { Engine } from './lib/engine.js';
 export { createEngine } from './lib/engine.js';
-// Envelope handler — shared WS-host dispatch entry point
+// Envelope handler: WS-host dispatch for frames no open Agent Session answers
 export { handleEnvelope, recoverCorrelation } from './lib/envelope-handler.js';
 // Error types + constructors
 export type {

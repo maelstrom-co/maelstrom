@@ -1,12 +1,11 @@
 import type {
   AcknowledgedAssistantMessage,
-  AssistantInjectionMessage,
   ClientEnvelope,
   HistoryGetMessage,
   ServerEnvelope,
 } from '@maelstrom-co/protocol';
 import {
-  AssistantInjectionMessage as buildAssistantInjectionMessage,
+  AssistantInjectionMessage,
   AssistantMessageResultMessage,
   EngineErrorMessage,
   HistoryResponseMessage,
@@ -60,21 +59,39 @@ export function isAgentConnectionEnvelope(
  *   `deduped`. A refusal answers a correlated `engine.error` carrying the
  *   refusal `code` and its user-safe text.
  * - **`assistant_message`** → {@link AgentConnection.addAssistantMessage},
- *   then always `null`. This legacy arm stays fire-and-forget whatever the
- *   outcome.
+ *   then always `null`. This legacy arm stays fire-and-forget.
  *
- * Never rejects. A thrown failure answers a correlated `engine.error` with a
- * fixed message, never the thrown error's own text.
+ * Never rejects. On the history and acknowledged arms, a thrown failure
+ * answers a correlated `engine.error` with a fixed message, never the thrown
+ * error's own text. The legacy arm answers `null` even when recording is
+ * refused or throws.
+ *
+ * The caller must first confirm that `envelope.sessionId` is the
+ * connection's session. A history read answers for the connection's own
+ * session whatever the envelope says.
  *
  * @example
  * ```ts
- * // Per browser connection: an open Agent Session answers history and
- * // injections from its transcript, otherwise the Engine's history store does.
+ * // Per browser connection bound to `sessionId`: an open Agent Session
+ * // answers history and injections from its transcript, otherwise the
+ * // Engine's history store does.
  * const decoded = decodeClientEnvelope(raw);
- * const reply =
- *   agentConnection && !isErr(decoded) && isAgentConnectionEnvelope(decoded.value)
- *     ? await handleAgentConnectionEnvelope(agentConnection, decoded.value)
- *     : await handleEnvelope(engine, raw);
+ * const frame = isErr(decoded) ? null : decoded.value;
+ * let reply: ServerEnvelope | null = null;
+ * if (agentConnection && frame && isAgentConnectionEnvelope(frame)) {
+ *   if (frame.sessionId === sessionId)
+ *     reply = await handleAgentConnectionEnvelope(agentConnection, frame);
+ *   // A legacy assistant_message stays fire-and-forget, even on a mismatch.
+ *   else if (frame.type !== 'assistant_message')
+ *     reply = EngineErrorMessage({
+ *       requestId: frame.id,
+ *       sessionId: frame.sessionId,
+ *       code: 'session_mismatch',
+ *       error: 'The frame belongs to a different session.',
+ *     });
+ * } else {
+ *   reply = await handleEnvelope(engine, raw);
+ * }
  * if (reply) ws.send(encodeEnvelope(reply));
  * ```
  *
@@ -94,7 +111,7 @@ export async function handleAgentConnectionEnvelope(
 
       case 'client.assistant_message.acknowledged': {
         const outcome = await connection.addAssistantMessage(
-          buildAssistantInjectionMessage({
+          AssistantInjectionMessage({
             sessionId: envelope.sessionId,
             id: envelope.id,
             timestamp: envelope.timestamp,

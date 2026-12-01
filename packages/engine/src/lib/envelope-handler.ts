@@ -72,10 +72,10 @@ export const recoverCorrelation = (
 };
 
 /**
- * The single dispatch entry point every WebSocket engine host shares: decode a
- * raw client frame, route it to the {@link Engine}, and map the outcome to the
- * {@link ServerEnvelope} the host should send back (or `null` when the frame
- * warrants no reply).
+ * The dispatch entry point WebSocket engine hosts share for frames that no
+ * open Agent Session answers: decode a raw client frame, route it to the
+ * {@link Engine}, and map the outcome to the {@link ServerEnvelope} the host
+ * should send back (or `null` when the frame warrants no reply).
  *
  * Centralizing this keeps every host from re-deriving the decode → dispatch →
  * error-mapping logic (and drifting on error correlation). The mapping, by
@@ -101,6 +101,12 @@ export const recoverCorrelation = (
  *   `Err` → `engine.error`.
  * - **`client.agent.input`** → a correlated `engine.error` with
  *   `code: 'UnsupportedInput'`.
+ *
+ * A host with an open Agent Session answers `assistant_message`,
+ * `client.assistant_message.acknowledged` and `client.history.get` from its
+ * transcript through
+ * {@link import('./agent-connection-envelope.js').handleAgentConnectionEnvelope}
+ * instead.
  *
  * Never rejects. A thrown exception (an engine contract violation) is caught
  * and mapped to an `engine.error` correlated to the in-scope frame, with no
