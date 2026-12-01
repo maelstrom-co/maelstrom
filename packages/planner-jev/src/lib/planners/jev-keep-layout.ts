@@ -227,6 +227,7 @@ interface ActionOption {
   readonly slots: readonly ParameterSlot[];
   readonly questions: Readonly<Record<string, Question>>;
   readonly referentValues: Readonly<Record<string, unknown>>;
+  readonly snapshotReferents: readonly string[];
 }
 
 async function planKeepingLayout(
@@ -272,13 +273,15 @@ async function planKeepingLayout(
 
   const picks: KeepLayoutPick[] = [];
   let lastChanged: InstanceId | undefined;
+  let afterStateChange = false;
   for (let extraCalls = 0; ; extraCalls += 1) {
-    const step = await planStep(scene, variants, picks);
+    const step = await planStep(scene, variants, picks, afterStateChange);
     if (isErr(step)) return step;
-    const { pick, transitionsTo, moreSteps } = step.value;
+    const { pick, transitionsTo, changesState, moreSteps } = step.value;
     if (!pick) break;
     picks.push(pick);
     turn.picks = [...picks];
+    afterStateChange ||= changesState === true;
     if (transitionsTo) {
       variants.set(pick.instanceId, transitionsTo);
       lastChanged = pick.instanceId;
@@ -329,6 +332,7 @@ interface Scene {
 interface StepOutcome {
   readonly pick?: KeepLayoutPick;
   readonly transitionsTo?: VariantName;
+  readonly changesState?: boolean;
   readonly moreSteps: boolean;
 }
 
@@ -336,6 +340,7 @@ async function planStep(
   scene: Scene,
   variants: ReadonlyMap<InstanceId, VariantName>,
   planned: readonly KeepLayoutPick[],
+  afterStateChange: boolean,
 ): Promise<Result<StepOutcome, Deferred | CancellationError>> {
   const { input, reason, layout, visible } = scene;
   const { request } = input;
@@ -386,7 +391,12 @@ async function planStep(
   const picked = answers[ACTION_QUESTION];
   if (!picked)
     return keepLayoutDeferral('decision_error', { missing: ACTION_QUESTION });
-  if (continuing && picked.choice === DONE) return ok({ moreSteps: false });
+  if (continuing && picked.choice === DONE)
+    return picked.confidence < MIN_ACTION_CONFIDENCE
+      ? keepLayoutDeferral('ambiguous_target', {
+          confidence: picked.confidence,
+        })
+      : ok({ moreSteps: false });
   if (picked.choice === NOT_ON_SCREEN)
     return keepLayoutDeferral('target_not_visible');
   if (picked.choice === NOT_OFFERED)
@@ -408,16 +418,23 @@ async function planStep(
 
   const bound = bindOption(option, answers);
   if (isErr(bound)) return bound;
+  const fromSnapshot = bound.value.snapshotBound[0];
+  if (afterStateChange && fromSnapshot !== undefined)
+    return keepLayoutDeferral('parameter_missing', {
+      reason: 'stale_snapshot',
+      parameter: fromSnapshot,
+    });
   return ok({
     pick: {
       instanceId: option.instance.instanceId,
       vesselId: option.instance.vesselId,
       action: option.definition.name,
-      parameters: bound.value,
+      parameters: bound.value.parameters,
     },
     ...(option.definition.transitionsTo && {
       transitionsTo: option.definition.transitionsTo,
     }),
+    changesState: (option.definition.effect ?? 'any') === 'any',
     moreSteps: isYes(moreSteps),
   });
 }
@@ -443,11 +460,12 @@ function actionOptions(
     )) {
       const key = `a${options.length}`;
       const parameters = definition.parameters ?? [];
+      const referents = parameters.flatMap((parameter) => {
+        const referent = referentValue(parameter, reason, snapshot);
+        return referent === undefined ? [] : [{ parameter, ...referent }];
+      });
       const referentValues = Object.fromEntries(
-        parameters.flatMap((parameter) => {
-          const value = referentValue(parameter, reason, snapshot);
-          return value === undefined ? [] : [[parameter.name, value.value]];
-        }),
+        referents.map(({ parameter, value }) => [parameter.name, value]),
       );
       const asked = parameters.filter(
         (parameter) => !Object.hasOwn(referentValues, parameter.name),
@@ -466,16 +484,24 @@ function actionOptions(
         slots,
         questions,
         referentValues,
+        snapshotReferents: referents
+          .filter((referent) => referent.fromSnapshot)
+          .map(({ parameter }) => parameter.name),
       });
     }
   }
   return options;
 }
 
+interface BoundOption {
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly snapshotBound: readonly string[];
+}
+
 function bindOption(
   option: ActionOption,
   answers: Readonly<Record<string, Answer>>,
-): Result<Readonly<Record<string, unknown>>, Deferred> {
+): Result<BoundOption, Deferred> {
   const choices: Record<string, string> = {};
   for (const slot of option.slots) {
     const answer = answers[slot.id];
@@ -508,7 +534,19 @@ function bindOption(
     return keepLayoutDeferral('parameter_missing', {
       parameter: missing.name,
     });
-  return ok({ ...option.referentValues, ...bound.params });
+  return ok({
+    parameters: { ...option.referentValues, ...bound.params },
+    snapshotBound: [
+      ...option.snapshotReferents,
+      ...option.slots
+        .filter(
+          (slot) =>
+            slot.pending.enum !== undefined &&
+            Object.hasOwn(bound.params, slot.name),
+        )
+        .map((slot) => slot.name),
+    ],
+  });
 }
 
 function validated(
@@ -644,15 +682,15 @@ function referentValue(
   parameter: ActionParameter,
   reason: UserIntentReason,
   snapshot: Parameters<typeof enumValues>[1],
-): { readonly value: unknown } | undefined {
+): { readonly value: unknown; readonly fromSnapshot: boolean } | undefined {
   const referents = reason.referents;
   if (!referents || !Object.hasOwn(referents, parameter.name)) return undefined;
   const value = referents[parameter.name];
   if (!matchesType(parameter, value)) return undefined;
   const allowed = enumValues(parameter, snapshot);
-  if (allowed.length === 0) return { value };
+  if (allowed.length === 0) return { value, fromSnapshot: false };
   return allowed.some((entry) => jsonEqual(entry, value))
-    ? { value }
+    ? { value, fromSnapshot: true }
     : undefined;
 }
 
@@ -702,7 +740,7 @@ function actionQuestion(
 ): Question {
   return choice(
     continuing
-      ? 'The planned actions already ran and the screen shows their result. Which single action, offered by a Vessel on screen in its current view, carries out the next step of the latest intent?'
+      ? 'The planned actions are listed in order and run before this one, and the listed Vessel views already reflect them. Which single action, offered by a Vessel on screen in that view, carries out the next step of the latest intent?'
       : 'Which single action, offered by a Vessel on screen in its current view, carries out the latest intent?',
     {
       ...(continuing && {

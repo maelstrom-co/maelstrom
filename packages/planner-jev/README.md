@@ -43,7 +43,7 @@ const engine = createEngine({
 
 `jevKeepLayoutPlanner` is a light tier to put in front of a full Planner. It keeps the current tiling layout and plans one Action on a visible Instance with a single TypeSafe Jev call. That call answers whether the screen itself must change, which Action offered at an Instance's current Variant carries out the intent, each parameter's value, and whether the intent needs more than one step. A parameter named in the intent's `referents` binds to the referent's exact value without a question.
 
-When Jev answers that more steps follow ("open my last order and reorder it"), the planner keeps the first pick and continues step by step, one Jev call per step. Each step offers the Actions of the visible Instances at their Variants after the steps planned so far, lists those planned steps in the state, and answers its own parameters and whether yet another step follows. Jev can also answer that nothing is left. The planner makes at most 3 such extra calls, so a sequential intent takes at most 4 calls. A step that fails defers with its own code and ships nothing. The layout fit is checked once, against the final Variants.
+When Jev answers that more steps follow ("open my last order and reorder it"), the planner keeps the first pick and continues step by step, one Jev call per step. Each step offers the Actions of the visible Instances at their Variants after the steps planned so far, lists those planned steps in the state, and answers its own parameters and whether yet another step follows. Jev can also answer that nothing is left, and an uncertain answer of that kind defers `ambiguous_target` instead of shipping the steps so far. Parameter candidates and referent checks still come from the request's store snapshot, so once a planned step has an Action with `effect: 'any'`, a later step that binds a value from that snapshot (an enum value or a referent checked against an enum) defers `parameter_missing` with `detail.reason: 'stale_snapshot'`. The planner makes at most 3 such extra calls, so a sequential intent takes at most 4 calls. A step that fails defers with its own code and ships nothing. The layout fit is checked once, against the final Variants.
 
 It never changes the layout, never asks the user for clarification and does not wrap a fallback. Everything it cannot plan defers with `source: 'jevKeepLayout'` and a code from `KEEP_LAYOUT_DEFERRAL_CODES`, so compose it with `withFallback`:
 
@@ -75,7 +75,7 @@ There is no side-effect gate: Jev may pick any offered Action, `effect: 'any'` i
 | `target_not_visible` | Jev judged that the intent is about a Vessel that is not on screen. |
 | `action_not_offered_at_variant` | Jev judged that a visible Vessel would handle it, but not with an Action offered at its current Variant. |
 | `ambiguous_target` | Jev judged that several offered Actions fit, or picked one with confidence below 0.5. |
-| `parameter_missing` | A required parameter has no value in the intent or its referents. |
+| `parameter_missing` | A required parameter has no value in the intent or its referents, or a later step binds a store snapshot value after an `effect: 'any'` step (`detail.reason: 'stale_snapshot'`). |
 | `parameter_needs_generated_text` | A parameter needs a value the intent does not state word for word, which a model would have to write. |
 | `sequence_too_long` | Jev still wanted another step after 3 extra calls (`detail.extraCalls: 3`). |
 | `decision_timeout` | Jev did not answer within `timeoutMs`. |

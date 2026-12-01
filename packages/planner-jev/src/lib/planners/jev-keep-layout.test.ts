@@ -627,6 +627,19 @@ describe('jevKeepLayoutPlanner', () => {
       ]);
     });
 
+    test('an uncertain answer that nothing is left defers and ships nothing', async () => {
+      const deferral = await expectDeferral(
+        makeRequest('show the week, then add an event'),
+        'ambiguous_target',
+        2,
+        (payload, call) =>
+          call === 0
+            ? firstPick(payload)
+            : { choices: { action: 'done' }, confidence: 0.4 },
+      );
+      expect(deferral.detail).toEqual({ confidence: 0.4 });
+    });
+
     test('a failed step defers with its own code and ships nothing', async () => {
       await expectDeferral(
         makeRequest('show the week, then add an event'),
@@ -662,6 +675,101 @@ describe('jevKeepLayoutPlanner', () => {
             ? firstPick(payload)
             : { choices: { action: 'not_on_screen' } },
       );
+    });
+
+    describe('after an earlier step with effect any', () => {
+      const CHECK_TASK = 'tasks-main, currently list: checkTask.';
+      const addThenCheck: Script = (payload, call) => {
+        if (call === 0)
+          return {
+            choices: pickAddTask(payload, '"buy milk"'),
+            nouls: { more_steps: 0.9 },
+          };
+        const action = optionContaining(payload, 'action', CHECK_TASK);
+        return {
+          choices: {
+            action,
+            [`${action}/title`]: optionContaining(
+              payload,
+              `${action}/title`,
+              '"Buy milk"',
+            ),
+          },
+        };
+      };
+
+      test('a step binding an enum value from the store snapshot defers and ships nothing', async () => {
+        const deferral = await expectDeferral(
+          makeRequest('add a task buy milk, then tick it off'),
+          'parameter_missing',
+          2,
+          addThenCheck,
+        );
+        expect(deferral.detail).toEqual({
+          reason: 'stale_snapshot',
+          parameter: 'title',
+        });
+      });
+
+      test('a step binding a referent checked against the store snapshot defers', async () => {
+        const request = makeRequest([
+          {
+            type: 'user_intent',
+            intent: 'add a task buy milk, then tick it off',
+            referents: { title: 'Buy milk' },
+          },
+        ] as UpdateReason[]);
+        const deferral = await expectDeferral(
+          request,
+          'parameter_missing',
+          2,
+          (payload, call) => {
+            if (call === 0) {
+              const action = optionContaining(payload, 'action', ADD_TASK);
+              return {
+                choices: { action, [`${action}/urgent`]: 'omit' },
+                nouls: { more_steps: 0.9 },
+              };
+            }
+            return {
+              choices: {
+                action: optionContaining(payload, 'action', CHECK_TASK),
+              },
+            };
+          },
+        );
+        expect(deferral.detail).toEqual({
+          reason: 'stale_snapshot',
+          parameter: 'title',
+        });
+      });
+
+      test('the same binding ships after an idempotent step', async () => {
+        const idempotent = vessels.map((vessel) =>
+          vessel.id === 'tasks'
+            ? withEffect(vessel, 'addTask', 'idempotent')
+            : vessel,
+        );
+        const { result } = await plan(
+          makeRequest('add a task buy milk, then tick it off', {
+            vessels: idempotent,
+          }),
+          addThenCheck,
+        );
+
+        expect(shipped(result).executionPlan).toEqual([
+          {
+            instanceId: 'tasks-main',
+            action: 'addTask',
+            paramsJson: JSON.stringify({ title: 'buy milk' }),
+          },
+          {
+            instanceId: 'tasks-main',
+            action: 'checkTask',
+            paramsJson: JSON.stringify({ title: 'Buy milk' }),
+          },
+        ]);
+      });
     });
 
     test('re-checks the layout with the final Variants', async () => {
