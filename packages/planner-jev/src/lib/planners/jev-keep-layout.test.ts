@@ -713,6 +713,47 @@ describe('jevKeepLayoutPlanner', () => {
       ]);
     });
 
+    test('a referent an earlier step bound stays selectable for a later step', async () => {
+      const payload = { tasks: [{ title: 'buy milk' }] };
+      const IMPORT_TASKS = 'tasks-main, currently list: importTasks.';
+      const request = makeRequest([
+        {
+          type: 'user_intent',
+          intent: 'validate this payload, then import it',
+          referents: { payload },
+        },
+      ] as UpdateReason[]);
+      const { result, calls } = await plan(request, (questions, call) => {
+        const action = optionContaining(questions, 'action', IMPORT_TASKS);
+        if (call === 0)
+          return { choices: { action }, nouls: { more_steps: 0.9 } };
+        return {
+          choices: {
+            action,
+            [`${action}/payload`]: optionContaining(
+              questions,
+              `${action}/payload`,
+              JSON.stringify(payload),
+            ),
+          },
+        };
+      });
+
+      expect(calls).toHaveLength(2);
+      expect(shipped(result).executionPlan).toEqual([
+        {
+          instanceId: 'tasks-main',
+          action: 'importTasks',
+          paramsJson: JSON.stringify({ payload }),
+        },
+        {
+          instanceId: 'tasks-main',
+          action: 'importTasks',
+          paramsJson: JSON.stringify({ payload }),
+        },
+      ]);
+    });
+
     describe('after an earlier step with effect any', () => {
       const CHECK_TASK = 'tasks-main, currently list: checkTask.';
       const addThenCheck: Script = (payload, call) => {
@@ -794,29 +835,92 @@ describe('jevKeepLayoutPlanner', () => {
 
       test('the same binding ships after an idempotent step', async () => {
         const idempotent = vessels.map((vessel) =>
-          vessel.id === 'tasks'
-            ? withEffect(vessel, 'addTask', 'idempotent')
+          vessel.id === 'calendar'
+            ? withEffect(vessel, 'showWeek', 'idempotent')
             : vessel,
         );
         const { result } = await plan(
-          makeRequest('add a task buy milk, then tick it off', {
+          makeRequest('show the week, then tick off Buy milk', {
             vessels: idempotent,
           }),
-          addThenCheck,
+          (payload, call) => {
+            if (call === 0)
+              return {
+                choices: {
+                  action: optionContaining(
+                    payload,
+                    'action',
+                    'calendar-main, currently month: showWeek.',
+                  ),
+                },
+                nouls: { more_steps: 0.9 },
+              };
+            const action = optionContaining(payload, 'action', CHECK_TASK);
+            return {
+              choices: {
+                action,
+                [`${action}/title`]: optionContaining(
+                  payload,
+                  `${action}/title`,
+                  '"Buy milk"',
+                ),
+              },
+            };
+          },
         );
 
         expect(shipped(result).executionPlan).toEqual([
-          {
-            instanceId: 'tasks-main',
-            action: 'addTask',
-            paramsJson: JSON.stringify({ title: 'buy milk' }),
-          },
+          { instanceId: 'calendar-main', action: 'showWeek' },
           {
             instanceId: 'tasks-main',
             action: 'checkTask',
             paramsJson: JSON.stringify({ title: 'Buy milk' }),
           },
         ]);
+      });
+    });
+
+    test('defers when a Variant an earlier step leaves would not fit, even if the final one does', async () => {
+      const request = makeRequest('open Monday, then go back to the list', {
+        tree: ['V:1,1', 'ID:journal-main', 'ID:tasks-main'],
+      });
+      const deferral = await expectDeferral(
+        request,
+        'layout_no_longer_fits',
+        2,
+        (payload, call) => {
+          if (call === 0) {
+            const action = optionContaining(
+              payload,
+              'action',
+              'journal-main, currently list: openEntry.',
+            );
+            return {
+              choices: {
+                action,
+                [`${action}/title`]: optionContaining(
+                  payload,
+                  `${action}/title`,
+                  '"Monday"',
+                ),
+              },
+              nouls: { more_steps: 0.9 },
+            };
+          }
+          return {
+            choices: {
+              action: optionContaining(
+                payload,
+                'action',
+                'journal-main, currently entry: backToList.',
+              ),
+            },
+          };
+        },
+      );
+      expect(deferral.detail).toEqual({
+        instanceId: 'journal-main',
+        variant: 'entry',
       });
     });
 

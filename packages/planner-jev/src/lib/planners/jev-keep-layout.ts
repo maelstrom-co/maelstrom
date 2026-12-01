@@ -268,11 +268,10 @@ async function planKeepingLayout(
       instance.variant,
     ]),
   );
-  if (actionOptions(scene, variants, new Set()).length === 0)
-    return keepLayoutDeferral('no_visible_actions');
 
   const picks: KeepLayoutPick[] = [];
   let lastChanged: InstanceId | undefined;
+  const reached: { instanceId: InstanceId; variant: VariantName }[] = [];
   let afterStateChange = false;
   const boundReferents = new Set<string>();
   for (let extraCalls = 0; ; extraCalls += 1) {
@@ -294,6 +293,7 @@ async function planKeepingLayout(
     if (transitionsTo) {
       variants.set(pick.instanceId, transitionsTo);
       lastChanged = pick.instanceId;
+      reached.push({ instanceId: pick.instanceId, variant: transitionsTo });
     }
     if (!moreSteps) break;
     if (extraCalls === MAX_EXTRA_CALLS)
@@ -315,6 +315,21 @@ async function planKeepingLayout(
         : { instanceId, variant: variants.get(instanceId) ?? null },
     );
   }
+  // A later transition that fails or is skipped leaves the Instance in a
+  // Variant an earlier step reached, so each of those must fit its cell too.
+  const unfit = reached.find(
+    ({ instanceId, variant }) =>
+      !layoutFits(
+        request,
+        layout.tree,
+        visibleAfter.map((instance) =>
+          instance.instanceId === instanceId
+            ? { ...instance, variant }
+            : instance,
+        ),
+      ),
+  );
+  if (unfit) return keepLayoutDeferral('layout_no_longer_fits', unfit);
 
   return validated(
     request,
@@ -357,6 +372,8 @@ async function planStep(
   const { request } = input;
   const continuing = planned.length > 0;
   const options = actionOptions(scene, variants, boundReferents);
+  if (!continuing && options.length === 0)
+    return keepLayoutDeferral('no_visible_actions');
   const questions: Record<string, Question> = {
     ...(!continuing && { [SCREEN_QUESTION]: SCREEN }),
     [ACTION_QUESTION]: actionQuestion(options, continuing),
@@ -474,22 +491,30 @@ function actionOptions(
       const key = `a${options.length}`;
       const parameters = definition.parameters ?? [];
       const referents = parameters.flatMap((parameter) => {
-        if (boundReferents.has(parameter.name)) return [];
         const referent = referentValue(parameter, reason, snapshot);
         return referent === undefined ? [] : [{ parameter, ...referent }];
       });
+      const reusable = referents.filter(({ parameter }) =>
+        boundReferents.has(parameter.name),
+      );
+      const exact = referents.filter(
+        ({ parameter }) => !boundReferents.has(parameter.name),
+      );
       const referentValues = Object.fromEntries(
-        referents.map(({ parameter, value }) => [parameter.name, value]),
+        exact.map(({ parameter, value }) => [parameter.name, value]),
       );
       const asked = parameters.filter(
         (parameter) => !Object.hasOwn(referentValues, parameter.name),
       );
-      const { slots, questions } = parameterQuestions(
-        asked,
-        key,
-        parameterLead(instance, definition),
-        reason.intent,
-        snapshot,
+      const { slots, questions } = withReferentChoices(
+        parameterQuestions(
+          asked,
+          key,
+          parameterLead(instance, definition),
+          reason.intent,
+          snapshot,
+        ),
+        reusable,
       );
       options.push({
         key,
@@ -498,13 +523,46 @@ function actionOptions(
         slots,
         questions,
         referentValues,
-        snapshotReferents: referents
+        snapshotReferents: exact
           .filter((referent) => referent.fromSnapshot)
           .map(({ parameter }) => parameter.name),
       });
     }
   }
   return options;
+}
+
+// A referent an earlier step bound may or may not be what a later step means,
+// so it is offered as a choice there rather than bound or withheld. An enum
+// referent is already one of the listed values.
+function withReferentChoices(
+  asked: ReturnType<typeof parameterQuestions>,
+  reusable: readonly { parameter: ActionParameter; value: unknown }[],
+): ReturnType<typeof parameterQuestions> {
+  const questions: Record<string, Question> = { ...asked.questions };
+  const slots = asked.slots.map((slot) => {
+    const referent = reusable.find(
+      ({ parameter }) => parameter.name === slot.name,
+    );
+    const question = questions[slot.id];
+    if (
+      !referent ||
+      slot.pending.enum !== undefined ||
+      question?.type !== 'choice' ||
+      slot.candidates.some((candidate) => jsonEqual(candidate, referent.value))
+    )
+      return slot;
+    const choiceId = `v${slot.candidates.length}`;
+    questions[slot.id] = {
+      ...question,
+      criteria: {
+        [choiceId]: JSON.stringify(referent.value),
+        ...question.criteria,
+      },
+    };
+    return { ...slot, candidates: [...slot.candidates, referent.value] };
+  });
+  return { slots, questions };
 }
 
 interface BoundOption {
