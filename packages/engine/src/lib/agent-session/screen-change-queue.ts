@@ -63,13 +63,25 @@ export interface ScreenChangeJob {
    * verdict failed carry no `code`.
    */
   readonly reply?: true;
+}
+
+/** One lifecycle event of a Screen Change job, delivered synchronously. */
+export type ScreenChangeJobEvent =
   /**
-   * Called once, when the job first moves into planning. Not called again
-   * when a newer Chart plans it again, and never for a job that fails
-   * because no Chart is known. A hook that throws fails the job with
+   * The job first moved into planning. Not delivered again when a newer
+   * Chart plans it again, and never for a job that fails because no Chart
+   * is known. A listener that throws on it fails the job with
    * `internal_error`.
    */
-  readonly onStart?: () => void;
+  { readonly type: 'started' };
+
+/** Per-request options of {@link ScreenChangeQueue.request}. */
+export interface ScreenChangeRequestOptions {
+  /**
+   * Receives the job's lifecycle events. Passed with the request because
+   * the job may start before `request` returns.
+   */
+  readonly onEvent?: (event: ScreenChangeJobEvent) => void;
 }
 
 /** How long a Screen Change's Planner call may run before every goal fails with `planning_timeout`. */
@@ -152,7 +164,10 @@ export interface ScreenChangeQueue {
    * is planning or awaiting acknowledgement. Returns one answer per goal, in
    * order.
    */
-  request(job: ScreenChangeJob): readonly Promise<ScreenChangeResult>[];
+  request(
+    job: ScreenChangeJob,
+    options?: ScreenChangeRequestOptions,
+  ): readonly Promise<ScreenChangeResult>[];
   /**
    * Takes an utterance's Chart as the latest unless a change awaits
    * acknowledgement. A Screen Change in planning whose request the Chart changes is
@@ -208,9 +223,14 @@ export function createScreenChangeQueue({
   let closed = false;
 
   return {
-    request(job) {
+    request(job, options) {
       const answers = job.goals.map(() => deferredResult());
-      const queued: QueuedScreenChange = { job, answers, started: false };
+      const queued: QueuedScreenChange = {
+        job,
+        onEvent: options?.onEvent,
+        answers,
+        started: false,
+      };
       if (closed) {
         settleEach(queued, () => ({ outcome: 'cancelled' }));
         return answers.map((answer) => answer.promise);
@@ -723,9 +743,9 @@ export function createScreenChangeQueue({
       if (!queued.started) {
         queued.started = true;
         try {
-          queued.job.onStart?.();
+          queued.onEvent?.({ type: 'started' });
         } catch (error) {
-          // A newer Chart noted by the hook may have replanned this job under a fresh attempt.
+          // A newer Chart noted by the listener may have replanned this job under a fresh attempt.
           if (state.phase === 'planning' && state.planned.queued === queued) {
             const active = state.planned;
             abortPlanning(active);
@@ -736,7 +756,7 @@ export function createScreenChangeQueue({
           }
           continue;
         }
-        // The hook may close the queue, drop the run or note a newer Chart.
+        // The listener may close the queue, drop the run or note a newer Chart.
         if (state.phase !== 'planning' || state.planned !== planned) continue;
       }
       void plan(planned);
@@ -818,6 +838,7 @@ function definedFields<T extends object>(fields: T): Partial<T> {
 
 interface QueuedScreenChange {
   readonly job: ScreenChangeJob;
+  readonly onEvent: ((event: ScreenChangeJobEvent) => void) | undefined;
   readonly answers: readonly DeferredResult[];
   started: boolean;
 }

@@ -29,6 +29,7 @@ import { createOrderedEmitter } from './ordered-emitter.js';
 import {
   createScreenChangeQueue,
   type ScreenChangeJob,
+  type ScreenChangeRequestOptions,
   SCREEN_CHANGE_PLANNING_TIMEOUT_MS,
 } from './screen-change-queue.js';
 import { buildScreenChangeRequest } from './screen-change-request.js';
@@ -2367,19 +2368,32 @@ describe('reply jobs', () => {
   });
 });
 
-describe('start hook', () => {
+describe('started event', () => {
+  test('reaches a listener passed to request when the job starts before request returns', () => {
+    const harness = createHarness();
+    const events: string[] = [];
+    harness.queue.noteChart(monthChart);
+
+    harness.queue.request(screenChange(1), {
+      onEvent: (event) => events.push(event.type),
+    });
+
+    expect(events).toEqual(['started']);
+    expect(harness.planner.calls).toHaveLength(1);
+  });
+
   test('fires once when planning begins and not again when a newer Chart re-plans the job', () => {
     const harness = createHarness();
     const started: string[] = [];
     harness.queue.noteChart(monthChart);
-    harness.queue.request({
-      ...screenChange(1),
-      onStart: () => started.push('first'),
-    });
-    harness.queue.request({
-      ...screenChange(2),
-      onStart: () => started.push('second'),
-    });
+    harness.queue.request(
+      screenChange(1),
+      onStarted(() => started.push('first')),
+    );
+    harness.queue.request(
+      screenChange(2),
+      onStarted(() => started.push('second')),
+    );
 
     expect(started).toEqual(['first']);
     harness.queue.noteChart(weekChart);
@@ -2393,10 +2407,10 @@ describe('start hook', () => {
     const started: string[] = [];
     harness.queue.noteChart(monthChart);
     harness.queue.request(screenChange(1));
-    harness.queue.request({
-      ...screenChange(2),
-      onStart: () => started.push('second'),
-    });
+    harness.queue.request(
+      screenChange(2),
+      onStarted(() => started.push('second')),
+    );
     expect(started).toEqual([]);
 
     harness.planner.respond(0, noScreenChange(monthChart));
@@ -2409,38 +2423,38 @@ describe('start hook', () => {
     const harness = createHarness();
     let started = 0;
 
-    const [answer] = harness.queue.request({
-      ...screenChange(1),
-      onStart: () => {
+    const [answer] = harness.queue.request(
+      screenChange(1),
+      onStarted(() => {
         started += 1;
-      },
-    });
+      }),
+    );
 
     expect((await answer)?.status).toBe('failed');
     expect(started).toBe(0);
   });
 
-  test('a start hook that closes the queue leaves the job cancelled and unplanned', async () => {
+  test('a started listener that closes the queue leaves the job cancelled and unplanned', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
 
-    const [answer] = harness.queue.request({
-      ...screenChange(1),
-      onStart: () => harness.queue.close(),
-    });
+    const [answer] = harness.queue.request(
+      screenChange(1),
+      onStarted(() => harness.queue.close()),
+    );
 
     expect((await answer)?.status).toBe('cancelled');
     expect(harness.planner.calls).toHaveLength(0);
   });
 
-  test('a start hook that drops its own run leaves the job cancelled and plans the next job only', async () => {
+  test('a started listener that drops its own run leaves the job cancelled and plans the next job only', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
 
-    const [answer] = harness.queue.request({
-      ...screenChange(1),
-      onStart: () => harness.queue.dropRun(screenChange(1).runId),
-    });
+    const [answer] = harness.queue.request(
+      screenChange(1),
+      onStarted(() => harness.queue.dropRun(screenChange(1).runId)),
+    );
     harness.queue.request(screenChange(2));
 
     expect((await answer)?.status).toBe('cancelled');
@@ -2448,18 +2462,18 @@ describe('start hook', () => {
     expect(harness.planner.input(0).owner.runId).toBe(screenChange(2).runId);
   });
 
-  test('a start hook that notes a newer Chart plans the job once on that Chart without firing again', () => {
+  test('a started listener that notes a newer Chart plans the job once on that Chart without firing again', () => {
     const harness = createHarness();
     let started = 0;
     harness.queue.noteChart(monthChart);
 
-    harness.queue.request({
-      ...screenChange(1),
-      onStart: () => {
+    harness.queue.request(
+      screenChange(1),
+      onStarted(() => {
         started += 1;
         harness.queue.noteChart(weekChart);
-      },
-    });
+      }),
+    );
 
     expect(started).toBe(1);
     expect(harness.planner.calls).toHaveLength(1);
@@ -2468,16 +2482,16 @@ describe('start hook', () => {
     );
   });
 
-  test('a start hook that throws fails the job with internal_error without planning it, and the next job plans', async () => {
+  test('a started listener that throws fails the job with internal_error without planning it, and the next job plans', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
 
-    const answers = harness.queue.request({
-      ...replyJob(1),
-      onStart: () => {
+    const answers = harness.queue.request(
+      replyJob(1),
+      onStarted(() => {
         throw new TypeError(ERROR_SENTINEL);
-      },
-    });
+      }),
+    );
     harness.queue.request(screenChange(2));
 
     expect(answers).toHaveLength(1);
@@ -2497,17 +2511,17 @@ describe('start hook', () => {
     expect(JSON.stringify(harness.logs)).not.toContain(ERROR_SENTINEL);
   });
 
-  test('a start hook that notes a newer Chart and then throws fails the job with internal_error and aborts the replan', async () => {
+  test('a started listener that notes a newer Chart and then throws fails the job with internal_error and aborts the replan', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
 
-    const [answer] = harness.queue.request({
-      ...screenChange(1),
-      onStart: () => {
+    const [answer] = harness.queue.request(
+      screenChange(1),
+      onStarted(() => {
         harness.queue.noteChart(weekChart);
         throw new TypeError(ERROR_SENTINEL);
-      },
-    });
+      }),
+    );
     harness.queue.request(screenChange(2));
 
     expect((await answer)?.status).toBe('failed');
@@ -2752,6 +2766,14 @@ function partialClarification(): PlanOutcome {
 
 function replyJob(index: number, run = index, goals = 1): ScreenChangeJob {
   return { ...screenChange(index, run, goals), reply: true };
+}
+
+function onStarted(listener: () => void): ScreenChangeRequestOptions {
+  return {
+    onEvent: (event) => {
+      if (event.type === 'started') listener();
+    },
+  };
 }
 
 function withoutTurn(job: ScreenChangeJob): ScreenChangeJob {
