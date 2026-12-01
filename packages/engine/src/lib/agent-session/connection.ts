@@ -1,4 +1,5 @@
 import {
+  AGENT_WIRE_VERSION,
   type AgentEvent,
   type AgentUiAppliedInput,
   type AgentUtteranceInput,
@@ -118,7 +119,10 @@ export interface AgentConnection {
    * utterance that started on either route and one `injection` per injected
    * assistant message, within the transcript bound. Empty until an utterance
    * starts or an assistant message is added, and after `close()`. Never
-   * carries tool payloads, identity or Instance content.
+   * carries tool payloads, identity or Instance content. Every recording
+   * that changes an entry also sends that entry, as it now stands, as a
+   * `history` event: the user input when a run starts, each reply delta,
+   * a closing message, a UI change line and an injected message.
    */
   getHistory(): Promise<readonly SessionHistoryEntry[]>;
   /**
@@ -210,6 +214,11 @@ export function createAgentConnection(
   const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
   const wallClock = options.wallClock ?? Date.now;
   const transcript = createTranscript({ maxChars: TRANSCRIPT_MAX_CHARS });
+  const stopHistoryEvents = transcript.onHistoryChange((key) => {
+    const entry = transcript.readHistoryEntry(options.sessionId, key);
+    if (entry !== undefined)
+      events.emit({ type: 'history', version: AGENT_WIRE_VERSION, entry });
+  });
   const screenChanges = createScreenChangeQueue({
     planner,
     events,
@@ -269,6 +278,7 @@ export function createAgentConnection(
     },
     close() {
       if (controller.signal.aborted) return;
+      stopHistoryEvents();
       events.close();
       controller.abort();
       runs.close();

@@ -119,7 +119,27 @@ export interface Transcript {
    * per injected message.
    */
   readHistory(sessionId: SessionId): SessionHistoryEntry[];
+  /**
+   * Calls `listener` right after a recording changes what a history entry
+   * shows: a user input, reply text, a closing message, a UI change note or
+   * an injected message. Returns a function that stops the calls.
+   */
+  onHistoryChange(listener: (key: HistoryEntryKey) => void): () => void;
+  /**
+   * Projects the one history entry `key` names, as {@link readHistory}
+   * would show it. Undefined when the entry is not retained or its run
+   * recorded no user input.
+   */
+  readHistoryEntry(
+    sessionId: SessionId,
+    key: HistoryEntryKey,
+  ): SessionHistoryEntry | undefined;
 }
+
+/** Names one history entry: the turn of a run, or an injected message. */
+export type HistoryEntryKey =
+  | { readonly kind: 'run'; readonly runId: RunId }
+  | { readonly kind: 'injection'; readonly messageId: MessageId };
 
 /** How a run ended, as a {@link Transcript} records it. */
 export type TranscriptRunEnding =
@@ -199,6 +219,10 @@ export function createTranscript({
   const screenNoteListeners = new Set<
     (runId: RunId, turnId: string, text: string) => void
   >();
+  const historyListeners = new Set<(key: HistoryEntryKey) => void>();
+  const historyChanged = (key: HistoryEntryKey) => {
+    for (const listener of historyListeners) listener(key);
+  };
   let totalChars = 0;
   let newestRunId: RunId | undefined;
   let newestInjectionId: MessageId | undefined;
@@ -235,6 +259,7 @@ export function createTranscript({
       newestRunId = runId;
       newestInjectionId = undefined;
       append({ kind: 'user_input', runId, inputId, text, timestamp });
+      historyChanged({ kind: 'run', runId });
     },
     recordMessage(runId, turnId, text) {
       if (text.length === 0) return;
@@ -244,9 +269,10 @@ export function createTranscript({
         open.text += text;
         totalChars += text.length;
         evictOldestGroups();
-        return;
+      } else {
+        append({ kind: 'reply_text', runId, turnId, text });
       }
-      append({ kind: 'reply_text', runId, turnId, text });
+      historyChanged({ kind: 'run', runId });
     },
     recordToolCall(runId, callId, name, args) {
       append({
@@ -290,9 +316,11 @@ export function createTranscript({
         ...(turnId === undefined ? {} : { turnId }),
         text,
       });
+      historyChanged({ kind: 'run', runId });
     },
     recordClosingMessage(runId, text) {
       append({ kind: 'closing_message', runId, text });
+      historyChanged({ kind: 'run', runId });
     },
     recordEnding(runId, ending) {
       const line = describeEnding(runId, ending, runsWithReplyText.has(runId));
@@ -306,10 +334,26 @@ export function createTranscript({
       injectedIds.add(id);
       newestInjectionId = id;
       append({ kind: 'injected_message', messageId: id, content, timestamp });
+      historyChanged({ kind: 'injection', messageId: id });
       return 'inserted';
     },
     readHistory(sessionId) {
       return projectTranscriptHistory(entries, sessionId);
+    },
+    onHistoryChange(listener) {
+      historyListeners.add(listener);
+      return () => {
+        historyListeners.delete(listener);
+      };
+    },
+    readHistoryEntry(sessionId, key) {
+      const owned = entries.filter((entry) =>
+        key.kind === 'run'
+          ? entry.kind !== 'injected_message' && entry.runId === key.runId
+          : entry.kind === 'injected_message' &&
+            entry.messageId === key.messageId,
+      );
+      return projectTranscriptHistory(owned, sessionId)[0];
     },
     renderPriorMessages() {
       const messages: ModelMessage<string>[] = [];

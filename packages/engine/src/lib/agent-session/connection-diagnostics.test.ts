@@ -1015,9 +1015,11 @@ describe('agent run diagnostics', () => {
     expect(received.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'started',
       'tool_call',
       'tool_result',
+      'history',
       'message',
       'finished',
     ]);

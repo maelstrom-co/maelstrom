@@ -88,9 +88,11 @@ const CLARIFICATION_OPTION_SENTINEL = 'clarification-option-sentinel-a24c';
 const SINGLE_TOOL_RUN_WIRE: readonly AgentEvent['type'][] = [
   'placeholder',
   'accepted',
+  'history',
   'started',
   'tool_call',
   'tool_result',
+  'history',
   'message',
   'finished',
 ];
@@ -120,10 +122,13 @@ describe('agent route through the Engine handle', () => {
       expect(session.received.map((event) => event.type)).toEqual([
         'placeholder',
         'accepted',
+        'history',
         'started',
         'tool_call',
         'tool_result',
+        'history',
         'message',
+        'history',
         'message',
         'finished',
       ]);
@@ -133,7 +138,7 @@ describe('agent route through the Engine handle', () => {
         runId,
       });
       expect(runId).not.toBeNull();
-      expect(session.received[3]).toEqual({
+      expect(session.received[4]).toEqual({
         type: 'tool_call',
         version: AGENT_WIRE_VERSION,
         runId,
@@ -141,8 +146,8 @@ describe('agent route through the Engine handle', () => {
         callId: CallId('c1'),
         name: 'latest_order',
       });
-      expect(session.received[3]).not.toHaveProperty('args');
-      expect(session.received[4]).toEqual({
+      expect(session.received[4]).not.toHaveProperty('args');
+      expect(session.received[5]).toEqual({
         type: 'tool_result',
         version: AGENT_WIRE_VERSION,
         runId,
@@ -250,10 +255,13 @@ describe('agent route through the Engine handle', () => {
       expect(session.received.map(typeOf)).toEqual([
         'placeholder',
         'accepted',
+        'history',
         'started',
         'tool_call',
         'ui_change',
+        'history',
         'tool_result',
+        'history',
         'message',
         'finished',
       ]);
@@ -1187,7 +1195,9 @@ describe('agent route through the Engine handle', () => {
       const beforeAcknowledgement = session.received.length;
       await session.connection.send(acknowledgementOf(change, calendarChart()));
       await settle();
-      expect(session.received.slice(beforeAcknowledgement)).toEqual([]);
+      expect(
+        withoutHistoryEvents(session.received.slice(beforeAcknowledgement)),
+      ).toEqual([]);
       releaseLookup.resolve();
       await second;
 
@@ -1287,7 +1297,9 @@ describe('agent route through the Engine handle', () => {
       const beforeAcknowledgement = session.received.length;
       await session.connection.send(acknowledgementOf(change, calendarChart()));
       await settle();
-      expect(session.received.slice(beforeAcknowledgement)).toEqual([]);
+      expect(
+        withoutHistoryEvents(session.received.slice(beforeAcknowledgement)),
+      ).toEqual([]);
       await session.send(utterance('input-2', 'is it there?', calendarChart()));
 
       expect(
@@ -2096,12 +2108,13 @@ describe('agent route through the Engine handle', () => {
       expect(session.received.map((event) => event.type)).toEqual([
         'placeholder',
         'accepted',
+        'history',
         'started',
         'tool_call',
         'placeholder',
         'accepted',
       ]);
-      expect(session.received[5]).toMatchObject({
+      expect(session.received[6]).toMatchObject({
         type: 'accepted',
         disposition: 'agent',
         runId: secondRun,
@@ -2261,10 +2274,12 @@ describe('agent route through the Engine handle', () => {
       expect(session.received.map(typeOf)).toEqual([
         'placeholder',
         'accepted',
+        'history',
         'started',
         'tool_call',
         'error',
         'tool_result',
+        'history',
         'message',
         'finished',
       ]);
@@ -2626,7 +2641,10 @@ describe('agent route through the Engine handle', () => {
       expect(received.map(typeOf)).toEqual([
         'placeholder',
         'accepted',
+        'history',
         'ui_change',
+        'history',
+        'history',
         'message',
         'finished',
       ]);
@@ -2816,6 +2834,83 @@ describe('history through the connection handle', () => {
     expect(SessionHistoryEntryArraySchema.safeParse(history).success).toBe(
       true,
     );
+  });
+
+  test('pushes the turn as a history event at run start, on each reply delta and on its UI change line', async () => {
+    const goal = 'show my last order';
+    const model = scriptedTextAdapter([
+      scriptedToolTurn([changeScreenCall('call-1', goal)], scriptedUsage(1, 1)),
+      scriptedTextTurn(['It is ', 'on screen.'], scriptedUsage(1, 1)),
+    ]);
+    const session = openAgentSession({
+      model: model.adapter,
+      planner: addEventPlanner,
+      wallClock: () => 5,
+    });
+    const turn = (extra: object) => ({
+      type: 'history' as const,
+      version: AGENT_WIRE_VERSION,
+      entry: {
+        kind: 'turn' as const,
+        id: MessageId('input-1'),
+        sessionId,
+        timestamp: 5,
+        userIntent: 'put my last order on screen',
+        ...extra,
+      },
+    });
+
+    const sent = session.send(
+      utterance('input-1', 'put my last order on screen', calendarChart()),
+    );
+    await waitUntil(() => uiChangesOf(session.received).length === 1);
+    expect(session.received.filter(isHistory)).toEqual([turn({})]);
+    const [change] = uiChangesOf(session.received);
+    if (change === undefined) throw new Error('no ui_change');
+    await session.connection.send(acknowledgementOf(change, calendarChart()));
+    await sent;
+
+    expect(session.received.filter(isHistory)).toEqual([
+      turn({}),
+      turn({ uiChange: `applied: "${goal}"` }),
+      turn({ uiChange: `applied: "${goal}"`, assistantMessage: 'It is ' }),
+      turn({
+        uiChange: `applied: "${goal}"`,
+        assistantMessage: 'It is on screen.',
+      }),
+    ]);
+    const types = session.received.map((event) => event.type);
+    expect(types.indexOf('history')).toBeLessThan(types.indexOf('message'));
+  });
+
+  test('pushes an injected assistant message as a history event', async () => {
+    const session = openAgentSession({
+      model: scriptedTextAdapter([]).adapter,
+      planner: addEventPlanner,
+    });
+
+    await session.connection.addAssistantMessage(
+      AssistantInjectionMessage({
+        sessionId,
+        content: 'Welcome back.',
+        id: MessageId('injected-1'),
+        timestamp: 9,
+      }),
+    );
+
+    expect(session.received.filter(isHistory)).toEqual([
+      {
+        type: 'history',
+        version: AGENT_WIRE_VERSION,
+        entry: {
+          kind: 'injection',
+          id: MessageId('injected-1'),
+          sessionId,
+          timestamp: 9,
+          content: 'Welcome back.',
+        },
+      },
+    ]);
   });
 
   test('a change that settles after its run stopped waiting attaches to that earlier run, not the current one', async () => {
@@ -3510,4 +3605,12 @@ function describedIds(snapshot: unknown): unknown[] {
   return (snapshot as { vessels: { vesselId: unknown }[] }).vessels.map(
     (vessel) => vessel.vesselId,
   );
+}
+
+function isHistory(event: AgentEvent): boolean {
+  return event.type === 'history';
+}
+
+function withoutHistoryEvents(events: readonly AgentEvent[]): AgentEvent[] {
+  return events.filter((event) => event.type !== 'history');
 }
