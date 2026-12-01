@@ -11,15 +11,15 @@ const HEALTHY_WEIGHT_SKU = 'DOG-DRY-SUMMIT-HW-30';
 const LEAN_TURKEY_SKU = 'DOG-DRY-NORTHPAW-LEAN-28';
 const LATEST_ORDER_ID = 'ORD-10455';
 
+const LATEST_ORDER_DETAILS: ExpectedPick = {
+  instanceId: 'orders-main',
+  action: 'showOrderDetails',
+  params: { orderId: LATEST_ORDER_ID },
+};
+
 const MOST_RECENT_ORDER: KeepLayoutExpectation = light(
   [{ instanceId: 'orders-main', action: 'showMostRecentOrder' }],
-  [
-    {
-      instanceId: 'orders-main',
-      action: 'showOrderDetails',
-      params: { orderId: LATEST_ORDER_ID },
-    },
-  ],
+  [LATEST_ORDER_DETAILS],
 );
 
 const LOWER_FAT_THAN_USUAL: ExpectedPick = {
@@ -234,6 +234,8 @@ export const LIGHT_TIER_INTENTS: readonly KeepLayoutCase[] = [
         LOWER_FAT_THAN_USUAL,
         { instanceId: 'orders-main', action: 'showMostRecentOrder' },
       ],
+      [LATEST_ORDER_DETAILS, LOWER_FAT_THAN_USUAL],
+      [LOWER_FAT_THAN_USUAL, LATEST_ORDER_DETAILS],
     ),
   },
   {
