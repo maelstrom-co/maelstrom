@@ -128,7 +128,6 @@ export function ShopPage() {
         >
           <ShopOptionSync />
           <ShopWorkspace
-            sessionId={sessionId}
             onRequireKey={requireKey}
             onBlockedSubmit={handleBlockedSubmit}
             onMintError={handleMintError}
@@ -194,7 +193,6 @@ export function ShopPage() {
 }
 
 interface ShopWorkspaceProps {
-  readonly sessionId: SessionId;
   readonly onRequireKey: () => void;
   readonly onBlockedSubmit: () => void;
   readonly onMintError: (message: string) => void;
@@ -207,7 +205,6 @@ interface ShopWorkspaceProps {
 }
 
 function ShopWorkspace({
-  sessionId,
   onRequireKey,
   onBlockedSubmit,
   onMintError,
@@ -311,7 +308,7 @@ function ShopWorkspace({
         >
           <shopM.Chart />
         </div>
-        <ShopHistoryPanel sessionId={sessionId} />
+        <ShopHistoryPanel />
       </main>
 
       <footer className="shop-dock border-t bg-bg-1">

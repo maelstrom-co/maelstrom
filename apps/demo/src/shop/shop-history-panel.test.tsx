@@ -2,14 +2,12 @@
 
 import type { EngineConnector } from '@maelstrom-co/client';
 import {
-  agentAcceptedEvent,
-  agentFinishedEvent,
   createMockAgentConnector,
   type MockAgentConnector,
 } from '@maelstrom-co/client/_testing';
 import {
+  AGENT_WIRE_VERSION,
   MessageId,
-  RunId,
   type SessionHistoryEntry,
   SessionId,
 } from '@maelstrom-co/protocol';
@@ -32,7 +30,7 @@ const m = createMaelstrom({ vessels: [] }).with(shopOrchestrator);
 vi.doMock('./maelstrom', () => ({ shopM: m }));
 
 const { ShopHistoryPanel } = await import('./shop-history-panel');
-const { SHOP_HISTORY_ERROR_COPY } = await import('./use-shop-history');
+const { SHOP_HISTORY_ERROR_COPY } = await import('./shop-history-panel');
 
 const SESSION = SessionId('session-shop');
 
@@ -42,22 +40,20 @@ afterEach(() => {
 });
 
 describe('ShopHistoryPanel', () => {
-  it('shows an empty state, then every turn with its reply, screen note and injected message', async () => {
-    let history: readonly SessionHistoryEntry[] = [];
-    const view = await renderPanel(() => Promise.resolve(history));
+  it('shows an empty state, then the session history and every turn the engine pushes', async () => {
+    const view = await renderPanel(() => Promise.resolve([]));
 
     expect(view.panel().getByText(EMPTY_COPY)).toBeTruthy();
     expect(view.panel().queryByRole('list')).toBeNull();
 
-    history = [
+    view.push(
       turn('input-1', 'show my last order', {
         assistantMessage: 'Here is order ORD-10455.',
         uiChange: 'Showed orders for "show my last order".',
       }),
       injection('note-1', 'Your order ships tomorrow.'),
       turn('input-2', 'never mind'),
-    ];
-    view.finishRun(RunId('run-1'));
+    );
 
     await waitFor(() => {
       expect(view.panel().getAllByRole('listitem')).toHaveLength(3);
@@ -78,48 +74,53 @@ describe('ShopHistoryPanel', () => {
     ).toBeTruthy();
   });
 
-  it('shows a voice turn exactly like a typed one once its run finishes', async () => {
-    const history: SessionHistoryEntry[] = [];
-    const getHistory = vi.fn(() => Promise.resolve([...history]));
+  it('lists the turns the session already has when it connects', async () => {
+    const getHistory = vi.fn(() =>
+      Promise.resolve([turn('input-1', 'show my orders')]),
+    );
     const view = await renderPanel(getHistory);
+
+    await waitFor(() => {
+      expect(view.panel().getAllByRole('listitem')).toHaveLength(1);
+    });
+    expect(getHistory).toHaveBeenCalledWith(SESSION);
+  });
+
+  it('shows typed and voice input when the run starts and the reply while it streams', async () => {
+    const view = await renderPanel(() => Promise.resolve([]));
 
     for (const [index, source] of (['text', 'voice'] as const).entries()) {
       const text = `show order ${index}`;
       const inputId = await view.send(text, source);
       expect(view.agent.inputs.at(-1)).toMatchObject({ source, text });
-      history.push(
-        turn(inputId, text, {
-          assistantMessage: `Order ${index} is on screen.`,
-          uiChange: `Showed orders for "${text}".`,
-        }),
-      );
-      const runId = RunId(`run-${index}`);
-      act(() => {
-        view.agent.emit(agentAcceptedEvent(inputId, runId));
-      });
-      view.finishRun(runId);
-    }
 
-    await waitFor(() => {
-      expect(view.panel().getAllByRole('listitem')).toHaveLength(2);
-    });
-    const [typed, spoken] = view.panel().getAllByRole('listitem');
-    expect(lines(spoken)).toEqual([
-      ['user', 'Youshow order 1'],
-      ['assistant', 'AssistantOrder 1 is on screen.'],
-      ['screen', 'ScreenShowed orders for "show order 1".'],
-    ]);
-    expect(lines(typed)).toEqual([
-      ['user', 'Youshow order 0'],
-      ['assistant', 'AssistantOrder 0 is on screen.'],
-      ['screen', 'ScreenShowed orders for "show order 0".'],
-    ]);
-    expect(getHistory).toHaveBeenLastCalledWith(SESSION);
+      view.push(turn(inputId, text));
+      await waitFor(() => {
+        expect(view.panel().getAllByRole('listitem')).toHaveLength(index + 1);
+      });
+      expect(lines(view.panel().getAllByRole('listitem').at(-1))).toEqual([
+        ['user', `You${text}`],
+      ]);
+
+      view.push(turn(inputId, text, { assistantMessage: `Order ${index}` }));
+      await waitFor(() => {
+        expect(view.panel().getByText(`Order ${index}`)).toBeTruthy();
+      });
+      view.push(
+        turn(inputId, text, { assistantMessage: `Order ${index} is shown.` }),
+      );
+      await waitFor(() => {
+        expect(lines(view.panel().getAllByRole('listitem').at(-1))).toEqual([
+          ['user', `You${text}`],
+          ['assistant', `AssistantOrder ${index} is shown.`],
+        ]);
+      });
+    }
+    expect(view.panel().getAllByRole('listitem')).toHaveLength(2);
   });
 
   it('leaves out the user line of a turn without input and hides a turn with nothing to show', async () => {
-    let history: readonly SessionHistoryEntry[] = [turn('layout-1', '')];
-    const getHistory = vi.fn(() => Promise.resolve(history));
+    const getHistory = vi.fn(() => Promise.resolve([turn('layout-1', '')]));
     const view = await renderPanel(getHistory);
 
     await waitFor(() => {
@@ -129,11 +130,7 @@ describe('ShopHistoryPanel', () => {
     expect(view.panel().getByText(EMPTY_COPY)).toBeTruthy();
     expect(view.panel().queryByRole('list')).toBeNull();
 
-    history = [
-      turn('layout-1', ''),
-      turn('layout-2', '', { uiChange: 'Rearranged the screen.' }),
-    ];
-    view.finishRun(RunId('run-1'));
+    view.push(turn('layout-2', '', { uiChange: 'Rearranged the screen.' }));
 
     await waitFor(() => {
       expect(view.panel().getAllByRole('listitem')).toHaveLength(1);
@@ -142,44 +139,30 @@ describe('ShopHistoryPanel', () => {
     expect(lines(item)).toEqual([['screen', 'ScreenRearranged the screen.']]);
   });
 
-  it('shows the error beside the earlier turns when a refresh fails, and clears it on the next success', async () => {
+  it('shows the error when the history read fails and still lists pushed turns', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const getHistory = vi
-      .fn<EngineConnector['getHistory']>()
-      .mockResolvedValueOnce([turn('input-1', 'show my orders')])
-      .mockRejectedValueOnce(new Error('history unavailable'))
-      .mockResolvedValueOnce([
-        turn('input-1', 'show my orders'),
-        turn('input-2', 'show my cart'),
-      ]);
-    const view = await renderPanel(getHistory);
-    await waitFor(() => {
-      expect(view.panel().getAllByRole('listitem')).toHaveLength(1);
-    });
-
-    view.finishRun(RunId('run-1'));
+    const view = await renderPanel(() =>
+      Promise.reject(new Error('history unavailable')),
+    );
 
     await waitFor(() => {
       expect(view.panel().getByRole('alert').textContent).toBe(
         SHOP_HISTORY_ERROR_COPY,
       );
     });
-    const [kept] = view.panel().getAllByRole('listitem');
-    expect(lines(kept)).toEqual([['user', 'Youshow my orders']]);
 
-    view.finishRun(RunId('run-2'));
+    view.push(turn('input-1', 'show my orders'));
 
     await waitFor(() => {
-      expect(view.panel().getAllByRole('listitem')).toHaveLength(2);
+      expect(view.panel().getAllByRole('listitem')).toHaveLength(1);
     });
-    expect(view.panel().queryByRole('alert')).toBeNull();
+    expect(view.panel().getByRole('alert')).toBeTruthy();
   });
 
   it('follows the newest turn while the reader is at the bottom and stays put once they scroll up', async () => {
-    let history: readonly SessionHistoryEntry[] = [
-      turn('input-1', 'show my orders'),
-    ];
-    const view = await renderPanel(() => Promise.resolve(history));
+    const view = await renderPanel(() =>
+      Promise.resolve([turn('input-1', 'show my orders')]),
+    );
     await waitFor(() => {
       expect(view.panel().getAllByRole('listitem')).toHaveLength(1);
     });
@@ -196,9 +179,8 @@ describe('ShopHistoryPanel', () => {
     list.scrollTop = 300;
     fireEvent.scroll(list);
 
-    history = [...history, turn('input-2', 'show my cart')];
     scrollHeight = 520;
-    view.finishRun(RunId('run-1'));
+    view.push(turn('input-2', 'show my cart'));
     await waitFor(() => {
       expect(view.panel().getAllByRole('listitem')).toHaveLength(2);
     });
@@ -206,9 +188,8 @@ describe('ShopHistoryPanel', () => {
 
     list.scrollTop = 0;
     fireEvent.scroll(list);
-    history = [...history, turn('input-3', 'show the catalog')];
     scrollHeight = 640;
-    view.finishRun(RunId('run-2'));
+    view.push(turn('input-3', 'show the catalog'));
     await waitFor(() => {
       expect(view.panel().getAllByRole('listitem')).toHaveLength(3);
     });
@@ -216,10 +197,9 @@ describe('ShopHistoryPanel', () => {
   });
 
   it('follows a reply that fills in a turn already on screen', async () => {
-    let history: readonly SessionHistoryEntry[] = [
-      turn('input-1', 'show my orders'),
-    ];
-    const view = await renderPanel(() => Promise.resolve(history));
+    const view = await renderPanel(() =>
+      Promise.resolve([turn('input-1', 'show my orders')]),
+    );
     await waitFor(() => {
       expect(view.panel().getAllByRole('listitem')).toHaveLength(1);
     });
@@ -236,13 +216,12 @@ describe('ShopHistoryPanel', () => {
     list.scrollTop = 300;
     fireEvent.scroll(list);
 
-    history = [
+    scrollHeight = 460;
+    view.push(
       turn('input-1', 'show my orders', {
         assistantMessage: 'Here are your orders.',
       }),
-    ];
-    scrollHeight = 460;
-    view.finishRun(RunId('run-1'));
+    );
     await waitFor(() => {
       expect(view.panel().getByText('Here are your orders.')).toBeTruthy();
     });
@@ -255,7 +234,7 @@ const EMPTY_COPY = 'Ask for something to start the conversation.';
 async function renderPanel(getHistory: EngineConnector['getHistory']): Promise<{
   agent: MockAgentConnector;
   panel: () => ReturnType<typeof within>;
-  finishRun: (runId: RunId) => void;
+  push: (...entries: SessionHistoryEntry[]) => void;
   send: (text: string, source: 'text' | 'voice') => Promise<MessageId>;
 }> {
   const agent = createMockAgentConnector({ getHistory });
@@ -271,7 +250,7 @@ async function renderPanel(getHistory: EngineConnector['getHistory']): Promise<{
   const view = render(
     <m.Provider connector={agent.connector} sessionId={SESSION}>
       <SendProbe />
-      <ShopHistoryPanel sessionId={SESSION} />
+      <ShopHistoryPanel />
     </m.Provider>,
   );
   await waitFor(() => {
@@ -281,9 +260,10 @@ async function renderPanel(getHistory: EngineConnector['getHistory']): Promise<{
   return {
     agent,
     panel: () => within(view.getByTestId('shop-history')),
-    finishRun(runId) {
+    push(...entries) {
       act(() => {
-        agent.emit(agentFinishedEvent(runId, { reply: 'Done.' }));
+        for (const entry of entries)
+          agent.emit({ type: 'history', version: AGENT_WIRE_VERSION, entry });
       });
     },
     async send(text, source) {
@@ -299,7 +279,7 @@ async function renderPanel(getHistory: EngineConnector['getHistory']): Promise<{
 }
 
 function turn(
-  id: string,
+  id: string | MessageId,
   userIntent: string,
   extra: { assistantMessage?: string; uiChange?: string } = {},
 ): SessionHistoryEntry {

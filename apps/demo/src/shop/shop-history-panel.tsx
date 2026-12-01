@@ -1,19 +1,27 @@
-import type { SessionHistoryEntry, SessionId } from '@maelstrom-co/protocol';
+import type { SessionHistoryEntry } from '@maelstrom-co/protocol';
+import { useStore } from '@tanstack/react-store';
 import { useLayoutEffect, useRef } from 'react';
 
-import { useShopHistory } from './use-shop-history';
+import { shopM } from './maelstrom';
+
+/** Shown when the history read fails. Turns the engine pushes still appear. */
+export const SHOP_HISTORY_ERROR_COPY = 'Could not load the conversation.';
 
 /**
- * Lists the shop conversation as of the newest history read, typed and voice
- * turns alike: each request, the assistant reply, the screen change it caused
- * and any assistant message stored in the session.
+ * Lists the shop conversation live, typed and voice turns alike: each request
+ * as soon as its run starts, the assistant reply as it streams, the screen
+ * change it caused and any assistant message stored in the session.
  */
-export function ShopHistoryPanel({
-  sessionId,
-}: {
-  readonly sessionId: SessionId;
-}) {
-  const { entries, error } = useShopHistory(sessionId);
+export function ShopHistoryPanel() {
+  const orchestrator = shopM.useShopOrchestrator();
+  const entries = useStore(
+    orchestrator.agent.history,
+    (state) => state.entries,
+  );
+  const failed = useStore(
+    orchestrator.agent.history,
+    (state) => state.status === 'error',
+  );
   const visibleEntries = entries.filter(hasVisibleLine);
   const listRef = useRef<HTMLOListElement>(null);
   const followNewestRef = useRef(true);
@@ -32,9 +40,9 @@ export function ShopHistoryPanel({
       <h2 id="shop-history-heading" className="shop-history-heading">
         Conversation
       </h2>
-      {error !== null && (
+      {failed && (
         <p className="shop-history-error" role="alert">
-          {error}
+          {SHOP_HISTORY_ERROR_COPY}
         </p>
       )}
       {visibleEntries.length === 0 ? (

@@ -478,7 +478,7 @@ describe('ShopPage chrome', () => {
     expect(seededLayouts.at(-1)?.tree[0]).toBe('V');
   });
 
-  it('lists a finished turn in the conversation panel, read for the session the connector was made for', async () => {
+  it('lists a turn in the conversation panel as soon as the engine pushes it, read for the session the connector was made for', async () => {
     const h = await renderShop();
     const sessionId = connectorSessionIds.at(-1);
     if (sessionId === undefined) throw new Error('expected a connector');
@@ -486,26 +486,18 @@ describe('ShopPage chrome', () => {
     await h.send();
     const [inputId] = h.engine.inputIds();
     if (inputId === undefined) throw new Error('expected a sent input');
-    const runId = RunId('run-history');
-    h.engine.setHistory([
-      {
-        kind: 'turn',
-        id: inputId,
-        sessionId,
-        timestamp: 1,
-        userIntent: 'show my orders',
-        assistantMessage: 'Here are your orders.',
-      },
-    ]);
+    const turn = {
+      kind: 'turn',
+      id: inputId,
+      sessionId,
+      timestamp: 1,
+      userIntent: 'show my orders',
+    } as const;
 
-    await h.engine.emit(accepted(inputId, runId), {
-      type: 'finished',
+    await h.engine.emit({
+      type: 'history',
       version: AGENT_WIRE_VERSION,
-      runId,
-      ok: true,
-      reason: 'completed',
-      reply: 'Here are your orders.',
-      metrics: NO_METRICS,
+      entry: turn,
     });
 
     const panel = within(
@@ -515,7 +507,17 @@ describe('ShopPage chrome', () => {
       expect(panel.getAllByRole('listitem')).toHaveLength(1);
     });
     expect(panel.getByText('show my orders')).toBeTruthy();
-    expect(h.engine.historyReads()).toEqual([sessionId, sessionId]);
+
+    await h.engine.emit({
+      type: 'history',
+      version: AGENT_WIRE_VERSION,
+      entry: { ...turn, assistantMessage: 'Here are your orders.' },
+    });
+
+    await waitFor(() => {
+      expect(panel.getByText('Here are your orders.')).toBeTruthy();
+    });
+    expect(h.engine.historyReads()).toEqual([sessionId]);
   });
 
   it('offers only GPT-Live and OpenAI Realtime in the voice picker', async () => {
