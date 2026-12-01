@@ -677,6 +677,42 @@ describe('jevKeepLayoutPlanner', () => {
       );
     });
 
+    test('a referent an earlier step bound is asked again for a later step', async () => {
+      const request = makeRequest([
+        {
+          type: 'user_intent',
+          intent: 'add a task buy milk, then add a task buy eggs',
+          referents: { title: 'buy milk' },
+        },
+      ] as UpdateReason[]);
+      const { result, calls } = await plan(request, (payload, call) => {
+        const action = optionContaining(payload, 'action', ADD_TASK);
+        if (call === 0)
+          return {
+            choices: { action, [`${action}/urgent`]: 'omit' },
+            nouls: { more_steps: 0.9 },
+          };
+        return { choices: pickAddTask(payload, '"buy eggs"') };
+      });
+
+      const addTask = optionContaining(calls[1] as Payload, 'action', ADD_TASK);
+      expect(Object.keys(calls[1]?.questions ?? {})).toContain(
+        `${addTask}/title`,
+      );
+      expect(shipped(result).executionPlan).toEqual([
+        {
+          instanceId: 'tasks-main',
+          action: 'addTask',
+          paramsJson: JSON.stringify({ title: 'buy milk' }),
+        },
+        {
+          instanceId: 'tasks-main',
+          action: 'addTask',
+          paramsJson: JSON.stringify({ title: 'buy eggs' }),
+        },
+      ]);
+    });
+
     describe('after an earlier step with effect any', () => {
       const CHECK_TASK = 'tasks-main, currently list: checkTask.';
       const addThenCheck: Script = (payload, call) => {
@@ -712,25 +748,37 @@ describe('jevKeepLayoutPlanner', () => {
       });
 
       test('a step binding a referent checked against the store snapshot defers', async () => {
-        const request = makeRequest([
-          {
-            type: 'user_intent',
-            intent: 'add a task buy milk, then tick it off',
-            referents: { title: 'Buy milk' },
-          },
-        ] as UpdateReason[]);
+        const showWeekAny = vessels.map((vessel) =>
+          vessel.id === 'calendar'
+            ? withEffect(vessel, 'showWeek', 'any')
+            : vessel,
+        );
+        const request = makeRequest(
+          [
+            {
+              type: 'user_intent',
+              intent: 'show the week, then tick off buy milk',
+              referents: { title: 'Buy milk' },
+            },
+          ] as UpdateReason[],
+          { vessels: showWeekAny },
+        );
         const deferral = await expectDeferral(
           request,
           'parameter_missing',
           2,
           (payload, call) => {
-            if (call === 0) {
-              const action = optionContaining(payload, 'action', ADD_TASK);
+            if (call === 0)
               return {
-                choices: { action, [`${action}/urgent`]: 'omit' },
+                choices: {
+                  action: optionContaining(
+                    payload,
+                    'action',
+                    'calendar-main, currently month: showWeek.',
+                  ),
+                },
                 nouls: { more_steps: 0.9 },
               };
-            }
             return {
               choices: {
                 action: optionContaining(payload, 'action', CHECK_TASK),
@@ -1075,6 +1123,55 @@ describe('jevKeepLayoutPlanner', () => {
       expect(response.userMessage).toBe('Done.');
     });
 
+    test('a continued plan ships both Actions on the unchanged layout without the fallback', async () => {
+      const request = makeRequest([
+        {
+          type: 'user_intent',
+          intent: 'show the week, then add standup at 9:00',
+          referents: { title: 'Standup', time: '9:00' },
+        },
+      ] as UpdateReason[]);
+      const { result, fallbackInputs } = await engineRun(
+        request,
+        (payload, call) =>
+          call === 0
+            ? {
+                choices: {
+                  action: optionContaining(
+                    payload,
+                    'action',
+                    'calendar-main, currently month: showWeek.',
+                  ),
+                },
+                nouls: { more_steps: 0.9 },
+              }
+            : {
+                choices: {
+                  action: optionContaining(
+                    payload,
+                    'action',
+                    'calendar-main, currently week: addEvent.',
+                  ),
+                },
+              },
+      );
+
+      expect(fallbackInputs).toHaveLength(0);
+      const response = engineResponse(result);
+      expect(response.executionPlan).toEqual([
+        { instanceId: 'calendar-main', action: 'showWeek' },
+        {
+          instanceId: 'calendar-main',
+          action: 'addEvent',
+          params: { title: 'Standup', time: '9:00' },
+        },
+      ]);
+      const calendar = response.layout?.instances?.find(
+        (instance) => instance.instanceId === 'calendar-main',
+      );
+      expect(calendar?.variant).toBe('month');
+    });
+
     test('a deferred request reaches the fallback with its code recorded', async () => {
       const { result, fallbackInputs, events } = await engineRun(
         makeRequest('make the calendar bigger'),
@@ -1334,5 +1431,11 @@ function engineResponse(result: unknown) {
   return plain(value.value.response) as {
     readonly userMessage?: string;
     readonly executionPlan: readonly unknown[];
+    readonly layout?: {
+      readonly instances?: readonly {
+        readonly instanceId: string;
+        readonly variant?: string;
+      }[];
+    };
   };
 }

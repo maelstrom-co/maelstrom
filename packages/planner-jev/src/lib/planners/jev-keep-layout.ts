@@ -268,20 +268,29 @@ async function planKeepingLayout(
       instance.variant,
     ]),
   );
-  if (actionOptions(scene, variants).length === 0)
+  if (actionOptions(scene, variants, new Set()).length === 0)
     return keepLayoutDeferral('no_visible_actions');
 
   const picks: KeepLayoutPick[] = [];
   let lastChanged: InstanceId | undefined;
   let afterStateChange = false;
+  const boundReferents = new Set<string>();
   for (let extraCalls = 0; ; extraCalls += 1) {
-    const step = await planStep(scene, variants, picks, afterStateChange);
+    const step = await planStep(
+      scene,
+      variants,
+      picks,
+      afterStateChange,
+      boundReferents,
+    );
     if (isErr(step)) return step;
-    const { pick, transitionsTo, changesState, moreSteps } = step.value;
+    const { pick, transitionsTo, changesState, referents, moreSteps } =
+      step.value;
     if (!pick) break;
     picks.push(pick);
     turn.picks = [...picks];
     afterStateChange ||= changesState === true;
+    for (const name of referents ?? []) boundReferents.add(name);
     if (transitionsTo) {
       variants.set(pick.instanceId, transitionsTo);
       lastChanged = pick.instanceId;
@@ -333,6 +342,7 @@ interface StepOutcome {
   readonly pick?: KeepLayoutPick;
   readonly transitionsTo?: VariantName;
   readonly changesState?: boolean;
+  readonly referents?: readonly string[];
   readonly moreSteps: boolean;
 }
 
@@ -341,11 +351,12 @@ async function planStep(
   variants: ReadonlyMap<InstanceId, VariantName>,
   planned: readonly KeepLayoutPick[],
   afterStateChange: boolean,
+  boundReferents: ReadonlySet<string>,
 ): Promise<Result<StepOutcome, Deferred | CancellationError>> {
   const { input, reason, layout, visible } = scene;
   const { request } = input;
   const continuing = planned.length > 0;
-  const options = actionOptions(scene, variants);
+  const options = actionOptions(scene, variants, boundReferents);
   const questions: Record<string, Question> = {
     ...(!continuing && { [SCREEN_QUESTION]: SCREEN }),
     [ACTION_QUESTION]: actionQuestion(options, continuing),
@@ -435,6 +446,7 @@ async function planStep(
       transitionsTo: option.definition.transitionsTo,
     }),
     changesState: (option.definition.effect ?? 'any') === 'any',
+    referents: Object.keys(option.referentValues),
     moreSteps: isYes(moreSteps),
   });
 }
@@ -442,6 +454,7 @@ async function planStep(
 function actionOptions(
   scene: Scene,
   variants: ReadonlyMap<InstanceId, VariantName>,
+  boundReferents: ReadonlySet<string>,
 ): ActionOption[] {
   const { input, ctx, reason, visible } = scene;
   const { request } = input;
@@ -461,6 +474,7 @@ function actionOptions(
       const key = `a${options.length}`;
       const parameters = definition.parameters ?? [];
       const referents = parameters.flatMap((parameter) => {
+        if (boundReferents.has(parameter.name)) return [];
         const referent = referentValue(parameter, reason, snapshot);
         return referent === undefined ? [] : [{ parameter, ...referent }];
       });
