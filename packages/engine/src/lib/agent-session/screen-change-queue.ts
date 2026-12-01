@@ -69,6 +69,15 @@ export interface ScreenChangeJob {
    * unconfirmed carries `screenUnconfirmed`.
    */
   readonly reply?: true;
+  /**
+   * Called once with the job's results, in goal order, right after its goals
+   * settle and before the next Screen Change starts, so the next job's
+   * `started` event comes after it. Also called for a job that never started,
+   * such as one cancelled while queued or failed because no Chart is known.
+   * Never called once the queue closed. A hook that throws is logged and the
+   * next Screen Change still starts.
+   */
+  readonly onSettled?: (results: readonly ScreenChangeResult[]) => void;
 }
 
 /** One lifecycle event of a Screen Change job, delivered synchronously. */
@@ -447,7 +456,8 @@ export function createScreenChangeQueue({
    * Settles every goal of a Screen Change once. A goal whose change went out
    * records a UI change note. When the run stopped waiting and the job
    * belongs to a model turn, the outcome also becomes a Screen Note, unless
-   * `live` says the run's calls still receive it.
+   * `live` says the run's calls still receive it. The job's settled hook
+   * then receives every result.
    */
   function settleEach(
     queued: QueuedScreenChange,
@@ -455,8 +465,10 @@ export function createScreenChangeQueue({
     { live = false }: { readonly live?: boolean } = {},
   ) {
     const { job } = queued;
+    const results: ScreenChangeResult[] = [];
     for (const [index, goal] of job.goals.entries()) {
       const result = resultOf(goal, settlementOf(goal), job.reply === true);
+      results.push(result);
       queued.answers[index]?.resolve(result);
       if (closed) continue;
       diagnostics.run(
@@ -487,6 +499,18 @@ export function createScreenChangeQueue({
           job.turnId,
           describeLateScreenChange(result.summary),
         );
+    }
+    // An observer may have closed the queue.
+    if (closed || job.onSettled === undefined) return;
+    try {
+      job.onSettled(results);
+    } catch (error) {
+      // Only the error's name: its message may carry model text.
+      logger.warn('Screen Change settled hook failed', {
+        runId: job.runId,
+        ...turnIdOf(job),
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
     }
   }
 

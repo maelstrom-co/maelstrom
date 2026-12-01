@@ -337,6 +337,13 @@ describe('createScreenChangeQueue', () => {
       },
     ]);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual(
+      [1, 2].map((goal) => ({
+        runId: RunId('run-1'),
+        turnId: 'run-1:turn-1',
+        text: `failed (some steps did not run): "Show order 1.${goal}"`,
+      })),
+    );
     expect(
       JSON.stringify(harness.observed.map((entry) => entry.metadata)),
     ).not.toContain('browser failure detail');
@@ -588,6 +595,7 @@ describe('createScreenChangeQueue', () => {
         },
       ]);
       expect(harness.notes).toEqual([]);
+      expect(harness.uiChangeNotes).toEqual([]);
       expect(
         harness
           .observedFor(screenChange(1).runId)
@@ -763,6 +771,7 @@ describe('createScreenChangeQueue', () => {
     expect(harness.received).toEqual([]);
     expect(harness.observed).toHaveLength(observedBeforeClose);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
   });
 
   test('logs a thrown Planner call once with its error name but without its message', async () => {
@@ -857,6 +866,7 @@ describe('createScreenChangeQueue', () => {
     ]);
     expect(harness.received).toEqual([]);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
     expect(
       harness
         .observedFor(screenChange(1).runId)
@@ -1098,6 +1108,7 @@ describe('createScreenChangeQueue', () => {
       expect(harness.received).toEqual([]);
       expect(harness.observed).toHaveLength(observedBeforeClose);
       expect(harness.notes).toEqual([]);
+      expect(harness.uiChangeNotes).toEqual([]);
     },
   );
 
@@ -1116,6 +1127,7 @@ describe('createScreenChangeQueue', () => {
       changeId: change.changeId,
     });
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
   });
 
   test('close from inside the acknowledgement timeout error listener answers the goals cancelled with the change id', async () => {
@@ -1136,6 +1148,7 @@ describe('createScreenChangeQueue', () => {
       summary: 'cancelled: "Show order 1.1"',
       changeId: change.changeId,
     });
+    expect(harness.uiChangeNotes).toEqual([]);
   });
 
   test('close while a Screen Change is planning answers cancelled without a change id', async () => {
@@ -1303,6 +1316,7 @@ describe('createScreenChangeQueue', () => {
     });
     expect(uiChangesIn(harness.received)).toEqual([]);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
     expect(harness.planner.calls).toHaveLength(2);
   });
 
@@ -1328,6 +1342,7 @@ describe('createScreenChangeQueue', () => {
       ['applied', 'applied'],
     );
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
   });
 
   test('close resolves idle waiters and ignores a later dropRun', async () => {
@@ -1347,6 +1362,7 @@ describe('createScreenChangeQueue', () => {
       await trackSettled(harness.queue.whenIdle()).promise,
     ).toBeUndefined();
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
     expect(harness.observed).toHaveLength(observedBeforeClose);
   });
 
@@ -1429,6 +1445,7 @@ describe('createScreenChangeQueue', () => {
       { status: 'cancelled', summary: 'cancelled: "Show order 3.1"' },
     ]);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
     expect(
       harness.observed.filter(
         ({ kind }) => kind !== 'engine.agent.screen_change.requested',
@@ -1614,6 +1631,7 @@ describe('createScreenChangeQueue', () => {
     expect(harness.planner.calls).toHaveLength(1);
     expect(harness.errors()).toEqual([]);
     expect(harness.notes).toEqual([]);
+    expect(harness.uiChangeNotes).toEqual([]);
   });
 
   test('a Screen Change requested from inside the error listener of a failed Screen Change is planned and keeps whenIdle waiting', async () => {
@@ -1751,6 +1769,7 @@ describe('createScreenChangeQueue', () => {
 
       expect(harness.errors()).toHaveLength(1);
       expect(harness.notes).toEqual([]);
+      expect(harness.uiChangeNotes).toEqual([]);
       expect([first.settled, second.settled]).toEqual([true, true]);
       expect((await first.promise).status).toBe('cancelled');
       expect((await second.promise).status).toBe('cancelled');
@@ -1824,6 +1843,13 @@ describe('clarification changes and per-goal verdicts', () => {
         onScreen: ['calendar'],
       })),
     );
+    expect(harness.uiChangeNotes).toEqual(
+      [1, 2].map((goal) => ({
+        runId: RunId('run-1'),
+        turnId: 'run-1:turn-1',
+        text: `needs clarification: "Show order 1.${goal}"`,
+      })),
+    );
   });
 
   test('an acknowledgement timeout on a partial clarification without verdicts keeps the question, options and change id and omits onScreen', async () => {
@@ -1847,6 +1873,13 @@ describe('clarification changes and per-goal verdicts', () => {
         changeId: change.changeId,
         question,
         options,
+      })),
+    );
+    expect(harness.uiChangeNotes).toEqual(
+      [1, 2].map((goal) => ({
+        runId: RunId('run-1'),
+        turnId: 'run-1:turn-1',
+        text: `needs clarification: "Show order 1.${goal}"`,
       })),
     );
   });
@@ -2398,6 +2431,13 @@ describe('reply jobs', () => {
       onScreen: ['calendar'],
       code: 'ui_apply_failed',
     });
+    expect(harness.uiChangeNotes).toEqual([
+      {
+        runId: RunId('run-1'),
+        turnId: 'run-1:turn-1',
+        text: 'needs clarification: "Show order 1.1"',
+      },
+    ]);
   });
 
   test('a non-reply job clarification whose partial change is not acknowledged carries no code or reply', async () => {
@@ -2615,6 +2655,183 @@ describe('started event', () => {
     expect(harness.planner.calls).toHaveLength(2);
     expect(harness.planner.input(0).signal.aborted).toBe(true);
     expect(harness.planner.input(1).owner.runId).toBe(screenChange(2).runId);
+  });
+});
+
+describe('settled hook', () => {
+  test.each([
+    {
+      path: 'an acknowledged change',
+      settle: async (harness: Harness) => {
+        harness.planner.respond(0, changeResponse(monthChart));
+        const change = await harness.nextUiChange();
+        harness.queue.acknowledge(
+          applied(change.changeId, weekChart, [{ ok: true }]),
+        );
+      },
+    },
+    {
+      path: 'a plan that changes nothing',
+      settle: async (harness: Harness) => {
+        harness.planner.respond(0, noScreenChange(monthChart));
+        await flushMicrotasks();
+      },
+    },
+    {
+      path: 'a failed Planner call',
+      settle: async (harness: Harness) => {
+        harness.planner.fail(0, providerError('provider down', undefined));
+        await flushMicrotasks();
+      },
+    },
+    {
+      path: 'an acknowledgement timeout',
+      settle: async (harness: Harness) => {
+        harness.planner.respond(0, changeResponse(monthChart));
+        await harness.nextUiChange();
+        harness.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+      },
+    },
+  ])(
+    'fires once with the job results when $path settles it, before the next job starts',
+    async ({ settle }) => {
+      const harness = createHarness();
+      const calls: string[] = [];
+      const settledWith: (readonly ScreenChangeResult[])[] = [];
+      harness.queue.noteChart(monthChart);
+      const answers = harness.queue.request({
+        ...screenChange(1, 1, 2),
+        onSettled: (results) => {
+          calls.push('settled 1');
+          settledWith.push(results);
+        },
+      });
+      harness.queue.request({
+        ...screenChange(2),
+        onStart: () => calls.push('start 2'),
+        onSettled: () => calls.push('settled 2'),
+      });
+
+      await settle(harness);
+      await flushMicrotasks();
+
+      expect(calls).toEqual(['settled 1', 'start 2']);
+      expect(settledWith).toEqual([await Promise.all(answers)]);
+    },
+  );
+
+  test('also fires for a job failed for want of a Chart and for the planning and queued jobs dropRun cancels', async () => {
+    const harness = createHarness();
+    const settled: string[] = [];
+    const job = (index: number, run: number): ScreenChangeJob => ({
+      ...screenChange(index, run),
+      onSettled: (results) =>
+        settled.push(
+          `${index} ${results.map((result) => result.status).join(',')}`,
+        ),
+    });
+
+    harness.queue.request(job(1, 1));
+    harness.queue.noteChart(monthChart);
+    harness.queue.request(job(2, 2));
+    harness.queue.request(job(3, 2));
+    harness.queue.dropRun(screenChange(2, 2).runId);
+    await flushMicrotasks();
+
+    expect(settled).toEqual(['1 failed', '2 cancelled', '3 cancelled']);
+  });
+
+  test('never fires for a job the queue cancels on close or answers after close', async () => {
+    const harness = createHarness();
+    let settled = 0;
+    const onSettled = () => {
+      settled += 1;
+    };
+    harness.queue.noteChart(monthChart);
+    const sent = harness.queue.request({ ...screenChange(1), onSettled });
+    const queued = harness.queue.request({ ...screenChange(2), onSettled });
+    harness.planner.respond(0, changeResponse(monthChart));
+    await harness.nextUiChange();
+
+    harness.queue.close();
+    const afterClose = harness.queue.request({ ...screenChange(3), onSettled });
+
+    expect(
+      (await Promise.all([...sent, ...queued, ...afterClose])).map(
+        (answer) => answer.status,
+      ),
+    ).toEqual(['cancelled', 'cancelled', 'cancelled']);
+    expect(settled).toBe(0);
+  });
+
+  test('never fires when a settled observer closes the queue', async () => {
+    let close = () => {};
+    const harness = createHarness({
+      onRunDiagnostic: (kind) => {
+        if (kind === 'engine.agent.screen_change.settled') close();
+      },
+    });
+    close = () => harness.queue.close();
+    let settled = 0;
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request({
+      ...screenChange(1),
+      onSettled: () => {
+        settled += 1;
+      },
+    });
+
+    harness.planner.respond(0, noScreenChange(monthChart));
+
+    expect((await answer)?.status).toBe('applied');
+    expect(settled).toBe(0);
+  });
+
+  test('a settled hook that throws is logged by error name only, keeps its answers and lets the next job plan', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request({
+      ...screenChange(1),
+      onSettled: () => {
+        throw new TypeError(ERROR_SENTINEL);
+      },
+    });
+    harness.queue.request(screenChange(2));
+
+    harness.planner.respond(0, noScreenChange(monthChart));
+    await harness.planner.nextCall();
+
+    expect((await answer)?.status).toBe('applied');
+    expect(harness.planner.input(1).owner.runId).toBe(screenChange(2).runId);
+    expect(harness.errors()).toEqual([]);
+    expect(harness.warnings()).toEqual([
+      {
+        message: 'Screen Change settled hook failed',
+        data: {
+          runId: screenChange(1).runId,
+          turnId: screenChange(1).turnId,
+          errorName: 'TypeError',
+        },
+      },
+    ]);
+    expect(JSON.stringify(harness.logs)).not.toContain(ERROR_SENTINEL);
+  });
+
+  test('a settled hook that throws on the last job still resolves whenIdle', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    harness.queue.request({
+      ...screenChange(1),
+      onSettled: () => {
+        throw new TypeError(ERROR_SENTINEL);
+      },
+    });
+    const idle = trackSettled(harness.queue.whenIdle());
+
+    harness.planner.respond(0, noScreenChange(monthChart));
+    await flushMicrotasks();
+
+    expect(idle.settled).toBe(true);
   });
 });
 

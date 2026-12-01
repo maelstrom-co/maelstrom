@@ -31,7 +31,8 @@ export interface UiOnlyRunsOptions {
   readonly wallClock: () => number;
   /**
    * The connection's transcript. A run records its utterance when it starts
-   * planning, then its reply and its ending when it finishes.
+   * planning, then its reply and its ending when its Screen Change settles,
+   * before the next run starts planning.
    */
   readonly transcript: Transcript;
 }
@@ -147,6 +148,10 @@ export function createUiOnlyRuns({
           },
         ],
         reply: true,
+        // Before the next run's started event, so each reply and ending follow their own input.
+        onSettled: ([settled]) => {
+          if (settled !== undefined) record(run, settled);
+        },
       },
       {
         onEvent: (event) => {
@@ -174,7 +179,6 @@ export function createUiOnlyRuns({
     if (closed || !pending.has(run)) return;
     const ending = endingOf(result);
     if (ending !== undefined) {
-      if (run.recorded) record(run.runId, ending);
       const { events: wire, metadata } = buildRunEnding(
         run,
         clock(),
@@ -196,7 +200,11 @@ export function createUiOnlyRuns({
     run.done.resolve();
   }
 
-  function record(runId: RunId, { reply, failure }: UiOnlyRunEnding) {
+  function record(run: UiOnlyRun, result: ScreenChangeResult) {
+    const ending = endingOf(result);
+    if (!run.recorded || ending === undefined) return;
+    const { runId } = run;
+    const { reply, failure } = ending;
     if (reply !== undefined)
       transcript.recordMessage(runId, `${runId}:reply`, reply);
     transcript.recordEnding(
