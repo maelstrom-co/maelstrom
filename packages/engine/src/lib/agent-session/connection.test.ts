@@ -5,6 +5,7 @@ import {
   type AgentEvent,
   AgentEventSchema,
   type AgentUtteranceInput,
+  AssistantInjectionMessage,
   ChangeId,
   type ChartRequest,
   type DiagnosticEvent,
@@ -15,7 +16,7 @@ import {
 } from '@maelstrom-co/protocol';
 import { install } from '@sinonjs/fake-timers';
 
-import { createEngine } from '../../index.js';
+import { type ClarifyingPlanner, createEngine } from '../../index.js';
 import {
   buildGridResponse,
   makeGridRequest,
@@ -2058,6 +2059,337 @@ test('a UI-only clarification reads back with the question as the reply', async 
   ]);
   connection.close();
   expect(await connection.getHistory()).toEqual([]);
+});
+
+test('a UI-only connection interleaves an injected assistant message with its turns and dedupes a repeat', async () => {
+  const sessionId = SessionId('ui-only-injection');
+  const emptyChart = makeTilingRequest({
+    instances: [],
+    layout: { type: 'tiling', tree: [], instances: [] },
+  });
+  const replies = ['Already there.', 'Still there.'];
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({
+        type: 'plan',
+        userMessage: replies.shift() ?? '',
+        rationale: '',
+        executionPlan: [],
+        layout: { tree: [], instances: [] },
+      }),
+  }).openConnection({ sessionId, user: null, wallClock: () => 7 });
+  const injection = AssistantInjectionMessage({
+    sessionId,
+    content: 'Your refund was approved.',
+    id: MessageId('injected-1'),
+    timestamp: 8,
+  });
+
+  await connection.send({ ...utterance(), chart: emptyChart });
+  expect(await connection.addAssistantMessage(injection)).toEqual({
+    ok: true,
+    outcome: 'inserted',
+  });
+  await connection.send({
+    ...utterance(),
+    inputId: MessageId('input-2'),
+    text: 'Is it still there?',
+    chart: emptyChart,
+  });
+  expect(await connection.addAssistantMessage(injection)).toEqual({
+    ok: true,
+    outcome: 'deduped',
+  });
+
+  const history = await connection.getHistory();
+  expect(history).toEqual([
+    {
+      kind: 'turn',
+      id: MessageId('input-1'),
+      sessionId,
+      timestamp: 7,
+      userIntent: 'Keep my calendar visible',
+      assistantMessage: 'Already there.',
+    },
+    {
+      kind: 'injection',
+      id: MessageId('injected-1'),
+      sessionId,
+      timestamp: 8,
+      content: 'Your refund was approved.',
+    },
+    {
+      kind: 'turn',
+      id: MessageId('input-2'),
+      sessionId,
+      timestamp: 7,
+      userIntent: 'Is it still there?',
+      assistantMessage: 'Still there.',
+    },
+  ]);
+  expect(SessionHistoryEntryArraySchema.safeParse(history).success).toBe(true);
+  connection.close();
+});
+
+test('the injected message id bound refuses a new id with session_capacity while an earlier id still dedupes', async () => {
+  const sessionId = SessionId('injection-capacity');
+  const connection = createAgentConnection(
+    { sessionId, user: null },
+    {
+      planner: async () => {
+        throw new Error('never planned');
+      },
+      diagnostics: { run: () => undefined, session: () => undefined },
+      logger: silentLogger,
+    },
+  );
+  const injection = (index: number) =>
+    AssistantInjectionMessage({
+      sessionId,
+      content: 'x',
+      id: MessageId(`injected-${index}`),
+      timestamp: index,
+    });
+
+  for (let index = 0; index < 4096; index++)
+    expect(await connection.addAssistantMessage(injection(index))).toEqual({
+      ok: true,
+      outcome: 'inserted',
+    });
+
+  expect(await connection.addAssistantMessage(injection(4096))).toEqual({
+    ok: false,
+    code: 'session_capacity',
+    error: expect.any(String),
+  });
+  expect(await connection.addAssistantMessage(injection(0))).toEqual({
+    ok: true,
+    outcome: 'deduped',
+  });
+  expect(await connection.getHistory()).toHaveLength(4096);
+  connection.close();
+});
+
+test.each([
+  [
+    'a failed Planner verdict',
+    'planning_failed',
+    (async (input) => {
+      const [reason] = input.request.context.updateReasons;
+      if (reason?.type !== 'user_intent' || reason.id === undefined)
+        throw new Error('no user intent reason id');
+      return ok({
+        type: 'needs_clarification',
+        question: 'private-question',
+        verdicts: [{ id: reason.id, status: 'failed' }],
+      });
+    }) satisfies ClarifyingPlanner,
+  ],
+  [
+    'a throwing Planner',
+    expect.any(String),
+    (async () => {
+      throw new Error('private-provider-secret');
+    }) satisfies ClarifyingPlanner,
+  ],
+] as const)(
+  'a UI-only run that fails planning on %s reads back as a turn with no reply and no UI change',
+  async (_label, code, planner) => {
+    const connection = createEngine({
+      logger: silentLogger,
+      retry: false,
+      planner,
+    }).openConnection({
+      sessionId: SessionId('ui-only-planning-failed'),
+      user: null,
+      wallClock: () => 7,
+    });
+    const events: AgentEvent[] = [];
+    connection.subscribe((event) => {
+      events.push(event);
+    });
+
+    await connection.send(utterance());
+
+    expect(events.at(-1)).toMatchObject({
+      type: 'finished',
+      ok: false,
+      reason: 'error',
+      code,
+    });
+    expect(events.some((event) => event.type === 'ui_change')).toBe(false);
+    const history = await connection.getHistory();
+    expect(history).toEqual([
+      {
+        kind: 'turn',
+        id: MessageId('input-1'),
+        sessionId: SessionId('ui-only-planning-failed'),
+        timestamp: 7,
+        userIntent: 'Keep my calendar visible',
+      },
+    ]);
+    expect(JSON.stringify(history)).not.toContain('private-');
+    connection.close();
+  },
+);
+
+test('a UI-only run whose change fails to apply reads back with its UI change and no reply', async () => {
+  const events: AgentEvent[] = [];
+  const chart = makeGridRequest();
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({
+        ...buildGridResponse({
+          executionPlan: [{ instanceId: 'calendar-main', action: 'showWeek' }],
+        }),
+        userMessage: 'Showing your week.',
+      }),
+  }).openConnection({
+    sessionId: SessionId('ui-only-apply-failed'),
+    user: null,
+    wallClock: () => 7,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+
+  const sending = connection.send({ ...utterance(), chart });
+  const change = await untilEvent(events, 'ui_change');
+  await connection.send({
+    type: 'ui_applied',
+    version: AGENT_WIRE_VERSION,
+    changeId: change.changeId,
+    chart,
+    actionOutcomes: [{ ok: false, error: 'untrusted-error-content' }],
+  });
+  await sending;
+
+  expect(events.at(-1)).toMatchObject({
+    type: 'finished',
+    ok: false,
+    code: 'ui_apply_failed',
+  });
+  const history = await connection.getHistory();
+  expect(history).toEqual([
+    {
+      kind: 'turn',
+      id: MessageId('input-1'),
+      sessionId: SessionId('ui-only-apply-failed'),
+      timestamp: 7,
+      userIntent: 'Keep my calendar visible',
+      uiChange: 'failed (some steps did not run): "Keep my calendar visible"',
+    },
+  ]);
+  expect(JSON.stringify(history)).not.toContain('untrusted-error-content');
+  connection.close();
+});
+
+test('a UI-only run whose change is never acknowledged reads back with its UI change and no reply', async () => {
+  const time = createFakeAgentRunTime();
+  const events: AgentEvent[] = [];
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({
+        type: 'plan',
+        userMessage: 'Done.',
+        rationale: '',
+        executionPlan: [],
+        layout: { tree: [], instances: [] },
+      }),
+  }).openConnection({
+    sessionId: SessionId('ui-only-ack-timeout'),
+    user: null,
+    wallClock: () => 7,
+    clock: time.clock.now,
+    scheduleTimeout: time.clock.scheduleTimeout,
+    acknowledgementTimeoutMs: 100,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+  try {
+    const sending = connection.send(utterance());
+    await untilEvent(events, 'ui_change');
+    time.advance(100);
+    await sending;
+
+    expect(events.at(-1)).toMatchObject({
+      type: 'finished',
+      ok: false,
+      code: 'ui_ack_timeout',
+    });
+    expect(await connection.getHistory()).toEqual([
+      {
+        kind: 'turn',
+        id: MessageId('input-1'),
+        sessionId: SessionId('ui-only-ack-timeout'),
+        timestamp: 7,
+        userIntent: 'Keep my calendar visible',
+        uiChange:
+          'unknown (the screen did not confirm): "Keep my calendar visible"',
+      },
+    ]);
+  } finally {
+    connection.close();
+  }
+});
+
+test('a UI-only clarification with a partial change reads back with the question as the reply and its UI change', async () => {
+  const events: AgentEvent[] = [];
+  const chart = makeGridRequest();
+  const { layout, executionPlan } = buildGridResponse({
+    executionPlan: [{ instanceId: 'calendar-main', action: 'showWeek' }],
+  });
+  const connection = createEngine({
+    logger: silentLogger,
+    retry: false,
+    planner: async () =>
+      ok({
+        type: 'needs_clarification',
+        question: 'Which calendar?',
+        options: ['Work', 'Personal'],
+        layout,
+        executionPlan,
+      }),
+  }).openConnection({
+    sessionId: SessionId('ui-only-partial-clarification'),
+    user: null,
+    wallClock: () => 7,
+  });
+  connection.subscribe((event) => {
+    events.push(event);
+  });
+
+  const sending = connection.send({ ...utterance(), chart });
+  const change = await untilEvent(events, 'ui_change');
+  await connection.send({
+    type: 'ui_applied',
+    version: AGENT_WIRE_VERSION,
+    changeId: change.changeId,
+    chart,
+    actionOutcomes: [{ ok: true }],
+  });
+  await sending;
+
+  expect(events.at(-1)).toMatchObject({ type: 'finished', ok: true });
+  expect(await connection.getHistory()).toEqual([
+    {
+      kind: 'turn',
+      id: MessageId('input-1'),
+      sessionId: SessionId('ui-only-partial-clarification'),
+      timestamp: 7,
+      userIntent: 'Keep my calendar visible',
+      assistantMessage: 'Which calendar?\nWork, Personal',
+      uiChange: 'needs clarification: "Keep my calendar visible"',
+    },
+  ]);
+  connection.close();
 });
 
 async function untilEvent<Type extends AgentEvent['type']>(

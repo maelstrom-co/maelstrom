@@ -343,17 +343,20 @@ export function createAgentRunQueue({
 
   async function drive(run: ActiveAgentRun): Promise<void> {
     const turnBegan = clock();
-    const priorMessages = transcript.renderPriorMessages();
-    transcript.recordUserInput(
-      run.runId,
-      run.input.inputId,
-      run.input.text,
-      wallClock(),
-    );
-    const aborted = whenAborted(run.controller.signal);
-    const deadline = setupDeadline(agent, scheduleTimeout);
+    let priorMessages: AgentRunInput['priorMessages'];
+    let aborted: AbortWatch | undefined;
+    let deadline: SetupDeadline | undefined;
     let setup: AgentRunSetup | typeof SETUP_ABORTED | typeof SETUP_TIMED_OUT;
     try {
+      priorMessages = transcript.renderPriorMessages();
+      transcript.recordUserInput(
+        run.runId,
+        run.input.inputId,
+        run.input.text,
+        wallClock(),
+      );
+      aborted = whenAborted(run.controller.signal);
+      deadline = setupDeadline(agent, scheduleTimeout);
       setup = await Promise.race([
         resolveAgentRunSetup(agent, identity),
         aborted.promise,
@@ -369,8 +372,8 @@ export function createAgentRunQueue({
       finish(run, measuredSince(SETUP_FAILURE, turnBegan));
       return;
     } finally {
-      aborted.dispose();
-      deadline.dispose();
+      aborted?.dispose();
+      deadline?.dispose();
     }
     if (!isCurrent(run)) return;
     if (setup === SETUP_ABORTED || run.controller.signal.aborted) {

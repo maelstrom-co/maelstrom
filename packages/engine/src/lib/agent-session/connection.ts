@@ -1,10 +1,11 @@
-import type {
-  AgentEvent,
-  AgentUiAppliedInput,
-  AgentUtteranceInput,
-  AssistantInjectionMessage,
-  SessionHistoryEntry,
-  SessionId,
+import {
+  type AgentEvent,
+  type AgentUiAppliedInput,
+  type AgentUtteranceInput,
+  type AssistantInjectionMessage,
+  AssistantInjectionMessageSchema,
+  type SessionHistoryEntry,
+  type SessionId,
 } from '@maelstrom-co/protocol';
 
 import { assertNever } from '../assert-never.js';
@@ -84,6 +85,10 @@ export interface OpenConnectionOptions {
  *   input is always ignored. After that, a new utterance receives an `error`
  *   event with code `session_capacity`. The host must open a new connection
  *   to continue.
+ * - At most 4,096 injected assistant message IDs are remembered, with no
+ *   eviction, so a repeated message always answers `deduped`. After that,
+ *   {@link AgentConnection.addAssistantMessage} refuses a new message ID with
+ *   code `session_capacity`.
  * - Each UI change waits for acknowledgement for at most
  *   {@link OpenConnectionOptions.acknowledgementTimeoutMs}, 30 seconds by
  *   default. On the UI-only route a timeout fails only that run and the
@@ -111,18 +116,22 @@ export interface AgentConnection {
   /**
    * Reads the conversation of this connection, oldest first: one `turn` per
    * utterance that started on either route and one `injection` per injected
-   * assistant message, within the transcript bound. Empty before the first
-   * utterance and after `close()`. Never carries tool payloads, identity or
-   * Instance content.
+   * assistant message, within the transcript bound. Empty until an utterance
+   * starts or an assistant message is added, and after `close()`. Never
+   * carries tool payloads, identity or Instance content.
    */
   getHistory(): Promise<readonly SessionHistoryEntry[]>;
   /**
    * Adds a developer-written assistant message to the conversation. It
    * appears in {@link getHistory} and, as assistant content, in the prompt of
    * the next Agent Run. A repeated message id answers `deduped` and adds
-   * nothing. Content longer than the transcript bound answers
-   * `ValidationError`, a message for another session answers
-   * `session_mismatch`, and after `close()` it answers `connection_closed`.
+   * nothing. After `close()` it answers `connection_closed`. A message that
+   * fails {@link AssistantInjectionMessageSchema}, or whose content is longer
+   * than the transcript bound, answers `ValidationError`, and a message for
+   * another session answers `session_mismatch`. At most 4,096 message ids
+   * are remembered, with no eviction, so once they are used up a new id
+   * answers `session_capacity` while a remembered id still answers
+   * `deduped`. A refused message adds nothing.
    */
   addAssistantMessage(
     message: AssistantInjectionMessage,
@@ -145,9 +154,10 @@ export type AssistantMessageOutcome =
   | {
       readonly ok: false;
       /**
-       * `ValidationError` for over-size content, `session_capacity` once too
-       * many message ids were remembered, `session_mismatch` for a message of
-       * another session, and `connection_closed` after `close()`.
+       * `ValidationError` for a malformed message or over-size content,
+       * `session_capacity` once too many message ids were remembered,
+       * `session_mismatch` for a message of another session, and
+       * `connection_closed` after `close()`.
        */
       readonly code:
         | 'ValidationError'
@@ -245,16 +255,16 @@ export function createAgentConnection(
     addAssistantMessage(message) {
       if (controller.signal.aborted)
         return Promise.resolve(refusal('connection_closed'));
-      if (message.sessionId !== options.sessionId)
+      const parsed = AssistantInjectionMessageSchema.safeParse(message);
+      if (!parsed.success)
+        return Promise.resolve(
+          refusal('ValidationError', INVALID_ASSISTANT_MESSAGE_TEXT),
+        );
+      const { sessionId, id, content, timestamp } = parsed.data;
+      if (sessionId !== options.sessionId)
         return Promise.resolve(refusal('session_mismatch'));
       return Promise.resolve(
-        outcomeOf(
-          transcript.recordInjectedMessage({
-            id: message.id,
-            content: message.content,
-            timestamp: message.timestamp,
-          }),
-        ),
+        outcomeOf(transcript.recordInjectedMessage({ id, content, timestamp })),
       );
     },
     close() {
@@ -385,10 +395,13 @@ const REFUSAL_TEXT: Record<AssistantMessageRefusal['code'], string> = {
   connection_closed: 'The connection is closed.',
 };
 
+const INVALID_ASSISTANT_MESSAGE_TEXT = 'The assistant message is not valid.';
+
 function refusal(
   code: AssistantMessageRefusal['code'],
+  error: string = REFUSAL_TEXT[code],
 ): AssistantMessageRefusal {
-  return { ok: false, code, error: REFUSAL_TEXT[code] };
+  return { ok: false, code, error };
 }
 
 function outcomeOf(outcome: InjectedMessageOutcome): AssistantMessageOutcome {

@@ -1894,6 +1894,79 @@ describe('agent route through the Engine handle', () => {
       expect(finished).not.toHaveProperty('reply');
       expect(JSON.stringify(session.received)).not.toContain(secret);
     });
+
+    test('a wall clock that throws ends only that run as setup_failed, keeps its error off the wire, and the next utterance runs', async () => {
+      const secret = 'wall-clock-secret-2e9a';
+      let wallClockCalls = 0;
+      const model = scriptedTextAdapter([
+        scriptedTextTurn(['Second works.'], scriptedUsage(1, 1)),
+      ]);
+      const session = openAgentSession({
+        model: model.adapter,
+        wallClock: () => {
+          wallClockCalls += 1;
+          if (wallClockCalls === 1) throw new Error(secret);
+          return 5;
+        },
+      });
+
+      let firstSettled = false;
+      const first = session.send(utterance('input-1', 'one')).then(() => {
+        firstSettled = true;
+      });
+      await settle();
+
+      expect(firstSettled).toBe(true);
+      await first;
+      const firstRun = runIdOf(session.received, 'input-1');
+      expect(eventsOf(session.received, firstRun)).toEqual([
+        expect.objectContaining({ type: 'accepted' }),
+        expect.objectContaining({
+          type: 'finished',
+          ok: false,
+          reason: 'error',
+          code: 'setup_failed',
+          error: 'The agent run could not start.',
+        }),
+      ]);
+      expect(lastFinishedOf(session.received, firstRun)).not.toHaveProperty(
+        'reply',
+      );
+
+      const second = session.send(utterance('input-2', 'two'));
+      await waitUntil(() =>
+        session.received.some(
+          (event) =>
+            event.type === 'finished' &&
+            event.runId === runIdOf(session.received, 'input-2'),
+        ),
+      );
+      await second;
+      const secondRun = runIdOf(session.received, 'input-2');
+      expect(eventsOf(session.received, secondRun).map(typeOf)).toEqual([
+        'accepted',
+        'started',
+        'message',
+        'finished',
+      ]);
+      expect(lastFinished(session.received)).toMatchObject({
+        runId: secondRun,
+        ok: true,
+        reason: 'completed',
+        reply: 'Second works.',
+      });
+      expect(JSON.stringify(session.received)).not.toContain(secret);
+      expect(await session.connection.getHistory()).toEqual([
+        {
+          kind: 'turn',
+          id: MessageId('input-2'),
+          sessionId: SessionId('agent-route'),
+          timestamp: 5,
+          userIntent: 'two',
+          assistantMessage: 'Second works.',
+        },
+      ]);
+    });
   });
 
   describe('session transcript across runs', () => {
@@ -2963,6 +3036,72 @@ describe('history through the connection handle', () => {
       await session.connection.addAssistantMessage(
         AssistantInjectionMessage({ sessionId, content: 'Hello.' }),
       ),
+    ).toEqual({
+      ok: false,
+      code: 'connection_closed',
+      error: expect.any(String),
+    });
+  });
+
+  const validInjection = AssistantInjectionMessage({
+    sessionId,
+    content: 'Hello.',
+    id: MessageId('injected-1'),
+    timestamp: 1,
+  });
+
+  test.each([
+    ['empty content', { ...validInjection, content: '' }],
+    ['a NaN timestamp', { ...validInjection, timestamp: Number.NaN }],
+    [
+      'an infinite timestamp',
+      { ...validInjection, timestamp: Number.POSITIVE_INFINITY },
+    ],
+    ['a blank id', { ...validInjection, id: '  ' }],
+    ['non-string content', { ...validInjection, content: 42 }],
+    ['no message at all', null],
+  ] as const)(
+    'an assistant message with %s answers ValidationError without schema details and adds nothing',
+    async (_label, invalid) => {
+      const session = openAgentSession();
+
+      const answer = await session.connection.addAssistantMessage(
+        invalid as unknown as AssistantInjectionMessage,
+      );
+
+      expect(answer).toEqual({
+        ok: false,
+        code: 'ValidationError',
+        error: expect.any(String),
+      });
+      expect(JSON.stringify(answer)).not.toMatch(
+        /non-empty|finite|whitespace|expected/i,
+      );
+      expect(await session.connection.getHistory()).toEqual([]);
+      expect(
+        await session.connection.addAssistantMessage(validInjection),
+      ).toEqual({ ok: true, outcome: 'inserted' });
+    },
+  );
+
+  test('an invalid assistant message answers connection_closed after close and ValidationError before the session check', async () => {
+    const session = openAgentSession();
+    const invalidForAnotherSession = {
+      ...validInjection,
+      sessionId: SessionId('another-session'),
+      content: '',
+    };
+
+    expect(
+      await session.connection.addAssistantMessage(invalidForAnotherSession),
+    ).toEqual({
+      ok: false,
+      code: 'ValidationError',
+      error: expect.any(String),
+    });
+    session.connection.close();
+    expect(
+      await session.connection.addAssistantMessage(invalidForAnotherSession),
     ).toEqual({
       ok: false,
       code: 'connection_closed',
