@@ -57,6 +57,7 @@ import {
   AgentConversation,
   type SettledAgentChange,
 } from './agent-conversation.js';
+import { AgentHistoryTracker } from './agent-history-tracker.js';
 import { AgentRunTracker } from './agent-run-tracker.js';
 import { buildChartRequest } from './build-chart-request.js';
 import { ConnectorSupersededError } from './connector-superseded-error.js';
@@ -165,6 +166,7 @@ export class Orchestrator {
   readonly #requestCoordinator: RequestCoordinator;
   readonly #agentConversation: AgentConversation;
   readonly #agentRuns: AgentRunTracker;
+  readonly #agentHistory: AgentHistoryTracker;
   readonly #agent: OrchestratorAgent;
 
   readonly #intentScheduler: IntentScheduler;
@@ -358,14 +360,20 @@ export class Orchestrator {
       agentRunStaleTimeoutMs: this.#config.agentRunStaleTimeoutMs,
       diagnostics: this.diagnostics,
       now: () => performance.now(),
+      receiveHistory: (entry) => this.#agentHistory.receive(entry),
     });
     this.#agentRuns = new AgentRunTracker(
       this.#agentConversation.events,
       this.#logger,
     );
+    this.#agentHistory = new AgentHistoryTracker(
+      () => this.#connector.getHistory(this.#config.sessionId),
+      this.#logger,
+    );
     this.#agent = Object.freeze({
       events: this.#agentConversation.events,
-      store: this.#agentRuns.store,
+      runs: this.#agentRuns.store,
+      history: this.#agentHistory.store,
     });
 
     this.#setupSubscriptions();
@@ -399,12 +407,22 @@ export class Orchestrator {
   /**
    * The Agent Session conversation carried by the current connector.
    *
-   * `store` holds the Agent Run state of every input sent through
+   * `runs` holds the Agent Run state of every input sent through
    * {@link sendMessage}, capped at the 20 latest inputs. It is folded from the
    * same events, so it never misses one that arrived before a component
    * subscribed. Events for inputs not sent through {@link sendMessage} are
    * ignored by the store. An error thrown by a store subscriber is logged and
    * affects neither the send nor the settlement of any `result`.
+   *
+   * `history` holds the conversation of this Orchestrator's session in the
+   * shape {@link getHistory} returns, with a load `status`. It reads the
+   * history once the connection is connected and the store has a
+   * subscriber, reads it again on every reconnect and clears it when
+   * {@link setConnector} replaces the connector. Between reads it applies the
+   * entries the agent pushes as its transcript grows, so a turn shows its
+   * user input as soon as the Agent Run starts and its reply as it streams.
+   * Pushed entries do not appear on `events`. A failed read keeps the
+   * entries it had and reports `status: 'error'`.
    *
    * `events` delivers the raw events. Every payload is the protocol object
    * the agent sent, unchanged,
@@ -667,13 +685,13 @@ export class Orchestrator {
    * of the board as it stands now.
    *
    * Returns at once with the message's `inputId` and a `result` promise. The
-   * input appears in `agent.store` as `pending` right before the frame is
+   * input appears in `agent.runs` as `pending` right before the frame is
    * handed to the connector. The agent answers through {@link agent}, and UI
    * changes it plans are applied as they arrive, Layout first, then Actions.
    *
    * `result` settles exactly once and never rejects. It carries the input's
    * Agent Run state at the moment it settled, which later events may still
-   * change in `agent.store`:
+   * change in `agent.runs`:
    * - `finished`, `ignored` or `failed`: the agent handled the input.
    * - `lost`: the outcome is unknown and the agent may have acted, so do not
    *   automatically resend it. Any `conversation_lost` settles every open
@@ -690,7 +708,7 @@ export class Orchestrator {
    * - The returned `inputId` is the one the agent's `placeholder`,
    *   `accepted` and `error` events for this message carry.
    * - Tracks `result` independently of the store's cap, so it settles even
-   *   after newer inputs evicted the run from `agent.store`.
+   *   after newer inputs evicted the run from `agent.runs`.
    * - Starts the `agentRunStaleTimeoutMs` silence window for the message.
    *   If the agent neither accepts nor answers it in time, or the accepted
    *   Agent Run goes silent before `finished`, {@link agent} emits
@@ -1203,6 +1221,7 @@ export class Orchestrator {
 
     this.#attachPushSubscription();
     this.#agentConversation.replaceConnector();
+    this.#agentHistory.reset();
     this.#refreshDiagnosticConnector();
   }
 
@@ -1244,6 +1263,7 @@ export class Orchestrator {
     this.#unsubPush?.();
     this.#unsubPush = null;
     this.#agentConversation.dispose();
+    this.#agentHistory.dispose();
 
     this.#updateCoordinator.dispose();
     this.#requestCoordinator.resolveFlushPromises(null);
@@ -1281,6 +1301,8 @@ export class Orchestrator {
         if (status === connectionStatus) return;
         connectionStatus = status;
         this.#intentScheduler.setConnected(status === 'connected');
+        if (status === 'connected') this.#agentHistory.connected();
+        else this.#agentHistory.disconnected();
       },
     );
     this.#unsubscribers.push(() => connectionSubscription.unsubscribe());

@@ -158,6 +158,18 @@ const eventFixtures: {
     ok: true,
     summary: 'Found 2 vessels',
   },
+  history: {
+    type: 'history',
+    version: AGENT_WIRE_VERSION,
+    entry: {
+      kind: 'turn',
+      id: MessageId('msg-1'),
+      sessionId: SessionId('session-1'),
+      timestamp: 1_700_000_000_000,
+      userIntent: 'show calendar',
+      assistantMessage: 'Here is your calendar.',
+    },
+  },
 };
 
 const discriminatorsOf = (schema: {
@@ -243,6 +255,39 @@ describe('AgentEvent round-trip', () => {
       expect(roundTrip(AgentEventSchema, fixture)).toEqual(fixture);
     });
   }
+
+  test('history carries a turn without a reply and an injection', () => {
+    const turn = {
+      ...eventFixtures.history,
+      entry: {
+        kind: 'turn',
+        id: MessageId('msg-2'),
+        sessionId: SessionId('session-1'),
+        timestamp: 1_700_000_000_000,
+        userIntent: 'find my order',
+      },
+    };
+    expect(roundTrip(AgentEventSchema, turn)).toEqual(turn);
+    const injection = {
+      ...eventFixtures.history,
+      entry: {
+        kind: 'injection',
+        id: MessageId('msg-3'),
+        sessionId: SessionId('session-1'),
+        timestamp: 1_700_000_000_000,
+        content: 'Welcome back.',
+      },
+    };
+    expect(roundTrip(AgentEventSchema, injection)).toEqual(injection);
+  });
+
+  test('history rejects a malformed entry', () => {
+    const value = {
+      ...eventFixtures.history,
+      entry: { kind: 'turn', id: MessageId('msg-1') },
+    };
+    expect(AgentEventSchema.safeParse(value).success).toBe(false);
+  });
 
   test('finished round-trips with each of the five reasons', () => {
     const reasons: AgentFinishReason[] = [

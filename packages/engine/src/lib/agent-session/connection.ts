@@ -1,4 +1,5 @@
 import {
+  AGENT_WIRE_VERSION,
   type AgentEvent,
   type AgentUiAppliedInput,
   type AgentUtteranceInput,
@@ -14,6 +15,10 @@ import type { ResolvedAgentConfig } from './agent-config.js';
 import type { DiagnosticObservers } from './agent-diagnostics.js';
 import { type AgentRunQueue, createAgentRunQueue } from './agent-run-queue.js';
 import type { AgentRunClock } from './agent-run.js';
+import {
+  createHistoryThrottle,
+  HISTORY_THROTTLE_MS,
+} from './history-throttle.js';
 import { createInputAdmission } from './input-admission.js';
 import {
   createOrderedEmitter,
@@ -54,8 +59,9 @@ export interface OpenConnectionOptions {
   /**
    * Schedules a callback after a delay in milliseconds and returns a function
    * that cancels it. On both routes the Screen Change queue uses it for the
-   * planning timeout and the acknowledgement timeout. Agent connections also
-   * use it for Agent Run deadlines and the batch fill timeout. Defaults to
+   * planning timeout and the acknowledgement timeout, and the connection
+   * uses it to pace `history` events of a streamed reply. Agent connections
+   * also use it for Agent Run deadlines and the batch fill timeout. Defaults to
    * `globalThis.setTimeout`, cancelled with `globalThis.clearTimeout`.
    */
   readonly scheduleTimeout?: AgentRunClock['scheduleTimeout'];
@@ -118,7 +124,10 @@ export interface AgentConnection {
    * utterance that started on either route and one `injection` per injected
    * assistant message, within the transcript bound. Empty until an utterance
    * starts or an assistant message is added, and after `close()`. Never
-   * carries tool payloads, identity or Instance content.
+   * carries tool payloads, identity or Instance content. Every recording
+   * that changes an entry also sends that entry, as it now stands, as a
+   * `history` event: the user input when a run starts, each reply delta,
+   * a closing message, a UI change line and an injected message.
    */
   getHistory(): Promise<readonly SessionHistoryEntry[]>;
   /**
@@ -210,6 +219,18 @@ export function createAgentConnection(
   const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
   const wallClock = options.wallClock ?? Date.now;
   const transcript = createTranscript({ maxChars: TRANSCRIPT_MAX_CHARS });
+  const historyThrottle = createHistoryThrottle({
+    intervalMs: HISTORY_THROTTLE_MS,
+    scheduleTimeout,
+    send: (key) => {
+      const entry = transcript.readHistoryEntry(options.sessionId, key);
+      if (entry !== undefined)
+        events.emit({ type: 'history', version: AGENT_WIRE_VERSION, entry });
+    },
+  });
+  const stopHistoryEvents = transcript.onHistoryChange((key, change) =>
+    historyThrottle.change(key, change),
+  );
   const screenChanges = createScreenChangeQueue({
     planner,
     events,
@@ -269,6 +290,8 @@ export function createAgentConnection(
     },
     close() {
       if (controller.signal.aborted) return;
+      stopHistoryEvents();
+      historyThrottle.close();
       events.close();
       controller.abort();
       runs.close();

@@ -19,6 +19,8 @@ import {
   MessageId,
   ok,
   RunId,
+  type SessionHistoryEntry,
+  SessionId,
   type TilingLayout,
   tilingLeafToken,
   VariantName,
@@ -1335,8 +1337,8 @@ describe('Orchestrator agent path', () => {
       const oldAgent = createMockAgentConnector();
       const newAgent = createMockAgentConnector();
       const orchestrator = await connectedOrchestrator(oldAgent.connector);
-      const releaseSubscriber = orchestrator.agent.store.subscribe(() => {
-        if (orchestrator.agent.store.state.run?.status === 'pending')
+      const releaseSubscriber = orchestrator.agent.runs.subscribe(() => {
+        if (orchestrator.agent.runs.state.run?.status === 'pending')
           orchestrator.setConnector(newAgent.connector);
       });
       try {
@@ -1352,7 +1354,7 @@ describe('Orchestrator agent path', () => {
 
         expect(oldAgent.inputs).toEqual([]);
         expect(newAgent.inputs).toEqual([]);
-        expect(orchestrator.agent.store.state.run).toMatchObject({
+        expect(orchestrator.agent.runs.state.run).toMatchObject({
           inputId: submission.inputId,
           status: 'not_submitted',
         });
@@ -1366,8 +1368,8 @@ describe('Orchestrator agent path', () => {
       const agent = createMockAgentConnector();
       const orchestrator = await connectedOrchestrator(agent.connector);
       let disposal: Promise<void> | undefined;
-      orchestrator.agent.store.subscribe(() => {
-        if (orchestrator.agent.store.state.run?.status === 'pending')
+      orchestrator.agent.runs.subscribe(() => {
+        if (orchestrator.agent.runs.state.run?.status === 'pending')
           disposal ??= orchestrator.dispose();
       });
 
@@ -1383,7 +1385,7 @@ describe('Orchestrator agent path', () => {
       await settleBriefly();
 
       expect(agent.inputs).toEqual([]);
-      expect(orchestrator.agent.store.state.run).toMatchObject({
+      expect(orchestrator.agent.runs.state.run).toMatchObject({
         inputId: submission.inputId,
         status: 'not_submitted',
       });
@@ -1394,8 +1396,8 @@ describe('Orchestrator agent path', () => {
       const newAgent = createMockAgentConnector();
       const orchestrator = await connectedOrchestrator(oldAgent.connector);
       const earlier = orchestrator.sendMessage('first');
-      const releaseSubscriber = orchestrator.agent.store.subscribe(() => {
-        if (orchestrator.agent.store.state.run?.status === 'pending')
+      const releaseSubscriber = orchestrator.agent.runs.subscribe(() => {
+        if (orchestrator.agent.runs.state.run?.status === 'pending')
           orchestrator.setConnector(newAgent.connector);
       });
       try {
@@ -1433,7 +1435,7 @@ describe('Orchestrator agent path', () => {
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown) => unhandled.push(reason);
       process.on('unhandledRejection', onUnhandled);
-      const releaseSubscriber = orchestrator.agent.store.subscribe(() => {
+      const releaseSubscriber = orchestrator.agent.runs.subscribe(() => {
         throw new Error('subscriber failed');
       });
       try {
@@ -1854,6 +1856,86 @@ describe('Orchestrator agent path', () => {
   });
 });
 
+describe('Orchestrator agent history', () => {
+  it('reads the session history once observed and applies pushed entries by id', async () => {
+    const history = mock((_sessionId: SessionId) =>
+      Promise.resolve([historyTurn('input-1', 'hi', 'hello')]),
+    );
+    const agent = createMockAgentConnector({ getHistory: history });
+    const orchestrator = await connectedOrchestrator(agent.connector);
+    try {
+      expect(orchestrator.agent.history.state.status).toBe('idle');
+      expect(history).not.toHaveBeenCalled();
+
+      const release = orchestrator.agent.history.subscribe(() => undefined);
+      await waitUntil(
+        () => orchestrator.agent.history.state.status === 'ready',
+      );
+      expect(history).toHaveBeenCalledTimes(1);
+      expect(history.mock.calls[0]).toEqual([expect.any(String)]);
+
+      agent.emit(historyEvent(historyTurn('input-2', 'find my order')));
+      agent.emit(
+        historyEvent(historyTurn('input-2', 'find my order', 'Looking')),
+      );
+
+      expect(orchestrator.agent.history.state.entries).toEqual([
+        historyTurn('input-1', 'hi', 'hello'),
+        historyTurn('input-2', 'find my order', 'Looking'),
+      ]);
+      release.unsubscribe();
+    } finally {
+      await orchestrator.dispose();
+    }
+  });
+
+  it('does not count a pushed history entry as a conversation', async () => {
+    const agent = createMockAgentConnector();
+    const orchestrator = await connectedOrchestrator(agent.connector);
+    try {
+      const losses = recordConversationLosses(orchestrator);
+
+      agent.emit(historyEvent(historyTurn('input-1', 'hi')));
+      agent.close({ clean: false });
+
+      expect(losses).toEqual([]);
+    } finally {
+      await orchestrator.dispose();
+    }
+  });
+
+  it('clears the history when the connector is replaced and reads it from the new one', async () => {
+    const first = createMockAgentConnector({
+      getHistory: () => Promise.resolve([historyTurn('input-1', 'old')]),
+    });
+    const second = createMockAgentConnector({
+      getHistory: () => Promise.resolve([historyTurn('input-9', 'new')]),
+    });
+    const orchestrator = await connectedOrchestrator(first.connector);
+    try {
+      const release = orchestrator.agent.history.subscribe(() => undefined);
+      await waitUntil(
+        () => orchestrator.agent.history.state.status === 'ready',
+      );
+
+      orchestrator.setConnector(second.connector);
+      expect(orchestrator.agent.history.state.entries).toEqual([]);
+      first.emit(historyEvent(historyTurn('input-2', 'stale')));
+      await orchestrator.connect();
+      await waitUntil(
+        () => orchestrator.agent.history.state.status === 'ready',
+      );
+
+      expect(orchestrator.agent.history.state.entries).toEqual([
+        historyTurn('input-9', 'new'),
+      ]);
+      release.unsubscribe();
+    } finally {
+      await orchestrator.dispose();
+    }
+  });
+});
+
 async function connectedOrchestrator(
   connector: EngineConnector,
   options: OrchestratorOptions = {},
@@ -1906,6 +1988,25 @@ function uiChange(
       layout,
     },
   };
+}
+
+function historyTurn(
+  id: string,
+  userIntent: string,
+  assistantMessage?: string,
+): SessionHistoryEntry {
+  return {
+    kind: 'turn',
+    id: MessageId(id),
+    sessionId: SessionId('session-1'),
+    timestamp: 1,
+    userIntent,
+    ...(assistantMessage === undefined ? {} : { assistantMessage }),
+  };
+}
+
+function historyEvent(entry: SessionHistoryEntry): AgentEvent {
+  return { type: 'history', version: AGENT_WIRE_VERSION, entry };
 }
 
 function placeholderEvent(inputId: string): AgentPlaceholderEvent {

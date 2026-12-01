@@ -91,6 +91,8 @@ export class StaleRunWatch {
       case 'finished':
         this.#stopRun(event.runId);
         return;
+      case 'history':
+        return;
     }
   }
 

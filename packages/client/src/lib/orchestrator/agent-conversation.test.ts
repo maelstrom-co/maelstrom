@@ -1,11 +1,14 @@
 import { describe, expect, it, mock } from 'bun:test';
 
 import {
+  AGENT_WIRE_VERSION,
   ChangeId,
   type ChartRequest,
   type MaelstromResponse,
   MessageId,
   RunId,
+  type SessionHistoryEntry,
+  SessionId,
 } from '@maelstrom-co/protocol';
 
 import {
@@ -25,6 +28,41 @@ const emptyResponse: MaelstromResponse = {
 };
 
 describe('AgentConversation', () => {
+  it('hands a pushed history entry to receiveHistory without surfacing an event or a conversation', () => {
+    const agent = createMockAgentConnector();
+    const received: SessionHistoryEntry[] = [];
+    const conversation = new AgentConversation({
+      currentConnector: () => agent.connector,
+      buildChart: () => ({}) as ChartRequest,
+      dispatchChange: () => Promise.reject(new Error('unused')),
+      captureFence: () => () => null,
+      logger: { warn: () => {} } as unknown as Logger,
+      agentRunStaleTimeoutMs: Number.POSITIVE_INFINITY,
+      diagnostics: { emit: () => {} },
+      now: () => 0,
+      receiveHistory: (entry) => received.push(entry),
+    });
+    conversation.attach();
+    const losses: AgentConversationEvents['conversation_lost'][] = [];
+    conversation.events.on('conversation_lost', (event) => losses.push(event));
+    const entry: SessionHistoryEntry = {
+      kind: 'turn',
+      id: MessageId('input-1'),
+      sessionId: SessionId('session-1'),
+      timestamp: 1,
+      userIntent: 'hi',
+    };
+    try {
+      agent.emit({ type: 'history', version: AGENT_WIRE_VERSION, entry });
+      conversation.reportDisconnected();
+
+      expect(received).toEqual([entry]);
+      expect(losses).toEqual([]);
+    } finally {
+      conversation.dispose();
+    }
+  });
+
   it('emits ui_change and warns without an unhandled rejection when building the acknowledgement Chart throws', async () => {
     const agent = createMockAgentConnector();
     const warn = mock((..._args: unknown[]) => {});
@@ -39,6 +77,7 @@ describe('AgentConversation', () => {
       agentRunStaleTimeoutMs: Number.POSITIVE_INFINITY,
       diagnostics: { emit: () => {} },
       now: () => 0,
+      receiveHistory: () => {},
     });
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -79,6 +118,7 @@ describe('AgentConversation', () => {
       agentRunStaleTimeoutMs: 5,
       diagnostics: { emit: () => {} },
       now: () => 0,
+      receiveHistory: () => {},
     });
     conversation.attach();
     const losses: AgentConversationEvents['conversation_lost'][] = [];

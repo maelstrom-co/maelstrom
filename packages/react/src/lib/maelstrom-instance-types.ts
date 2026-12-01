@@ -1,5 +1,6 @@
 import type {
   AgentConversationEvents,
+  AgentHistorySnapshot,
   IntentSubmission,
   RequestOutcome,
 } from '@maelstrom-co/client';
@@ -39,6 +40,7 @@ export type ReservedInstanceKeys =
   | 'useActions'
   | 'useInstance'
   | 'useAgentRun'
+  | 'useAgentHistory'
   | 'useAgentEvent'
   | 'useRequestOutcome'
   | 'useLatestRequestOutcome'
@@ -180,6 +182,37 @@ export interface MaelstromInstanceCore<
    * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
    */
   useAgentRun: () => UseAgentRunResult;
+
+  /**
+   * Returns the conversation of the Provider's Orchestrator session, read from
+   * `orchestrator.agent.history`, or the slice `selector` picks from it.
+   * Mounting the first reader starts the history read, and the entries then
+   * follow each turn the Engine pushes, oldest first. A turn whose Agent Run
+   * is still going grows as the run streams. Branch on `status` for the read
+   * itself: `loading` while it runs, `error` with `error` set when it failed.
+   * The component re-renders only when the returned value changes, and a
+   * derived object is compared shallowly.
+   *
+   * @example
+   * ```tsx
+   * const { status, entries } = m.useAgentHistory();
+   * if (status === 'error') return <p role="alert">History unavailable.</p>;
+   * return <ol>{entries.map((entry) => <li key={entry.id}>{entry.kind}</li>)}</ol>;
+   * ```
+   *
+   * @example
+   * ```ts
+   * const entries = m.useAgentHistory((history) => history.entries);
+   * ```
+   *
+   * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+   */
+  useAgentHistory: {
+    <TSelected>(
+      selector: (history: AgentHistorySnapshot) => TSelected,
+    ): TSelected;
+    (): AgentHistorySnapshot;
+  };
 
   /**
    * Calls `handler` with every raw agent event of type `type` from the

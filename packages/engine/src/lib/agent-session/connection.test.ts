@@ -47,6 +47,7 @@ test('a UI-only reply waits for its own applied acknowledgement before claiming 
       expect(events.map((event) => event.type)).toEqual([
         'placeholder',
         'accepted',
+        'history',
       ]);
       expect(input.request.context.updateReasons).toEqual([
         {
@@ -84,6 +85,7 @@ test('a UI-only reply waits for its own applied acknowledgement before claiming 
   expect(events.map((event) => event.type)).toEqual([
     'placeholder',
     'accepted',
+    'history',
     'ui_change',
   ]);
   const accepted = events.find((event) => event.type === 'accepted');
@@ -103,7 +105,7 @@ test('a UI-only reply waits for its own applied acknowledgement before claiming 
   });
   await sending;
   expect(events.some((event) => event.type === 'started')).toBe(false);
-  expect(events.slice(3)).toEqual([
+  expect(withoutHistoryEvents(events).slice(3)).toEqual([
     {
       type: 'message',
       version: AGENT_WIRE_VERSION,
@@ -171,9 +173,10 @@ test('the placeholder reaches the browser before a slow Planner is called and ne
     expect(events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
     ]);
     expect(plannerCalls).toEqual([
-      { at: 0, seen: ['placeholder', 'accepted'] },
+      { at: 0, seen: ['placeholder', 'accepted', 'history'] },
     ]);
     await time.tickAsync(4_999);
     expect(events.some((event) => event.type === 'ui_change')).toBe(false);
@@ -228,6 +231,7 @@ test('a repeated input never repeats its layout or spends another Planner call',
   expect(events.map((event) => event.type)).toEqual([
     'placeholder',
     'accepted',
+    'history',
     'ui_change',
   ]);
   await connection.send({
@@ -328,6 +332,7 @@ test('closing a connection aborts its Planner and never emits its late result', 
   expect(events.map((event) => event.type)).toEqual([
     'placeholder',
     'accepted',
+    'history',
   ]);
 });
 
@@ -377,7 +382,10 @@ test('a UI-only clarification ships its partial change and replies with the ques
   expect(events.map((event) => event.type)).toEqual([
     'placeholder',
     'accepted',
+    'history',
     'ui_change',
+    'history',
+    'history',
     'message',
     'finished',
   ]);
@@ -408,6 +416,8 @@ test('a UI-only clarification with nothing to show replies with the question and
   expect(events.map((event) => event.type)).toEqual([
     'placeholder',
     'accepted',
+    'history',
+    'history',
     'message',
     'finished',
   ]);
@@ -455,7 +465,10 @@ test('a UI-only clarification from an Engine Planner ships its partial change an
     expect(events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
+      'history',
+      'history',
       'message',
       'finished',
     ]);
@@ -550,7 +563,7 @@ test('a UI-only clarification whose partial change is not acknowledged ends its 
     const change = await untilEvent(events, 'ui_change');
     time.advance(100);
     await sending;
-    expect(events.slice(-2)).toMatchObject([
+    expect(withoutHistoryEvents(events).slice(-2)).toMatchObject([
       {
         type: 'error',
         runId: change.runId,
@@ -598,6 +611,8 @@ test('a UI-only plan that changes nothing on a confirmed screen replies and fini
   expect(events.map((event) => event.type)).toEqual([
     'placeholder',
     'accepted',
+    'history',
+    'history',
     'message',
     'finished',
   ]);
@@ -630,11 +645,12 @@ test('a failed Planner ends its run once without exposing provider errors or pri
   expect(events.map((event) => event.type)).toEqual([
     'placeholder',
     'accepted',
+    'history',
     'error',
     'finished',
   ]);
   const finished = events.filter((event) => event.type === 'finished');
-  expect(events[2]).toMatchObject({
+  expect(events[3]).toMatchObject({
     code: finished[0]?.code,
     runId: finished[0]?.runId,
   });
@@ -880,7 +896,7 @@ test('an unacknowledged change fails only its own run with ui_ack_timeout and le
     expect(sent).toBe(false);
     time.advance(1);
     await sending;
-    expect(events.slice(-2)).toMatchObject([
+    expect(withoutHistoryEvents(events).slice(-2)).toMatchObject([
       {
         type: 'error',
         runId: change.runId,
@@ -1121,7 +1137,10 @@ test('a throwing observer cannot strand a run or change event order for other ob
     expect(events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
+      'history',
+      'history',
       'message',
       'finished',
     ]);
@@ -1173,10 +1192,16 @@ test('observer-triggered inputs and acknowledgements keep one event order and re
       'accepted',
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
+      'history',
+      'history',
+      'history',
       'message',
       'finished',
       'ui_change',
+      'history',
+      'history',
       'message',
       'finished',
     ]);
@@ -1422,7 +1447,10 @@ test('host debug logs follow the event stream with correlation fields only and s
     expect(agentLogs().map((entry) => entry.message)).toEqual([
       'agent.placeholder',
       'agent.accepted',
+      'agent.history',
       'agent.ui_change',
+      'agent.history',
+      'agent.history',
       'agent.message',
       'agent.finished',
     ]);
@@ -1434,7 +1462,10 @@ test('host debug logs follow the event stream with correlation fields only and s
         runId: change.runId,
         disposition: 'ui_only',
       },
+      { sessionId: 'logged' },
       { sessionId: 'logged', runId: change.runId, changeId: change.changeId },
+      { sessionId: 'logged' },
+      { sessionId: 'logged' },
       { sessionId: 'logged', runId: change.runId },
       {
         sessionId: 'logged',
@@ -1456,12 +1487,12 @@ test('host debug logs follow the event stream with correlation fields only and s
       ...utterance(),
       inputId: MessageId('input-2'),
     });
-    expect(agentLogs()).toHaveLength(7);
+    expect(agentLogs()).toHaveLength(11);
     connection.close();
     gate.resolve();
     await pending;
     await connection.send({ ...utterance(), inputId: MessageId('input-3') });
-    expect(agentLogs()).toHaveLength(7);
+    expect(agentLogs()).toHaveLength(11);
   } finally {
     connection.close();
   }
@@ -1753,7 +1784,10 @@ test('an acknowledgement repeated from the run it finishes is unknown and cannot
     expect(events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
+      'history',
+      'history',
       'message',
       'finished',
       'error',
@@ -1869,10 +1903,11 @@ const expectErrorObserverSendIsPlanned = async (trigger: unknown) => {
     await acknowledge(connection, await untilEvent(events, 'ui_change'));
     await followUp;
     expect(plans).toBe(1);
-    expect(events.map((event) => event.type).slice(0, 4)).toEqual([
+    expect(events.map((event) => event.type).slice(0, 5)).toEqual([
       'error',
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
     ]);
   } finally {
@@ -2435,4 +2470,8 @@ function acknowledge(
     chart,
     actionOutcomes: [],
   });
+}
+
+function withoutHistoryEvents(events: readonly AgentEvent[]): AgentEvent[] {
+  return events.filter((event) => event.type !== 'history');
 }

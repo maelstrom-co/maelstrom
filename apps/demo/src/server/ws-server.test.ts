@@ -13,6 +13,7 @@ import {
   ChartRequestMessage,
   decodeServerEnvelope,
   encodeEnvelope,
+  HistoryGetMessage,
   InstanceId,
   MessageId,
   ok,
@@ -121,6 +122,35 @@ function stubEngine(): Engine {
       throw new Error('getHistory not stubbed');
     },
   };
+}
+
+const notes = InstanceId('notes-main');
+
+async function uiOnlyEngine() {
+  const { createEngine, createInMemoryStore } = await vi.importActual<
+    typeof import('@maelstrom-co/engine')
+  >('@maelstrom-co/engine');
+  return createEngine({
+    logger: { debug() {}, info() {}, warn() {}, error() {} },
+    retry: false,
+    history: { store: createInMemoryStore() },
+    planner: async () =>
+      ok({
+        type: 'plan',
+        userMessage: 'Here you go.',
+        rationale: 'Asked for it.',
+        executionPlan: [],
+        layout: {
+          positions: [
+            {
+              instanceId: notes,
+              position: { row: 0, column: 6 },
+              size: { width: 6, height: 4 },
+            },
+          ],
+        },
+      }),
+  });
 }
 
 describe('truncateCloseReason (Finding #1)', () => {
@@ -265,7 +295,7 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
 
   it('sends no result or error frame for a legacy assistant_message', async () => {
     const handlers = createWebSocketHandlers({
-      sharedEngine: stubEngine(),
+      sharedEngine: await uiOnlyEngine(),
       sharedEngineInitError: null,
     });
     const ws = makeFakeWs();
@@ -282,12 +312,12 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
       assistantFrame,
     );
 
-    expect(ws.sent).toHaveLength(0);
+    expect(withoutHistoryFrames(ws.sent)).toHaveLength(0);
   });
 
   it('sends a correlated result for an acknowledged assistant_message', async () => {
     const handlers = createWebSocketHandlers({
-      sharedEngine: stubEngine(),
+      sharedEngine: await uiOnlyEngine(),
       sharedEngineInitError: null,
     });
     const ws = makeFakeWs();
@@ -304,8 +334,9 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
       assistantFrame,
     );
 
-    expect(ws.sent).toHaveLength(1);
-    const decoded = decodeServerEnvelope(ws.sent[0]);
+    const replies = withoutHistoryFrames(ws.sent);
+    expect(replies).toHaveLength(1);
+    const decoded = decodeServerEnvelope(replies[0]);
     expect(decoded.ok).toBe(true);
     if (
       !decoded.ok ||
@@ -336,7 +367,6 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
 });
 
 describe('createWebSocketHandlers agent frames (UI-only route)', () => {
-  const notes = InstanceId('notes-main');
   const chart: ChartRequest = {
     type: 'chart_request',
     context: {
@@ -479,6 +509,362 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
     });
     expect(settled[1]).toMatchObject({ type: 'finished', ok: true });
   });
+
+  async function sendAcknowledgedUtterance(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+  ) {
+    const socket = ws as unknown as Parameters<typeof handlers.message>[0];
+    const utteranceFrame = handlers.message(
+      socket,
+      encodeEnvelope(
+        AgentInputMessage({
+          sessionId: SessionId('s-1'),
+          input: {
+            type: 'utterance',
+            version: AGENT_WIRE_VERSION,
+            inputId: MessageId('input-1'),
+            text: 'move the notes',
+            source: 'text',
+            chart,
+          },
+        }),
+      ),
+    );
+    await vi.waitFor(() => {
+      expect(agentEvents(ws.sent).map((event) => event.type)).toContain(
+        'ui_change',
+      );
+    });
+    const change = agentEvents(ws.sent).find(
+      (event) => event.type === 'ui_change',
+    );
+    if (change?.type !== 'ui_change') throw new Error('expected ui_change');
+    await handlers.message(
+      socket,
+      encodeEnvelope(
+        AgentInputMessage({
+          sessionId: SessionId('s-1'),
+          input: {
+            type: 'ui_applied',
+            version: AGENT_WIRE_VERSION,
+            changeId: change.changeId,
+            chart,
+            actionOutcomes: [],
+          },
+        }),
+      ),
+    );
+    await utteranceFrame;
+  }
+
+  async function requestHistory(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+    sessionId = SessionId('s-1'),
+  ) {
+    const before = ws.sent.length;
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        HistoryGetMessage({ sessionId, id: MessageId('history-1') }),
+      ),
+    );
+    expect(ws.sent).toHaveLength(before + 1);
+    const decoded = decodeServerEnvelope(ws.sent[before]);
+    if (!decoded.ok) throw new Error('expected a decodable reply');
+    return decoded.value;
+  }
+
+  it('answers a history request before any agent input from the engine history store, empty', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+
+    expect(await requestHistory(handlers, ws)).toEqual({
+      type: 'engine.history.response',
+      requestId: MessageId('history-1'),
+      entries: [],
+    });
+  });
+
+  it('answers a history request after an agent utterance with that turn from the transcript', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    const reply = await requestHistory(handlers, ws);
+
+    if (reply.type !== 'engine.history.response')
+      throw new Error('expected engine.history.response');
+    expect(reply.requestId).toBe(MessageId('history-1'));
+    expect(reply.entries).toHaveLength(1);
+    expect(reply.entries[0]).toMatchObject({
+      kind: 'turn',
+      sessionId: SessionId('s-1'),
+      userIntent: 'move the notes',
+      assistantMessage: 'Here you go.',
+    });
+  });
+
+  it('records an acknowledged injection after an utterance in the transcript and shows it in the next history reply', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AcknowledgedAssistantMessage({
+          sessionId: SessionId('s-1'),
+          id: MessageId('inject-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    const replies = withoutHistoryFrames(ws.sent.slice(before));
+    expect(replies).toHaveLength(1);
+    expect(JSON.parse(replies[0]!)).toEqual({
+      type: 'engine.assistant_message.result',
+      requestId: 'inject-1',
+      sessionId: 's-1',
+      outcome: 'inserted',
+    });
+    const reply = await requestHistory(handlers, ws);
+    if (reply.type !== 'engine.history.response')
+      throw new Error('expected engine.history.response');
+    expect(reply.entries.map((entry) => entry.kind)).toEqual([
+      'turn',
+      'injection',
+    ]);
+    expect(reply.entries[1]).toMatchObject({
+      id: MessageId('inject-1'),
+      content: 'Anything else?',
+    });
+  });
+
+  it('answers a history request for another session with session_mismatch while an agent session is open', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    expect(
+      await requestHistory(handlers, ws, SessionId('other-session')),
+    ).toMatchObject({
+      type: 'engine.error',
+      requestId: MessageId('history-1'),
+      sessionId: SessionId('other-session'),
+      code: 'session_mismatch',
+    });
+  });
+
+  for (const [label, injection] of [
+    [
+      'an acknowledged',
+      AcknowledgedAssistantMessage({
+        sessionId: SessionId('s-1'),
+        id: MessageId('inject-1'),
+        content: 'Welcome back.',
+      }),
+    ],
+    [
+      'a legacy',
+      AssistantInjectionMessage({
+        sessionId: SessionId('s-1'),
+        id: MessageId('inject-1'),
+        content: 'Welcome back.',
+      }),
+    ],
+  ] as const) {
+    it(`gives a later chart_request planner ${label} injection made while an agent session is open`, async () => {
+      const { createEngine, createInMemoryStore } = await vi.importActual<
+        typeof import('@maelstrom-co/engine')
+      >('@maelstrom-co/engine');
+      const plannerHistories: unknown[] = [];
+      const handlers = createWebSocketHandlers({
+        sharedEngine: createEngine({
+          logger: { debug() {}, info() {}, warn() {}, error() {} },
+          retry: false,
+          history: { store: createInMemoryStore() },
+          planner: async (input) => {
+            plannerHistories.push(input.history);
+            return ok({
+              type: 'plan',
+              userMessage: 'Here you go.',
+              rationale: 'Asked for it.',
+              executionPlan: [],
+              layout: { positions: [] },
+            });
+          },
+        }),
+        sharedEngineInitError: null,
+      });
+      const ws = makeFakeWs();
+      const socket = ws as unknown as Parameters<typeof handlers.message>[0];
+      await sendAcknowledgedUtterance(handlers, ws);
+      plannerHistories.length = 0;
+
+      await handlers.message(socket, encodeEnvelope(injection));
+      await handlers.message(socket, chartRequest);
+
+      expect(plannerHistories).toEqual([
+        expect.arrayContaining([
+          { role: 'assistant', content: 'Welcome back.' },
+        ]),
+      ]);
+      expect(await historyKinds(handlers, ws)).toEqual(['turn', 'injection']);
+    });
+  }
+
+  it('rejects a playground.hello on a live connection and keeps the transcript', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      JSON.stringify({
+        type: 'playground.hello',
+        sessionId: 's-1',
+        apiKey: 'sk-visitor-key-1234567',
+      }),
+    );
+
+    expect(ws.sent).toHaveLength(before + 1);
+    expect(JSON.parse(ws.sent[before]!)).toMatchObject({
+      type: 'engine.error',
+      code: 'invalid_envelope',
+    });
+    expect(await historyKinds(handlers, ws)).toEqual(['turn']);
+  });
+
+  async function injectAcknowledged(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+    id: MessageId,
+  ) {
+    const before = ws.sent.length;
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AcknowledgedAssistantMessage({
+          sessionId: SessionId('s-1'),
+          id,
+          content: 'Welcome back.',
+        }),
+      ),
+    );
+    const replies = withoutHistoryFrames(ws.sent.slice(before));
+    expect(replies).toHaveLength(1);
+    return JSON.parse(replies[0]!) as unknown;
+  }
+
+  async function historyKinds(
+    handlers: ReturnType<typeof createWebSocketHandlers>,
+    ws: ReturnType<typeof makeFakeWs>,
+  ) {
+    const reply = await requestHistory(handlers, ws);
+    if (reply.type !== 'engine.history.response')
+      throw new Error('expected engine.history.response');
+    return reply.entries.map((entry) => entry.kind);
+  }
+
+  it('records an acknowledged injection sent before the first utterance in the transcript, ahead of that turn', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+
+    expect(
+      await injectAcknowledged(handlers, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'inserted' });
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    expect(await historyKinds(handlers, ws)).toEqual(['injection', 'turn']);
+  });
+
+  it('dedupes an acknowledged injection id sent again after the first utterance', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+
+    expect(
+      await injectAcknowledged(handlers, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'inserted' });
+    await sendAcknowledgedUtterance(handlers, ws);
+
+    expect(
+      await injectAcknowledged(handlers, ws, MessageId('greeting-1')),
+    ).toMatchObject({ outcome: 'deduped' });
+  });
+
+  it('records a legacy injection in the open transcript without sending a frame', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AssistantInjectionMessage({
+          sessionId: SessionId('s-1'),
+          id: MessageId('legacy-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    expect(withoutHistoryFrames(ws.sent.slice(before))).toHaveLength(0);
+    expect(await historyKinds(handlers, ws)).toEqual(['turn', 'injection']);
+  });
+
+  it('sends no frame for a legacy injection that belongs to another session', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws);
+    const before = ws.sent.length;
+
+    await handlers.message(
+      ws as unknown as Parameters<typeof handlers.message>[0],
+      encodeEnvelope(
+        AssistantInjectionMessage({
+          sessionId: SessionId('other-session'),
+          id: MessageId('legacy-1'),
+          content: 'Anything else?',
+        }),
+      ),
+    );
+
+    expect(ws.sent).toHaveLength(before);
+    expect(await historyKinds(handlers, ws)).toEqual(['turn']);
+  });
 });
 
 describe('buildSharedEngine redaction', () => {
@@ -569,3 +955,14 @@ describe('buildSharedEngine redaction', () => {
     }
   });
 });
+
+function withoutHistoryFrames(sent: readonly string[]): string[] {
+  return sent.filter((wire) => {
+    const decoded = decodeServerEnvelope(wire);
+    return !(
+      decoded.ok &&
+      decoded.value.type === 'engine.agent.event' &&
+      decoded.value.event.type === 'history'
+    );
+  });
+}

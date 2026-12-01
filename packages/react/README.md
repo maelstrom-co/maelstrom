@@ -26,7 +26,7 @@ Or: `npm install` / `pnpm add` / `yarn add @maelstrom-co/react`
   - `useMaelstrom` — intent submission and connection status
   - `useVessel` and `useActions` — vessel-level state
   - `useInstance` — raw access to the Maelstrom instance
-  - `useAgentRun` and `useAgentEvent` — Agent Run state and raw agent events
+  - `useAgentRun`, `useAgentHistory` and `useAgentEvent` — Agent Run state, the live conversation history and raw agent events
 - **`.with(extension)`** — builder for optional extensions
 
 ## Quick example
@@ -68,7 +68,7 @@ export function App() {
 
 The agent loop is experimental in 0.3 and may change in any minor release, without deprecation aliases.
 
-`m.useAgentRun()` returns the Agent Run state of the Provider's Orchestrator, read from `orchestrator.agent.store`, and a stable `sendMessage`. `run` is the run of the most recently sent input. Branch on `run.status` to render each stage.
+`m.useAgentRun()` returns the Agent Run state of the Provider's Orchestrator, read from `orchestrator.agent.runs`, and a stable `sendMessage`. `run` is the run of the most recently sent input. Branch on `run.status` to render each stage.
 
 ```tsx
 function AgentReply() {
@@ -92,6 +92,27 @@ function AgentReply() {
 `sendMessage` returns `{ inputId, result }` at once and never throws. The input shows as `pending` right away. `result` settles once with the run state at that moment and never rejects. A message that never left the client settles `not_submitted`. A `lost` result does not prove the agent missed the text, so do not resend it automatically. A `stale_run` loss can recover in the snapshot when later events arrive, see `run.lostReason`. An input the agent treats as noise ends `ignored`. `isSettled(run)` tells settled runs from open ones.
 
 To follow raw agent events such as `ui_change` or `finished`, call `m.useAgentEvent(type, handler)`.
+
+`m.useAgentHistory()` returns the conversation of the session, read from `orchestrator.agent.history`. Mounting the first reader starts the history read, and `entries` then follow each turn the Engine pushes, oldest first. A turn whose run is still going grows as it streams. `status` is `loading` during the read and `error`, with `error` set, when it failed. Pass a selector to re-render only when that slice changes.
+
+```tsx
+function Conversation() {
+  const { status, entries } = m.useAgentHistory();
+
+  if (status === 'error') return <p role="alert">History unavailable.</p>;
+  return (
+    <ol>
+      {entries.map((entry) =>
+        entry.kind === 'turn' ? (
+          <li key={entry.id}>
+            {entry.userIntent} {entry.assistantMessage}
+          </li>
+        ) : null,
+      )}
+    </ol>
+  );
+}
+```
 
 ## Docs
 

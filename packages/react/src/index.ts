@@ -12,6 +12,8 @@ export type {
 export { HttpConnector, WebSocketConnector } from '@maelstrom-co/client';
 export type {
   AgentConversationEvents,
+  AgentHistorySnapshot,
+  AgentHistoryStatus,
   AgentInputAcceptedEvent,
   AgentMessageSubmission,
   AgentRunAccepted,
@@ -51,6 +53,7 @@ export type {
   AgentRunMetrics,
   ChangeId,
   RunId,
+  SessionHistoryEntry,
 } from '@maelstrom-co/protocol';
 export { defineVessel } from '@maelstrom-co/protocol';
 export type { ChartProps } from './lib/chart/chart.js';

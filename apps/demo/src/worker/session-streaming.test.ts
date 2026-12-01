@@ -164,6 +164,7 @@ it('the hosted socket streams a real Planner response and waits for its own ackn
     expect(socket.events().map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
     ]);
     expect(settled).toBe(false);
@@ -271,6 +272,7 @@ it.each(['webSocketClose', 'webSocketError'] as const)(
     expect(socket.events().map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
     ]);
     await object.webSocketMessage(
       ws,

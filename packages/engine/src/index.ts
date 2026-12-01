@@ -26,6 +26,12 @@ export type {
   ToolSideEffect,
 } from './lib/agent-session/index.js';
 export { serverTool, ToolError } from './lib/agent-session/index.js';
+// Agent Connection Envelopes: history and injection dispatch for hosts with an open Agent Session
+export type { AgentConnectionEnvelope } from './lib/agent-connection-envelope.js';
+export {
+  handleAgentConnectionEnvelope,
+  isAgentConnectionEnvelope,
+} from './lib/agent-connection-envelope.js';
 // Config
 export type { EngineConfig } from './lib/config.js';
 export { resolveConfig } from './lib/config.js';
@@ -38,7 +44,7 @@ export type {
 export { createDiagnosticConnection } from './lib/diagnostics.js';
 export type { Engine } from './lib/engine.js';
 export { createEngine } from './lib/engine.js';
-// Envelope handler — shared WS-host dispatch entry point
+// Envelope handler: WS-host dispatch for frames no open Agent Session answers
 export { handleEnvelope, recoverCorrelation } from './lib/envelope-handler.js';
 // Error types + constructors
 export type {

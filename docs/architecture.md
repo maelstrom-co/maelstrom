@@ -214,12 +214,13 @@ The protocol defines message shapes between client and Engine host, independent 
 
 #### Message Types
 
-Messages travel as **envelopes** over the duplex stream. `EngineMessage` describes the `chart_request` and `assistant_message` inputs handled by the Engine. The envelope layer also contains transport and session-history frames and Agent Session frames. An assistant-message injection is persisted into history; it is not itself a planner request.
+Messages travel as **envelopes** over the duplex stream. `EngineMessage` describes the `chart_request` and `assistant_message` inputs handled by the Engine. The envelope layer also contains transport and session-history frames and Agent Session frames. An assistant-message injection is recorded into history (the Agent Session transcript when one is open, otherwise the Engine's history store). It is not itself a planner request.
 
 **Client → Engine host (`ClientEnvelope`):**
 
 - `chart_request` (`ChartRequestMessage`): User intent and current Chart state
 - `assistant_message` (`AssistantInjectionMessage`): Inject an assistant turn into session history
+- `client.assistant_message.acknowledged` (`AcknowledgedAssistantMessage`): Inject an assistant turn and ask for a correlated outcome
 - `client.history.get` (`HistoryGetMessage`): Ask the host to replay recorded session history
 - `client.agent.input` (`AgentInputMessage`): Wraps one `AgentInput` (`utterance`, `ui_applied`) under `input`
 
@@ -227,6 +228,7 @@ Messages travel as **envelopes** over the duplex stream. `EngineMessage` describ
 
 - `engine.maelstrom.response` (`MaelstromResponseMessage`): User-facing message, execution plan, and layout
 - `engine.history.response` (`HistoryResponseMessage`): The recorded session-history entries
+- `engine.assistant_message.result` (`AssistantMessageResultMessage`): The outcome of an acknowledged injection, `inserted` or `deduped`
 - `engine.error` (`EngineErrorMessage`): A failure, correlated to the request when recoverable
 - `engine.agent.event` (`AgentEventMessage`): Wraps one `AgentEvent` (`placeholder`, `accepted`, `started`, `message`, `ui_change`, `tool_call`, `tool_result`, `finished`, `error`) under `event`
 
@@ -235,6 +237,8 @@ Messages travel as **envelopes** over the duplex stream. `EngineMessage` describ
 The client applies agent events through `Orchestrator.sendMessage` and `Orchestrator.agent`. `sendMessage` hands the user's text to the connector as an `utterance` input, never reports busy and never throws. It returns the input id at once with a `result` promise that settles exactly once with the input's Agent Run state, never rejecting: `finished`, `ignored` (a `noise` input), `failed`, `lost` (outcome unknown, never resend automatically) or `not_submitted` (the message never left the client). Any `conversation_lost` settles every open input `lost`, and disposing the Orchestrator reports `disconnected` first, so no result is left waiting. `Orchestrator.agent` is `{ events, store }`: `events` exposes the raw events to the app, and `store` holds the Agent Run state of the latest 20 inputs sent through `sendMessage`, folded from the same events. `result` is tracked apart from that cap. On each `ui_change` the Orchestrator applies the layout, runs the execution plan, then acknowledges with the real Chart and one outcome per Action in plan order. `accepted` and `ui_change` are surfaced to the app after the fact: `accepted` links the input id to its Agent Run, and `ui_change` reports the change and its Action outcomes once applying it finished, so listeners can alter neither the apply nor the acknowledgement. Only `WebSocketConnector` carries this path. In `@maelstrom-co/react`, the `createMaelstrom` instance's `m.useAgentRun()` subscribes to `orchestrator.agent.store` and returns its state with a `sendMessage`, and `m.useAgentEvent(type, handler)` follows the raw events. `/shop` renders its runs through `m.useAgentRun()` on every build, because servers without an agent still answer agent inputs on the UI-only route with a Planner reply. Voice `submit_intent` intents can take the same agent path through the `maelstromRealtime` `sendAgentMessage` option, which is opt-in because not every connector carries agent inputs. The voice session answers the tool call from the submission's `result`. `/shop` passes it on every build, so voice and typed text go through `sendMessage` together, with source `voice` or `text`.
 
 The protocol package owns the envelope codecs: `encodeEnvelope` serializes an envelope, and `decodeClientEnvelope` / `decodeServerEnvelope` return a `Result` and never throw. A malformed frame yields an `EnvelopeError` rather than a rejected promise. The client `WebSocketConnector` and the Engine-side `handleEnvelope` use these codecs to adapt the wire contract to their respective boundaries; hosts should not hand-build or hand-parse wire shapes.
+
+A host answers history reads and assistant injections (`client.history.get`, `client.assistant_message.acknowledged` and the legacy `assistant_message`) per browser connection. While the connection has an open Agent Session, `handleAgentConnectionEnvelope` answers them from that session's transcript through the connection's `getHistory()` and `addAssistantMessage()`, with `isAgentConnectionEnvelope` selecting the frames. Otherwise `handleEnvelope` answers history reads from the Engine's history store, so a history read before the first agent input or injection is answered rather than refused (an empty list for a fresh session on an Engine with history configured). An injection opens the Agent Session. An injection the transcript accepts is also written to the Engine's history store, because a `chart_request` still plans from that store. Entries written to the store before the Agent Session opened, such as `chart_request` turns, do not appear in history read from the transcript. The transcript lives in memory with its connection and does not survive a reconnect or a Durable Object hibernation. A `playground.hello` runs only on a keyless connection, such as one woken from hibernation, and starts a fresh Agent Session. A repeated `playground.hello` on a live keyed connection is rejected as an invalid envelope and the transcript is kept.
 
 #### Transport Agnostic
 

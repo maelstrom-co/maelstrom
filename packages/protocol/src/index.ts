@@ -15,6 +15,7 @@ export type {
   AgentEvent,
   AgentFinishedEvent,
   AgentFinishReason,
+  AgentHistoryEvent,
   AgentInput,
   AgentInputSource,
   AgentMessageEvent,
