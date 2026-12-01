@@ -214,6 +214,40 @@ describe('ShopHistoryPanel', () => {
     });
     expect(list.scrollTop).toBe(0);
   });
+
+  it('follows a reply that fills in a turn already on screen', async () => {
+    let history: readonly SessionHistoryEntry[] = [
+      turn('input-1', 'show my orders'),
+    ];
+    const view = await renderPanel(() => Promise.resolve(history));
+    await waitFor(() => {
+      expect(view.panel().getAllByRole('listitem')).toHaveLength(1);
+    });
+    const list = view.panel().getByRole('list');
+    let scrollHeight = 400;
+    Object.defineProperty(list, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(list, 'clientHeight', {
+      configurable: true,
+      value: 100,
+    });
+    list.scrollTop = 300;
+    fireEvent.scroll(list);
+
+    history = [
+      turn('input-1', 'show my orders', {
+        assistantMessage: 'Here are your orders.',
+      }),
+    ];
+    scrollHeight = 460;
+    view.finishRun(RunId('run-1'));
+    await waitFor(() => {
+      expect(view.panel().getByText('Here are your orders.')).toBeTruthy();
+    });
+    expect(list.scrollTop).toBe(460);
+  });
 });
 
 const EMPTY_COPY = 'Ask for something to start the conversation.';

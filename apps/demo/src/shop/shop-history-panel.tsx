@@ -21,7 +21,7 @@ export function ShopHistoryPanel({
   useLayoutEffect(() => {
     const list = listRef.current;
     if (list && followNewestRef.current) list.scrollTop = list.scrollHeight;
-  }, [visibleEntries.length]);
+  }, [entries]);
 
   return (
     <aside
