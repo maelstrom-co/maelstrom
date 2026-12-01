@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { diagnosticCapture } from '../lib/diagnostic-capture';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
+import { shopOrchestrator } from './shop-orchestrator';
 import { SHOP_VOICE_PROVIDERS } from './voice-providers';
 
 const state = vi.hoisted(() => ({
@@ -83,24 +84,11 @@ describe('shop instance', () => {
     expect(state.installedExtensions).toEqual([
       state.realtimeExtension,
       state.telemetryOwner.extension,
-      expect.any(Function),
+      shopOrchestrator,
       state.devtoolsExtension,
     ]);
     expect(state.realtimeOptions).toHaveLength(1);
     expect(state.telemetryOwners).toBe(1);
-  });
-
-  it('reads the Orchestrator of the surrounding Provider', () => {
-    const orchestrator = { name: 'orchestrator' };
-    const extension = state.installedExtensions[2] as (context: {
-      useMaelstromContext: () => { orchestrator: unknown };
-    }) => { useShopOrchestrator: () => unknown };
-
-    const { useShopOrchestrator } = extension({
-      useMaelstromContext: () => ({ orchestrator }),
-    });
-
-    expect(useShopOrchestrator()).toBe(orchestrator);
   });
 
   it('offers GPT-Live and OpenAI Realtime with no spoken opening', () => {

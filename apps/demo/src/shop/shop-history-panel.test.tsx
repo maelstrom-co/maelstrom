@@ -24,9 +24,9 @@ import {
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const m = createMaelstrom({ vessels: [] }).with((context) => ({
-  useShopOrchestrator: () => context.useMaelstromContext().orchestrator,
-}));
+import { shopOrchestrator } from './shop-orchestrator';
+
+const m = createMaelstrom({ vessels: [] }).with(shopOrchestrator);
 
 vi.doMock('./maelstrom', () => ({ shopM: m }));
 

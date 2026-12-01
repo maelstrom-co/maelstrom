@@ -7,6 +7,7 @@ import { diagnosticCapture } from '../lib/diagnostic-capture';
 import { createAdapter } from '../lib/voice-adapter';
 import { voiceProviderStore } from '../lib/voice-provider';
 import { sendShopInput } from './send-shop-input';
+import { shopOrchestrator } from './shop-orchestrator';
 import { cartEntry } from './vessels/cart.vessel';
 import { catalogEntry } from './vessels/catalog.vessel';
 import { checkoutEntry } from './vessels/checkout.vessel';
@@ -39,9 +40,7 @@ export const shopM = createMaelstrom({
     }),
   )
   .with(shopTelemetry.extension)
-  .with((context) => ({
-    useShopOrchestrator: () => context.useMaelstromContext().orchestrator,
-  }))
+  .with(shopOrchestrator)
   .with(
     devtools({
       capture: diagnosticCapture,
