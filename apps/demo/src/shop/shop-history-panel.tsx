@@ -1,4 +1,5 @@
 import type { SessionHistoryEntry, SessionId } from '@maelstrom-co/protocol';
+import { useLayoutEffect, useRef } from 'react';
 
 import { useShopHistory } from './use-shop-history';
 
@@ -13,6 +14,14 @@ export function ShopHistoryPanel({
   readonly sessionId: SessionId;
 }) {
   const { entries, error } = useShopHistory(sessionId);
+  const visibleEntries = entries.filter(hasVisibleLine);
+  const listRef = useRef<HTMLOListElement>(null);
+  const followNewestRef = useRef(true);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list && followNewestRef.current) list.scrollTop = list.scrollHeight;
+  }, [visibleEntries.length]);
 
   return (
     <aside
@@ -28,18 +37,20 @@ export function ShopHistoryPanel({
           {error}
         </p>
       )}
-      {entries.length === 0 ? (
+      {visibleEntries.length === 0 ? (
         <p className="shop-history-empty">
           Ask for something to start the conversation.
         </p>
       ) : (
-        <ol className="shop-history-list">
-          {entries.map((entry) => (
-            <li
-              key={`${entry.kind}:${entry.id}`}
-              className="shop-history-entry"
-              data-kind={entry.kind}
-            >
+        <ol
+          ref={listRef}
+          className="shop-history-list"
+          onScroll={(event) => {
+            followNewestRef.current = isNearBottom(event.currentTarget);
+          }}
+        >
+          {visibleEntries.map((entry) => (
+            <li key={`${entry.kind}:${entry.id}`} className="shop-history-entry">
               <HistoryEntry entry={entry} />
             </li>
           ))}
@@ -54,36 +65,65 @@ function HistoryEntry({ entry }: { readonly entry: SessionHistoryEntry }) {
     case 'turn':
       return (
         <>
-          <p className="shop-history-line" data-role="user">
-            <span className="shop-history-speaker">You</span>
-            {entry.userIntent}
-          </p>
+          {entry.userIntent ? (
+            <HistoryLine role="user" text={entry.userIntent} />
+          ) : null}
           {entry.assistantMessage ? (
-            <p className="shop-history-line" data-role="assistant">
-              <span className="shop-history-speaker">Assistant</span>
-              {entry.assistantMessage}
-            </p>
+            <HistoryLine role="assistant" text={entry.assistantMessage} />
           ) : null}
           {entry.uiChange ? (
-            <p className="shop-history-line" data-role="screen">
-              <span className="shop-history-speaker">Screen</span>
-              {entry.uiChange}
-            </p>
+            <HistoryLine role="screen" text={entry.uiChange} />
           ) : null}
         </>
       );
     case 'injection':
-      return (
-        <p className="shop-history-line" data-role="assistant">
-          <span className="shop-history-speaker">Assistant</span>
-          {entry.content}
-        </p>
-      );
+      return <HistoryLine role="assistant" text={entry.content} />;
     default:
       return assertNever(entry);
   }
 }
 
+function HistoryLine({
+  role,
+  text,
+}: {
+  readonly role: HistoryRole;
+  readonly text: string;
+}) {
+  return (
+    <p className="shop-history-line" data-role={role}>
+      <span className="shop-history-speaker">{SPEAKER_LABEL[role]}</span>
+      {text}
+    </p>
+  );
+}
+
+// A turn's user intent is empty when no user input started it, such as a chart
+// resize recorded before the Agent Session opened.
+function hasVisibleLine(entry: SessionHistoryEntry): boolean {
+  return (
+    entry.kind === 'injection' ||
+    Boolean(entry.userIntent || entry.assistantMessage || entry.uiChange)
+  );
+}
+
+function isNearBottom(list: HTMLElement): boolean {
+  return (
+    list.scrollHeight - list.scrollTop - list.clientHeight <=
+    NEAR_BOTTOM_TOLERANCE_PX
+  );
+}
+
 function assertNever(value: never): never {
   throw new Error(`Unhandled history entry: ${JSON.stringify(value)}`);
 }
+
+type HistoryRole = 'user' | 'assistant' | 'screen';
+
+const SPEAKER_LABEL: Readonly<Record<HistoryRole, string>> = {
+  user: 'You',
+  assistant: 'Assistant',
+  screen: 'Screen',
+};
+
+const NEAR_BOTTOM_TOLERANCE_PX = 16;
