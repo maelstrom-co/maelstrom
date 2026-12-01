@@ -1,7 +1,8 @@
 import type { ChangeId } from '@maelstrom-co/protocol';
 
 /**
- * How a `change_screen` call ended.
+ * How a Screen Change goal ended, whether a `change_screen` call or a
+ * Screen Change job asked for it.
  *
  * - `applied`: the screen confirmed the change, or already showed the goal.
  * - `failed`: the Planner could not plan the goal, or some steps did not run.
@@ -22,9 +23,12 @@ export type ScreenChangeStatus =
   | 'cancelled'
   | 'queued';
 
-/** What one `change_screen` call answers the loop model. */
+/**
+ * How one Screen Change goal settled: the answer to a `change_screen` call,
+ * or the result of a Screen Change job goal.
+ */
 export interface ScreenChangeResult {
-  /** How the call ended. */
+  /** How the goal ended. */
   readonly status: ScreenChangeStatus;
   /**
    * An Engine-written line naming the status and the quoted goal, at most
@@ -44,6 +48,20 @@ export interface ScreenChangeResult {
    * screen confirmed that layout.
    */
   readonly onScreen?: readonly string[];
+  /**
+   * The Planner's reply to the user, when it wrote one that is not blank.
+   * Present only on results of Screen Change jobs that asked for a reply,
+   * never on a `change_screen` answer.
+   */
+  readonly userMessage?: string;
+  /**
+   * Why the goal did not settle as planned, such as `planning_timeout`,
+   * `ui_ack_timeout`, `ui_apply_failed`, `missing_chart`, `internal_error`
+   * or the Planner error tag. A clarification whose change failed or was not
+   * confirmed keeps its code. Present only on results of Screen Change jobs
+   * that asked for a reply, never on a `change_screen` answer.
+   */
+  readonly code?: string;
 }
 
 /**
@@ -60,7 +78,7 @@ export type ScreenChangeOutcome =
 export const SCREEN_CHANGE_SUMMARY_MAX_CHARS = 200;
 
 /**
- * Builds the summary of a `change_screen` result, such as
+ * Builds the summary of a Screen Change result, such as
  * `applied: "show order o-1"` or
  * `failed (some steps did not run): "show order o-1"`. The goal is shortened
  * inside its quotes, ending with an ellipsis, so the summary stays within

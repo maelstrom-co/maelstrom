@@ -19,6 +19,7 @@ import {
   type DiagnosticObservers,
   observeUiChangeEmitted,
 } from './agent-diagnostics.js';
+import { changeError } from './change-error.js';
 import type { OrderedEmitter } from './ordered-emitter.js';
 import {
   buildAcceptanceEvents,
@@ -287,15 +288,6 @@ export function createRunScheduler({
     });
     reject(changeError(changeId, 'unknown_change', 'Unknown UI change.'));
   }
-}
-
-/** Builds the agent `error` event that refuses a `ui_applied` input. */
-export function changeError(
-  changeId: ChangeId,
-  code: string,
-  error: string,
-): AgentErrorEvent {
-  return { type: 'error', version: AGENT_WIRE_VERSION, changeId, code, error };
 }
 
 interface Deferred {
