@@ -2316,7 +2316,8 @@ test('a UI-only run whose change fails to apply reads back with its UI change an
       sessionId: SessionId('ui-only-apply-failed'),
       timestamp: 7,
       userIntent: 'Keep my calendar visible',
-      uiChange: 'failed (some steps did not run): "Keep my calendar visible"',
+      uiChange:
+        'unknown (some steps may not have run): "Keep my calendar visible"',
     },
   ]);
   expect(JSON.stringify(history)).not.toContain('untrusted-error-content');

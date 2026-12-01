@@ -11,8 +11,12 @@ describe('describeScreenChangeResult', () => {
     ['applied', 'applied: "show order o-1"'],
     ['already_on_screen', 'applied (already on screen): "show order o-1"'],
     ['failed', 'failed: "show order o-1"'],
-    ['partially_failed', 'failed (some steps did not run): "show order o-1"'],
+    ['refused', 'failed (the screen refused the change): "show order o-1"'],
     ['unknown', 'unknown (the screen did not confirm): "show order o-1"'],
+    [
+      'partially_applied',
+      'unknown (some steps may not have run): "show order o-1"',
+    ],
     ['needs_clarification', 'needs clarification: "show order o-1"'],
     ['cancelled', 'cancelled: "show order o-1"'],
   ];

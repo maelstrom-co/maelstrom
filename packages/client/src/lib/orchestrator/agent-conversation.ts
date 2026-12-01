@@ -444,6 +444,7 @@ export class AgentConversation {
       changeId: event.changeId,
       chart: settled.chart ?? this.#dependencies.buildChart(),
       actionOutcomes,
+      batchStatus: settled.batch.status,
     };
     this.#staleRunWatch.changeAcknowledged(event.changeId);
     this.#dependencies.diagnostics.emit('client.agent.ui.applied', {

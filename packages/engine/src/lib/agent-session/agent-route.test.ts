@@ -746,7 +746,7 @@ describe('agent route through the Engine handle', () => {
       ).not.toContain('[screen ');
     });
 
-    test('an acknowledgement with a failed Action answers failed with some steps not run and the change id', async () => {
+    test('an acknowledgement with a failed Action answers unknown with some steps maybe not run and the change id', async () => {
       const goal = 'show my last order';
       const model = scriptedTextAdapter([
         scriptedToolTurn(
@@ -770,9 +770,9 @@ describe('agent route through the Engine handle', () => {
       });
       await sent;
 
-      const summary = `failed (some steps did not run): "${goal}"`;
+      const summary = `unknown (some steps may not have run): "${goal}"`;
       expect(toolResultOf(model.requests[1]?.messages, 'call-1')).toEqual({
-        status: 'failed',
+        status: 'unknown',
         summary,
         changeId: change.changeId,
       });

@@ -205,6 +205,7 @@ export const AgentUiAppliedInputSchema = z.object({
   changeId: ChangeIdSchema,
   chart: chartSnapshotSchema(),
   actionOutcomes: z.array(AgentActionOutcomeSchema),
+  batchStatus: z.enum(['applied', 'failed', 'unknown']).optional(),
 });
 
 /**
@@ -226,6 +227,14 @@ export interface AgentUiAppliedInput {
    * describes Action i of the Execution Plan.
    */
   actionOutcomes: AgentActionOutcome[];
+  /**
+   * How the change went as a whole. `failed` means the browser refused the
+   * Layout before any Action ran. `unknown` means it may have applied part
+   * of the change, such as an Action that ran before a later one failed.
+   * Clients that omit it leave the Engine to read `actionOutcomes`, where a
+   * failed Action makes the change `unknown`.
+   */
+  batchStatus?: 'applied' | 'failed' | 'unknown';
 }
 
 /**
