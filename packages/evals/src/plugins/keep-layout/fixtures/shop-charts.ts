@@ -34,7 +34,8 @@ const ALL_FOUR = [
  * The light-tier starting screens:
  * - `full`: every Vessel visible at its default Variant
  * - `browse`: orders and catalog visible, cart and checkout declared but hidden
- * - `deep`: every Vessel visible, each past its default Variant
+ * - `deep`: every Vessel visible, orders, catalog and checkout past their
+ *   default Variant (the cart has only `items`)
  * - `narrow`: the catalog in a 4-column tile, where its `product` Variant
  *   fits and its 5-column `results` Variant does not
  */
