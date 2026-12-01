@@ -310,29 +310,30 @@ describe('createScreenChangeQueue', () => {
     ]);
   });
 
-  test('answers every goal failed (some steps did not run) with the change id when an Action outcome is not ok', async () => {
+  test('answers every goal unknown with the change id when Action 1 ran and Action 2 threw', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
     const answers = harness.queue.request(screenChange(1, 1, 2));
     harness.planner.respond(0, changeResponse(monthChart, 2));
     const change = await harness.nextUiChange();
+    const outcomes: AgentActionOutcome[] = [
+      { ok: true },
+      { ok: false, error: 'browser failure detail' },
+    ];
 
     harness.queue.acknowledge(
-      applied(change.changeId, weekChart, [
-        { ok: true },
-        { ok: false, error: 'browser failure detail' },
-      ]),
+      applied(change.changeId, weekChart, outcomes, 'unknown'),
     );
 
     expect(await Promise.all(answers)).toEqual([
       {
-        status: 'failed',
-        summary: 'failed (some steps did not run): "Show order 1.1"',
+        status: 'unknown',
+        summary: 'unknown (some steps may not have run): "Show order 1.1"',
         changeId: change.changeId,
       },
       {
-        status: 'failed',
-        summary: 'failed (some steps did not run): "Show order 1.2"',
+        status: 'unknown',
+        summary: 'unknown (some steps may not have run): "Show order 1.2"',
         changeId: change.changeId,
       },
     ]);
@@ -341,12 +342,126 @@ describe('createScreenChangeQueue', () => {
       [1, 2].map((goal) => ({
         runId: RunId('run-1'),
         turnId: 'run-1:turn-1',
-        text: `failed (some steps did not run): "Show order 1.${goal}"`,
+        text: `unknown (some steps may not have run): "Show order 1.${goal}"`,
       })),
     );
+    const [appliedEntry] = harness.observedOf('engine.agent.ui_change.applied');
+    expect(appliedEntry?.metadata).toMatchObject({
+      batch: 'unknown',
+      failed: 1,
+    });
+    expect(appliedEntry?.readContent?.()).toEqual({
+      chart: weekChart,
+      actionOutcomes: outcomes,
+    });
     expect(
       JSON.stringify(harness.observed.map((entry) => entry.metadata)),
     ).not.toContain('browser failure detail');
+    expect(
+      harness.received.filter((event) => event.type === 'ui_change'),
+    ).toHaveLength(1);
+  });
+
+  test('answers every goal failed with the change id when the browser refused the Layout before any Action ran', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const answers = harness.queue.request(screenChange(1, 1, 2));
+    harness.planner.respond(0, changeResponse(monthChart, 2));
+    const change = await harness.nextUiChange();
+    const notRun = { ok: false, error: 'not run: layout could not be applied' };
+
+    harness.queue.acknowledge(
+      applied(change.changeId, monthChart, [notRun, notRun], 'failed'),
+    );
+
+    expect(await Promise.all(answers)).toEqual(
+      [1, 2].map((goal) => ({
+        status: 'failed',
+        summary: `failed (the screen refused the change): "Show order 1.${goal}"`,
+        changeId: change.changeId,
+      })),
+    );
+  });
+
+  test('answers failed when the browser refused a Layout that carried no Actions', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(screenChange(1));
+    harness.planner.respond(0, {
+      ...changeResponse(monthChart, 0),
+      layout: {
+        type: 'grid',
+        positions: [
+          {
+            instanceId: InstanceId('calendar-main'),
+            position: { row: 0, column: 0 },
+            size: { width: 8, height: 4 },
+          },
+        ],
+      },
+    });
+    const change = await harness.nextUiChange();
+
+    harness.queue.acknowledge(
+      applied(change.changeId, monthChart, [], 'failed'),
+    );
+
+    expect((await answer)?.status).toBe('failed');
+  });
+
+  test('answers unknown when the browser reports the batch unknown even though every reported Action succeeded', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(screenChange(1));
+    harness.planner.respond(0, changeResponse(monthChart));
+    const change = await harness.nextUiChange();
+
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }], 'unknown'),
+    );
+
+    expect((await answer)?.status).toBe('unknown');
+  });
+
+  test('answers unknown, never failed, when a browser that reports no batch status has an Action that did not succeed', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(screenChange(1, 1, 1));
+    harness.planner.respond(0, changeResponse(monthChart, 2));
+    const change = await harness.nextUiChange();
+
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [
+        { ok: true },
+        { ok: false, error: 'boom' },
+      ]),
+    );
+
+    expect((await answer)?.status).toBe('unknown');
+  });
+
+  test('keeps a change applied in the browser whose acknowledgement was lost unknown and never sends it again', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(screenChange(1));
+    harness.planner.respond(0, changeResponse(monthChart));
+    const change = await harness.nextUiChange();
+
+    harness.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+    expect((await answer)?.status).toBe('unknown');
+    harness.queue.acknowledge(
+      applied(change.changeId, weekChart, [{ ok: true }], 'applied'),
+    );
+    harness.queue.request(screenChange(2));
+
+    expect(await answer).toMatchObject({ status: 'unknown' });
+    expect(harness.planner.calls).toHaveLength(2);
+    expect(harness.planner.input(1).request).toEqual(
+      buildScreenChangeRequest(monthChart, screenChange(2).goals),
+    );
+    expect(
+      harness.received.filter((event) => event.type === 'ui_change'),
+    ).toEqual([change]);
   });
 
   test('reports an acknowledgement timeout with an error event and a diagnostic, answers unknown with the change id, then plans the next Screen Change on the last known Chart', async () => {
@@ -1029,6 +1144,7 @@ describe('createScreenChangeQueue', () => {
           turnId: screenChange(1).turnId,
           actions: 2,
           failed: 1,
+          batch: 'unknown',
         },
       },
     ]);
@@ -1051,7 +1167,7 @@ describe('createScreenChangeQueue', () => {
         turnId: screenChange(1).turnId,
         callId: `call-1-${goal}`,
         reasonId: `r${goal}`,
-        status: 'failed',
+        status: 'unknown',
         changeId: change.changeId,
       })),
     );
@@ -2023,7 +2139,7 @@ describe('clarification changes and per-goal verdicts', () => {
     expect(harness.received).toEqual([]);
   });
 
-  test('a planned verdict on a change whose Action failed answers failed with some steps not run', async () => {
+  test('a planned verdict on a partly applied change answers unknown while a clarification keeps its verdict', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
     const answers = harness.queue.request(screenChange(1, 1, 2));
@@ -2036,12 +2152,17 @@ describe('clarification changes and per-goal verdicts', () => {
     });
     const change = await harness.nextUiChange();
     harness.queue.acknowledge(
-      applied(change.changeId, monthChart, [{ ok: false, error: 'boom' }]),
+      applied(
+        change.changeId,
+        monthChart,
+        [{ ok: false, error: 'boom' }],
+        'unknown',
+      ),
     );
 
     const [first, second] = await Promise.all(answers);
     expect(first?.summary).toBe(
-      'failed (some steps did not run): "Show order 1.1"',
+      'unknown (some steps may not have run): "Show order 1.1"',
     );
     expect(second?.status).toBe('needs_clarification');
     expect(second?.changeId).toBe(change.changeId);
@@ -2301,7 +2422,7 @@ describe('reply jobs', () => {
     expect(settled).not.toHaveProperty('code');
   });
 
-  test('a reply job answers failed with ui_apply_failed when an Action outcome is not ok, a non-reply job carries no code', async () => {
+  test('a reply job answers failed with ui_apply_failed when the browser refused the Layout, a non-reply job carries no code', async () => {
     const replying = createHarness();
     replying.queue.noteChart(monthChart);
     const [replyAnswer] = replying.queue.request(replyJob(1));
@@ -2311,7 +2432,12 @@ describe('reply jobs', () => {
     });
     const replyChange = await replying.nextUiChange();
     replying.queue.acknowledge(
-      applied(replyChange.changeId, weekChart, [{ ok: false, error: 'boom' }]),
+      applied(
+        replyChange.changeId,
+        weekChart,
+        [{ ok: false, error: 'boom' }],
+        'failed',
+      ),
     );
 
     const silent = createHarness();
@@ -2320,17 +2446,49 @@ describe('reply jobs', () => {
     silent.planner.respond(0, changeResponse(monthChart));
     const silentChange = await silent.nextUiChange();
     silent.queue.acknowledge(
-      applied(silentChange.changeId, weekChart, [{ ok: false, error: 'boom' }]),
+      applied(
+        silentChange.changeId,
+        weekChart,
+        [{ ok: false, error: 'boom' }],
+        'failed',
+      ),
     );
 
     expect(await replyAnswer).toEqual({
       status: 'failed',
-      summary: 'failed (some steps did not run): "Show order 1.1"',
+      summary: 'failed (the screen refused the change): "Show order 1.1"',
       changeId: replyChange.changeId,
       userMessage: reply,
       code: 'ui_apply_failed',
     });
     expect(await silentAnswer).not.toHaveProperty('code');
+  });
+
+  test('a reply job answers unknown with ui_apply_failed when an Action did not finish, and is not marked screen unconfirmed', async () => {
+    const harness = createHarness();
+    harness.queue.noteChart(monthChart);
+    const [answer] = harness.queue.request(replyJob(1));
+    harness.planner.respond(0, {
+      ...changeResponse(monthChart),
+      userMessage: reply,
+    });
+    const change = await harness.nextUiChange();
+    harness.queue.acknowledge(
+      applied(
+        change.changeId,
+        weekChart,
+        [{ ok: false, error: 'boom' }],
+        'unknown',
+      ),
+    );
+
+    expect(await answer).toEqual({
+      status: 'unknown',
+      summary: 'unknown (some steps may not have run): "Show order 1.1"',
+      changeId: change.changeId,
+      userMessage: reply,
+      code: 'ui_apply_failed',
+    });
   });
 
   test('a reply job answers failed with missing_chart when no Chart is known, a non-reply job carries no code', async () => {
@@ -3223,6 +3381,7 @@ function applied(
   changeId: ChangeId,
   chart: ChartRequest,
   actionOutcomes: AgentActionOutcome[],
+  batchStatus?: AgentUiAppliedInput['batchStatus'],
 ): AgentUiAppliedInput {
   return {
     type: 'ui_applied',
@@ -3230,6 +3389,7 @@ function applied(
     changeId,
     chart,
     actionOutcomes,
+    ...(batchStatus === undefined ? {} : { batchStatus }),
   };
 }
 

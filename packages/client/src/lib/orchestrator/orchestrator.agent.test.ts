@@ -183,6 +183,7 @@ describe('Orchestrator agent path', () => {
       const acknowledgement = await applied;
 
       expect(layoutSeenByAction).toEqual(layout);
+      expect(acknowledgement.batchStatus).toBe('applied');
       expect(instanceSeenByAction).toMatchObject({
         instanceId: newBoard,
         variant: VariantName('collapsed'),
@@ -275,6 +276,7 @@ describe('Orchestrator agent path', () => {
       const acknowledgement = await applied;
 
       expect(completionOrder).toEqual(['fast step', 'slow step', 'slow fail']);
+      expect(acknowledgement.batchStatus).toBe('unknown');
       expect(acknowledgement.actionOutcomes).toHaveLength(3);
       expect(acknowledgement.actionOutcomes).toEqual([
         { ok: true },
@@ -370,6 +372,7 @@ describe('Orchestrator agent path', () => {
         ),
       };
       expect(acknowledgement.actionOutcomes).toEqual([notRun, notRun]);
+      expect(acknowledgement.batchStatus).toBe('failed');
       expect(recordCalls).toBe(0);
     } finally {
       await orchestrator.dispose();

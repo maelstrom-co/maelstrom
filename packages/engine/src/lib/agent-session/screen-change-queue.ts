@@ -169,7 +169,8 @@ export interface ScreenChangeQueueOptions {
  *
  * Every goal settles exactly once with a {@link ScreenChangeResult}: `applied`
  * when acknowledged or already on screen, `failed` when the Planner failed or
- * an Action failed, `unknown` when the acknowledgement timed out,
+ * the browser refused the change before any Action ran, `unknown` when the
+ * acknowledgement timed out or the browser applied only part of the change,
  * `needs_clarification` when the Planner asked a question, and `cancelled`
  * when the run was dropped before the change went out or the queue closed.
  * After an acknowledgement timeout the screen is unconfirmed until an
@@ -345,6 +346,7 @@ export function createScreenChangeQueue({
         chart = input.chart;
         chartConfirmed = true;
         const failed = input.actionOutcomes.filter((outcome) => !outcome.ok);
+        const batch = batchStatusOf(input.batchStatus, failed.length);
         diagnostics.run(
           job.runId,
           job.inputId,
@@ -354,6 +356,7 @@ export function createScreenChangeQueue({
             ...turnIdOf(job),
             actions: executionPlan.length,
             failed: failed.length,
+            batch,
           },
           () => ({
             chart: input.chart,
@@ -361,17 +364,10 @@ export function createScreenChangeQueue({
           }),
         );
         settleEach(planned.queued, (goal) =>
-          settlementOf(
-            decision,
-            goal,
-            failed.length === 0
-              ? { outcome: 'applied', changeId: planned.changeId }
-              : {
-                  outcome: 'partially_failed',
-                  changeId: planned.changeId,
-                  code: 'ui_apply_failed',
-                },
-          ),
+          settlementOf(decision, goal, {
+            ...APPLIED_CHANGE_OF[batch],
+            changeId: planned.changeId,
+          }),
         );
       });
     },
@@ -923,8 +919,9 @@ const STATUS_OF: Record<ScreenChangeOutcome, ScreenChangeResult['status']> = {
   applied: 'applied',
   already_on_screen: 'applied',
   failed: 'failed',
-  partially_failed: 'failed',
+  refused: 'failed',
   unknown: 'unknown',
+  partially_applied: 'unknown',
   needs_clarification: 'needs_clarification',
   cancelled: 'cancelled',
 };
@@ -994,10 +991,37 @@ interface PlanDecision {
 interface ChangeSettlement {
   readonly outcome: Extract<
     ScreenChangeOutcome,
-    'applied' | 'already_on_screen' | 'partially_failed' | 'unknown'
+    | 'applied'
+    | 'already_on_screen'
+    | 'refused'
+    | 'partially_applied'
+    | 'unknown'
   >;
   readonly changeId?: ChangeId;
   readonly code?: string;
+}
+
+type BatchStatus = NonNullable<AgentUiAppliedInput['batchStatus']>;
+
+const APPLIED_CHANGE_OF: Record<
+  BatchStatus,
+  Pick<ChangeSettlement, 'outcome' | 'code'>
+> = {
+  applied: { outcome: 'applied' },
+  failed: { outcome: 'refused', code: 'ui_apply_failed' },
+  unknown: { outcome: 'partially_applied', code: 'ui_apply_failed' },
+};
+
+// A failed Action means part of the change may have run, so it never reads
+// as applied, and a browser that reports no batch status cannot tell a
+// refused Layout apart from a partly applied change.
+function batchStatusOf(
+  reported: BatchStatus | undefined,
+  failedActions: number,
+): BatchStatus {
+  if (reported === 'failed') return 'failed';
+  if (reported === 'unknown' || failedActions > 0) return 'unknown';
+  return 'applied';
 }
 
 function decisionOf(

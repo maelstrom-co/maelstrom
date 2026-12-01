@@ -243,6 +243,22 @@ describe('AgentInput round-trip', () => {
     expect(roundTrip(AgentInputSchema, legacy)).toEqual(value);
   });
 
+  test('ui_applied carries an optional batch status and rejects one outside applied, failed and unknown', () => {
+    for (const batchStatus of ['applied', 'failed', 'unknown']) {
+      const value = { ...inputFixtures.ui_applied, batchStatus };
+      expect(roundTrip(AgentInputSchema, value)).toEqual(value);
+    }
+    expect(roundTrip(AgentInputSchema, inputFixtures.ui_applied)).toEqual(
+      inputFixtures.ui_applied,
+    );
+    expect(
+      AgentInputSchema.safeParse({
+        ...inputFixtures.ui_applied,
+        batchStatus: 'partial',
+      }).success,
+    ).toBe(false);
+  });
+
   test('rejects an unknown source', () => {
     const value = { ...inputFixtures.utterance, source: 'telepathy' };
     expect(AgentInputSchema.safeParse(value).success).toBe(false);
