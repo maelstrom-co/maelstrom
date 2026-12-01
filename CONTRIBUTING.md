@@ -685,7 +685,8 @@ deployments continue with static articles.
 If a chunk attempt is held, find its version hash, chunk number, and attempt ID
 in the narrator log. The publisher automatically retries up to three attempts
 only after a known pre-send failure or ElevenLabs' documented overload
-rejection. It persists the next retry time. An uncertain result stays held.
+rejection. It persists the next retry time. A confirmed pre-send failure
+does not use an available provider send. An uncertain result stays held.
 Existing complete audio and privately stored valid responses can be recovered
 without another paid request.
 

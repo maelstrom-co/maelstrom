@@ -21,6 +21,7 @@ type Attempt = {
   id: string;
   count: number;
   retryAt?: number;
+  noSend?: true;
   supersedes?: string;
 };
 
@@ -93,6 +94,8 @@ const attemptKey = (version: string, index: number) =>
 const authorizationKey = (version: string, index: number, id: string) =>
   `blog-narration-attempts/${version}/${index}/${id}.authorized`;
 
+const isExhausted = (attempt: Attempt) => !attempt.noSend && attempt.count >= 3;
+
 function parseAttempt(value: string): Attempt {
   const attempt = JSON.parse(value) as Attempt | null;
   if (
@@ -101,7 +104,9 @@ function parseAttempt(value: string): Attempt {
     uuid.exec(attempt.id)?.[0] !== attempt.id ||
     !Number.isSafeInteger(attempt.count) ||
     attempt.count < 1 ||
-    (attempt.retryAt !== undefined && !Number.isFinite(attempt.retryAt))
+    (attempt.retryAt !== undefined && !Number.isFinite(attempt.retryAt)) ||
+    (attempt.noSend !== undefined &&
+      (attempt.noSend !== true || attempt.retryAt === undefined))
   ) {
     throw new Error('Invalid narration attempt record');
   }
@@ -128,7 +133,7 @@ export async function authorizeHeldAttempt(
     current === undefined ? undefined : parseAttempt(current.value);
   if (
     attempt?.id !== attemptId ||
-    (attempt.retryAt !== undefined && attempt.count < 3) ||
+    (attempt.retryAt !== undefined && !isExhausted(attempt)) ||
     (await store.get(`blog-narration/${version}/${index}.json`)) !== undefined
   ) {
     throw new Error('Narration attempt is no longer held');
@@ -162,14 +167,14 @@ export async function fencedSpeech<T>(options: {
   const previous =
     current === undefined ? undefined : parseAttempt(current.value);
   const authorization =
-    previous && (previous.retryAt === undefined || previous.count >= 3)
+    previous && (previous.retryAt === undefined || isExhausted(previous))
       ? await store.get(authorizationKey(version, index, previous.id))
       : undefined;
   const exactAuthorization =
     authorization === previous?.id && previous !== undefined;
-  const held = (id: string) =>
+  const held = (id: string, detail = '') =>
     new NarrationAttemptUnavailable(
-      `Held narration: version=${version} chunk=${index} attempt=${id}`,
+      `Held narration: version=${version} chunk=${index} attempt=${id}${detail}`,
     );
   const responseKey = (id: string) =>
     `blog-narration-attempts/${version}/${index}/${id}.response`;
@@ -192,7 +197,7 @@ export async function fencedSpeech<T>(options: {
         );
   }
   if (previous && !exactAuthorization) {
-    if (previous.retryAt === undefined || previous.count >= 3)
+    if (previous.retryAt === undefined || isExhausted(previous))
       throw held(previous.id);
     if (now() < previous.retryAt) {
       throw new NarrationAttemptUnavailable(
@@ -203,7 +208,11 @@ export async function fencedSpeech<T>(options: {
   await options.beforeSynthesis();
   const claimed: Attempt = {
     id: crypto.randomUUID(),
-    count: exactAuthorization ? 3 : (previous?.count ?? 0) + 1,
+    count: exactAuthorization
+      ? 3
+      : previous?.noSend
+        ? previous.count
+        : (previous?.count ?? 0) + 1,
     ...(previous ? { supersedes: previous.id } : {}),
   };
   if (
@@ -214,12 +223,12 @@ export async function fencedSpeech<T>(options: {
     );
   }
 
-  const markRetry = async (retryAt: number) => {
+  const markRetry = async (retryAt: number, noSend?: true) => {
     const owned = await store.readVersioned(key);
     if (owned && owned.value === JSON.stringify(claimed)) {
       await store.compareAndSet(
         key,
-        JSON.stringify({ ...claimed, retryAt }),
+        JSON.stringify({ ...claimed, retryAt, noSend }),
         owned.etag,
       );
     }
@@ -227,12 +236,14 @@ export async function fencedSpeech<T>(options: {
   try {
     await options.beforeSend?.();
   } catch (error) {
-    await markRetry(now() + 60_000);
+    await markRetry(now() + 60_000, true);
     throw error;
   }
   // A missing response after this point never makes the claim eligible to replay.
+  let status: number | undefined;
   try {
     const response = await options.request();
+    status = response.status;
     if (!response.ok) {
       if (await acknowledgedRejection(response)) {
         const time = now();
@@ -244,6 +255,11 @@ export async function fencedSpeech<T>(options: {
     await store.put(responseKey(claimed.id), raw);
     return await options.decode(raw);
   } catch {
-    throw held(claimed.id);
+    throw held(
+      claimed.id,
+      status === undefined
+        ? ' (transport outcome unknown)'
+        : ` (HTTP ${status})`,
+    );
   }
 }

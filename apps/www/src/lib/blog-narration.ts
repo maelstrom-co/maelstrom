@@ -1,7 +1,8 @@
 export const narrationVersion = 2;
 
 const skip =
-  'pre, script, style, template, noscript, svg, math, video, audio, iframe, [hidden], [aria-hidden="true"], [data-narration-skip], .sr-only, .hidden, .invisible';
+  'pre, script, style, template, noscript, svg, math, video, audio, iframe, [aria-hidden="true"], [data-narration-skip]';
+const hidden = '[hidden], .sr-only, .hidden, .invisible';
 const paragraphs =
   'address, article, aside, audio, blockquote, br, dd, details, div, dl, dt, figcaption, figure, h1, h2, h3, h4, h5, h6, hr, iframe, li, ol, p, pre, section, summary, table, td, th, ul, video';
 
@@ -42,13 +43,15 @@ export function extractNarration(
       }
     } else if (node.nodeType === 1) {
       const element = node as HTMLElement;
+      if (
+        element.matches(hidden) ||
+        element.style?.display === 'none' ||
+        element.style?.visibility === 'hidden'
+      )
+        return;
       const boundary = element.matches(paragraphs);
       if (boundary) separator = blockSeparator;
-      if (
-        !element.matches(skip) &&
-        element.style?.display !== 'none' &&
-        element.style?.visibility !== 'hidden'
-      ) {
+      if (!element.matches(skip)) {
         for (const child of element.childNodes) visit(child);
       }
       if (boundary) separator = blockSeparator;

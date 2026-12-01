@@ -413,3 +413,118 @@ for (const competingWrite of [false, true]) {
     },
   );
 }
+
+test('aggregate exhaustion during a response keeps completed work and ends the production scan', async () => {
+  const published = await fixture('Original narration.');
+  const run = published.fresh();
+  const seen: string[] = [];
+  const diagnostics: string[] = [];
+  const articles = Array.from(
+    { length: 40 },
+    (_, index) => `/blog/article-${index}/`,
+  );
+  const padding = `<!--${' '.repeat(1_048_576)}-->`;
+  expect(
+    await recoverProductionNarration({
+      ...run,
+      report: (message) => diagnostics.push(message),
+      async requestPage(url, init) {
+        seen.push(url.pathname);
+        const response = await run.requestPage(url, init);
+        const html = await response.text();
+        return new Response(
+          url.pathname === '/blog/'
+            ? html.replace(
+                /<li class="blog-card">.*?<\/li>/u,
+                articles
+                  .map(
+                    (path) =>
+                      `<li class="blog-card"><h2><a href="${path}">Story</a></h2></li>`,
+                  )
+                  .join(''),
+              )
+            : html + padding,
+          { headers: { 'content-type': 'text/html' } },
+        );
+      },
+    }),
+  ).toMatchObject({ published: 1 });
+  expect(seen).not.toContain(articles[39]);
+  expect(diagnostics).toContain(
+    'Production narration download budget exhausted',
+  );
+  expect(published.delivery.has(await published.key())).toBe(true);
+  expect(published.requests()).toBe(1);
+});
+
+for (const saved of [false, true]) {
+  test(`production reuses the legacy first-chunk ${saved ? 'saved response' : 'hold'} without another provider request`, async () => {
+    const published = await fixture('Original narration.');
+    const legacyText =
+      'Story title\n\nShort description.\n\nOriginal narration.';
+    const legacy = published.fresh().publication;
+    await expect(
+      publishNarrationArticle(
+        legacyText,
+        {
+          ...legacy,
+          ...(saved
+            ? {
+                store: {
+                  ...legacy.store,
+                  async put(key: string, value: string) {
+                    if (key.startsWith('blog-narration/'))
+                      throw new Error('Chunk cache unavailable');
+                    await legacy.store.put(key, value);
+                  },
+                },
+              }
+            : {
+                async request() {
+                  throw new Error('Provider possibly accepted');
+                },
+              }),
+        },
+        { async writeAudio() {}, async writeManifest() {} },
+      ),
+    ).rejects.toThrow();
+    const before = published.requests();
+    expect(
+      [...published.objects.keys()].some((name) =>
+        name.startsWith('blog-narration/'),
+      ),
+    ).toBe(false);
+    expect(await recoverProductionNarration(published.fresh())).toMatchObject({
+      published: saved ? 1 : 0,
+    });
+    expect(published.requests()).toBe(before);
+  });
+}
+
+test('individual HTML limits and stream failures remain production recovery errors', async () => {
+  for (const streamError of [false, true]) {
+    const published = await fixture('Original narration.');
+    const run = published.fresh();
+    await expect(
+      recoverProductionNarration({
+        ...run,
+        async requestPage(url, init) {
+          if (url.pathname === '/blog/') return run.requestPage(url, init);
+          const body = streamError
+            ? new ReadableStream({
+                start(controller) {
+                  controller.error(new Error('Response stream failed'));
+                },
+              })
+            : ' '.repeat(2 * 1024 * 1024 + 1);
+          return new Response(body, {
+            headers: { 'content-type': 'text/html' },
+          });
+        },
+      }),
+    ).rejects.toThrow(
+      streamError ? 'Response stream failed' : 'exceeded its size limit',
+    );
+    expect(published.requests()).toBe(0);
+  }
+});

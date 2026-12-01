@@ -37,15 +37,18 @@ interface Recovery {
   prioritizeRecent?: boolean;
 }
 
+class NarrationDownloadExhausted extends Error {
+  constructor() {
+    super('Production narration download budget exhausted');
+  }
+}
+
 export async function recoverProductionNarration(options: Recovery) {
   const { publication } = options;
   const voiceHash = await narrationVoiceHash(publication);
   let downloaded = 0;
   const fetchPage = async (path: string) => {
-    if (downloaded >= totalHtmlLimit)
-      throw new NarrationAttemptUnavailable(
-        'Production narration download budget exhausted',
-      );
+    if (downloaded >= totalHtmlLimit) throw new NarrationDownloadExhausted();
     const response = await (options.requestPage ?? fetch)(
       new URL(path, productionOrigin),
       {
@@ -66,11 +69,16 @@ export async function recoverProductionNarration(options: Recovery) {
         `Published narration HTML unavailable at ${path} (HTTP ${response.status})`,
       );
     }
+    let pageBytes = 0;
     const text = await readBoundedNarrationBody(
       response,
-      Math.min(htmlLimit, totalHtmlLimit - downloaded),
+      htmlLimit,
       (length) => {
+        pageBytes += length;
         downloaded += length;
+        if (pageBytes <= htmlLimit && downloaded > totalHtmlLimit) {
+          throw new NarrationDownloadExhausted();
+        }
       },
     );
     return parseNarrationHtml(text);
@@ -210,6 +218,10 @@ export async function recoverProductionNarration(options: Recovery) {
       );
       published++;
     } catch (error) {
+      if (error instanceof NarrationDownloadExhausted) {
+        options.report?.(error.message);
+        break;
+      }
       if (error instanceof NarrationAttemptUnavailable)
         options.report?.(error.message);
       else

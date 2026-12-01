@@ -233,3 +233,77 @@ test('provider Retry-After may extend the local backoff beyond one hour', async 
   await fencedSpeech(fake.options);
   expect(fake.calls()).toBe(1);
 });
+
+for (const manual of [false, true]) {
+  test(`a confirmed no-send preserves the ${manual ? 'authorized manual' : 'last automatic'} send`, async () => {
+    const fake = fixture();
+    if (manual) {
+      await expect(
+        fencedSpeech({
+          ...fake.options,
+          async request() {
+            throw new Error('disconnected');
+          },
+        }),
+      ).rejects.toThrow('Held narration');
+      const { id } = JSON.parse(fake.objects.get(key) ?? '{}');
+      await authorizeHeldAttempt(fake.store, {
+        version,
+        index: 0,
+        attemptId: id,
+      });
+    } else {
+      for (let index = 0; index < 2; index++) {
+        await expect(
+          fencedSpeech({
+            ...fake.options,
+            async request() {
+              return Response.json(
+                { detail: { code: 'system_busy' } },
+                { status: 429 },
+              );
+            },
+          }),
+        ).rejects.toThrow('Held narration');
+        fake.advance(120_000);
+      }
+    }
+    const beforeSend = async () => {
+      throw new Error('Freshness check unavailable');
+    };
+    await expect(fencedSpeech({ ...fake.options, beforeSend })).rejects.toThrow(
+      'Freshness check unavailable',
+    );
+    await expect(fencedSpeech(fake.options)).rejects.toThrow('Retry due later');
+    expect(fake.calls()).toBe(0);
+    fake.advance(60_000);
+    const result = await fencedSpeech(fake.options);
+    expect(result).toContain('"valid":true');
+    expect(fake.calls()).toBe(1);
+  });
+}
+
+test('held diagnostics expose only HTTP status or unknown transport outcome and the retry selector', async () => {
+  for (const transport of [false, true]) {
+    const fake = fixture();
+    const secret = 'PRIVATE PROVIDER DETAIL';
+    const error = await fencedSpeech({
+      ...fake.options,
+      async request() {
+        if (transport) throw new Error(secret);
+        return new Response(secret, {
+          status: 503,
+          headers: { 'x-private': secret },
+        });
+      },
+    }).catch((failure: unknown) => failure);
+    const { id } = JSON.parse(fake.objects.get(key) ?? '{}');
+    expect(String(error)).toContain(
+      `Held narration: version=${version} chunk=0 attempt=${id}`,
+    );
+    expect(String(error)).toContain(
+      transport ? 'transport outcome unknown' : 'HTTP 503',
+    );
+    expect(String(error)).not.toContain(secret);
+  }
+});

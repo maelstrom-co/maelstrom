@@ -3,16 +3,24 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+import { Window } from 'happy-dom';
+
 import {
   fixtureSpeech,
   memoryStore,
   mockSecret,
 } from '../e2e/fixtures/blog/narration';
 import {
+  extractNarration,
+  narrationDigest,
   narrationMediaPath,
   type NarrationManifest,
 } from '../src/lib/blog-narration';
-import { publishNarration, splitNarration } from './blog-narration-publication';
+import {
+  parseNarrationHtml,
+  publishNarration,
+  splitNarration,
+} from './blog-narration-publication';
 
 const builds: string[] = [];
 let calls = 0;
@@ -284,4 +292,34 @@ test('a fitting word stays intact when the preceding boundary is near the start'
       chunk.words.map(({ from, to }) => text.slice(from, to)),
     ),
   ).toEqual(['a', 'abcdefghi', 'end']);
+});
+
+test('hidden blocks leave the spoken hash and highlight endpoints unchanged', async () => {
+  const plain = extractNarration(
+    parseNarrationHtml('<p data-narration-text>AB</p>'),
+  );
+  for (const hidden of [
+    '<div hidden>note</div>',
+    '<div style="display:none">note</div>',
+    '<div style="visibility:hidden">note</div>',
+  ]) {
+    const { document } = new Window();
+    document.body.innerHTML = `<article data-narration-text>A${hidden}B</article>`;
+    const edited = extractNarration(document as unknown as Document);
+    expect(edited.text).toBe('AB');
+    expect(await narrationDigest(edited.text)).toBe(
+      await narrationDigest(plain.text),
+    );
+    const range = edited.range(0, 2);
+    expect(range?.startContainer.textContent).toBe('A');
+    expect(range?.startOffset).toBe(0);
+    expect(range?.endContainer.textContent).toBe('B');
+    expect(range?.endOffset).toBe(1);
+  }
+  const visible = extractNarration(
+    parseNarrationHtml(
+      '<article data-narration-text>A<pre>skip</pre>B</article>',
+    ),
+  );
+  expect(visible.text).toBe('A B');
 });

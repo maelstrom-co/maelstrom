@@ -464,7 +464,10 @@ export async function publishNarrationArticle(
       );
       if (
         legacyManifest !== undefined ||
-        (await options.store.get(`${legacyPrefix}/0.json`)) !== undefined
+        (await options.store.get(`${legacyPrefix}/0.json`)) !== undefined ||
+        (await options.store.readVersioned(
+          `blog-narration-attempts/${legacyVersion}/0.json`,
+        )) !== undefined
       ) {
         recordingText = legacy;
         textHash = legacyHash;
