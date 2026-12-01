@@ -13,6 +13,7 @@ import { createOrderedEmitter } from './ordered-emitter.js';
 import type {
   ScreenChangeJob,
   ScreenChangeQueue,
+  ScreenChangeRequestOptions,
 } from './screen-change-queue.js';
 import type { ScreenChangeResult } from './screen-change-result.js';
 import { createUiOnlyRuns } from './ui-only-run.js';
@@ -144,13 +145,13 @@ test('input sent from an error listener is submitted once its acceptance events 
   ]);
 });
 
-test('run.started is observed through the job start hook, once', () => {
+test('run.started is observed through the started event, once', () => {
   const { runs, queue, observed } = setup();
   void runs.enqueue(utterance('first'));
   expect(observed.map((entry) => entry.kind)).toEqual([
     'engine.agent.input.accepted',
   ]);
-  queue.jobs[0]?.onStart?.();
+  queue.listeners[0]?.({ type: 'started' });
   expect(observed.at(-1)).toMatchObject({
     kind: 'engine.agent.run.started',
     metadata: { disposition: 'ui_only' },
@@ -317,9 +318,11 @@ function setup() {
 
 function fakeQueue() {
   const jobs: ScreenChangeJob[] = [];
+  const listeners: (ScreenChangeRequestOptions['onEvent'] | undefined)[] = [];
   const answers: ((result: ScreenChangeResult) => void)[] = [];
   const state = {
     jobs,
+    listeners,
     notedCharts: [] as unknown[],
     closed: false,
     onRequest: () => {},
@@ -330,10 +333,11 @@ function fakeQueue() {
     queue: undefined as unknown as ScreenChangeQueue,
   };
   state.queue = {
-    request(job) {
+    request(job, options) {
       state.onRequest();
       jobs.push(job);
-      if (state.startOnRequest) job.onStart?.();
+      listeners.push(options?.onEvent);
+      if (state.startOnRequest) options?.onEvent?.({ type: 'started' });
       return [
         new Promise<ScreenChangeResult>((resolve) => {
           answers.push(resolve);

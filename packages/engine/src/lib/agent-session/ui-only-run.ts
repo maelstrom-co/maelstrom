@@ -124,22 +124,31 @@ export function createUiOnlyRuns({
   function submit(run: UiOnlyRun) {
     const { input, runId } = run;
     screenChanges.noteChart(input.chart);
-    const [result] = screenChanges.request({
-      runId,
-      inputId: input.inputId,
-      goals: [
-        {
-          callId: input.inputId,
-          reasonId: crypto.randomUUID(),
-          goal: input.text,
+    const [result] = screenChanges.request(
+      {
+        runId,
+        inputId: input.inputId,
+        goals: [
+          {
+            callId: input.inputId,
+            reasonId: crypto.randomUUID(),
+            goal: input.text,
+          },
+        ],
+        reply: true,
+      },
+      {
+        onEvent: (event) => {
+          switch (event.type) {
+            case 'started':
+              observe(runId, input.inputId, 'engine.agent.run.started', {
+                disposition: 'ui_only',
+              });
+              break;
+          }
         },
-      ],
-      reply: true,
-      onStart: () =>
-        observe(runId, input.inputId, 'engine.agent.run.started', {
-          disposition: 'ui_only',
-        }),
-    });
+      },
+    );
     void result?.then((settled) => finish(run, settled));
   }
 
