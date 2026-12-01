@@ -186,12 +186,9 @@
   justify-content: center;
 }
 
-/* The conversation panel holds a fixed column beside the Chart, so new
-   entries scroll inside it and never resize the Chart host. */
-.shop-app {
-  --shop-history-width: 288px;
-}
-
+/* The conversation panel has a fixed size, a column beside the Chart or,
+   stacked, a band below it, so new entries scroll inside it and never resize
+   the Chart host. The shop page sets --shop-history-width on .shop-app. */
 .shop-app .shop-main .chart-wrapper {
   right: var(--shop-history-width);
   width: auto;
@@ -276,7 +273,9 @@
 }
 
 /* Stacked, the input row sits above the launcher and the orb row stays at
-   the left of the band the launcher covers. */
+   the left of the band the launcher covers. The conversation panel becomes a
+   band below the Chart. The 820px breakpoint is mirrored in
+   SHOP_HISTORY_COLUMN_MIN_WIDTH (shop-history-column.ts). */
 @media (max-width: 819px) {
   .shop-app .shop-dock {
     height: 188px;

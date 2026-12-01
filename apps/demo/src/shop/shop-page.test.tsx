@@ -34,7 +34,7 @@ interface VoiceResultStub {
 let voiceResult: VoiceResultStub;
 let connector: EngineConnector;
 let orchestrator: Orchestrator | undefined;
-let chartHostWidth = 1024;
+let layoutHostWidth = 1024;
 const seededLayouts: Array<TilingLayout | undefined> = [];
 const m = createMaelstrom({ vessels: [] }).with((context) => ({
   useContext: context.useMaelstromContext,
@@ -151,7 +151,7 @@ class MeasuredResizeObserver {
   constructor(private readonly callback: ResizeObserverCallback) {}
   observe() {
     this.callback(
-      [{ contentRect: { width: chartHostWidth } } as ResizeObserverEntry],
+      [{ contentRect: { width: layoutHostWidth } } as ResizeObserverEntry],
       this as unknown as ResizeObserver,
     );
   }
@@ -164,7 +164,7 @@ beforeEach(() => {
   vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
   vi.stubEnv('VITE_VOICE_PROVIDER', '');
   vi.stubGlobal('ResizeObserver', MeasuredResizeObserver);
-  chartHostWidth = 1024;
+  layoutHostWidth = 1024;
   seededLayouts.length = 0;
   orchestrator = undefined;
   voiceResult = {
@@ -439,7 +439,15 @@ describe('ShopPage voice key errors', () => {
 
 describe('ShopPage chrome', () => {
   it('seeds the stacked shop screen when the chart host is narrow', async () => {
-    chartHostWidth = 390;
+    layoutHostWidth = 390;
+
+    await renderShop();
+
+    expect(seededLayouts.at(-1)?.tree[0]).toBe('H');
+  });
+
+  it('seeds the stacked shop screen when the conversation column leaves the chart host narrow', async () => {
+    layoutHostWidth = 900;
 
     await renderShop();
 
@@ -447,7 +455,7 @@ describe('ShopPage chrome', () => {
   });
 
   it('seeds the side-by-side shop screen when the chart host is wide', async () => {
-    chartHostWidth = 1024;
+    layoutHostWidth = 1024;
 
     await renderShop();
 

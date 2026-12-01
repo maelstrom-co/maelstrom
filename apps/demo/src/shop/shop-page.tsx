@@ -2,7 +2,14 @@ import { SessionId } from '@maelstrom-co/protocol';
 import type { AgentRunState } from '@maelstrom-co/react';
 import { RealtimeVoiceError } from '@maelstrom-co/realtime';
 import { useStore } from '@tanstack/react-store';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { KeyDrawer } from '../components/key-drawer';
 import { VoiceProviderSelect } from '../components/voice-provider-select';
@@ -29,6 +36,7 @@ import { selectShopLayout } from './default-layout';
 import { shopM } from './maelstrom';
 import { ShopAgentReply } from './shop-agent-reply';
 import { ShopHeader } from './shop-header';
+import { chartHostWidth, SHOP_HISTORY_WIDTH } from './shop-history-column';
 import { ShopHistoryPanel } from './shop-history-panel';
 import { ShopIntentForm } from './shop-intent-form';
 import { ShopKeylessPreview } from './shop-keyless-preview';
@@ -100,12 +108,16 @@ export function ShopPage() {
   }, [connector, layoutHostWidth]);
   const debug = useMemo(() => isDebugRequested(), []);
   const initialLayout = useMemo(
-    () => selectShopLayout(layoutHostWidth),
+    () => selectShopLayout(chartHostWidth(layoutHostWidth)),
     [layoutHostWidth],
   );
 
   return (
-    <div ref={layoutHostRef} className="demo-layout-host shop-app">
+    <div
+      ref={layoutHostRef}
+      className="demo-layout-host shop-app"
+      style={SHOP_APP_STYLE}
+    >
       {connector && layoutHostWidth !== null ? (
         <shopM.Provider
           key={keyEpoch}
@@ -350,3 +362,7 @@ function isAgentRunOpen(run: AgentRunState | null): boolean {
     run?.status === 'streaming'
   );
 }
+
+const SHOP_APP_STYLE = {
+  '--shop-history-width': `${SHOP_HISTORY_WIDTH}px`,
+} as CSSProperties;
