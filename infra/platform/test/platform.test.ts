@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 
-import { COMMUNITY_DISCORD_URL } from '../src/CommunityContract.js';
 import {
   PRODUCTION_RATE_LIMIT,
   PRODUCTION_RATE_LIMIT_RULES,
-} from '../src/RateLimitContract.js';
+} from '@maelstrom-co/scripts/rate-limit-contract';
+
+import { COMMUNITY_DISCORD_URL } from '../src/CommunityContract.js';
 
 const stackSource = await Bun.file(
   new URL('../alchemy.run.ts', import.meta.url),
@@ -16,7 +17,7 @@ const rateLimitSource = await Bun.file(
   new URL('../src/RateLimit.ts', import.meta.url),
 ).text();
 const rateLimitContractSource = await Bun.file(
-  new URL('../src/RateLimitContract.ts', import.meta.url),
+  new URL(import.meta.resolve('@maelstrom-co/scripts/rate-limit-contract')),
 ).text();
 const waitlistSource = await Bun.file(
   new URL('../src/Waitlist.ts', import.meta.url),
