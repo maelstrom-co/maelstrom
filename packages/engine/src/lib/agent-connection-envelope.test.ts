@@ -1,14 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
 import type {
-  AssistantInjectionMessage as AssistantInjectionMessageType,
   ClientEnvelope,
   SessionHistoryEntry,
 } from '@maelstrom-co/protocol';
 import {
   AcknowledgedAssistantMessage,
   AssistantInjectionMessage,
-  ChartRequestMessage,
   HistoryGetMessage,
   MessageId,
   SessionId,
@@ -36,31 +34,29 @@ const historyEntries: readonly SessionHistoryEntry[] = [
 ];
 
 describe('isAgentConnectionEnvelope', () => {
-  test('selects history reads and both assistant injection frames only', () => {
-    const accepted: ClientEnvelope[] = [
-      HistoryGetMessage({ sessionId }),
-      AcknowledgedAssistantMessage({ sessionId, content: 'hi' }),
-      AssistantInjectionMessage({ sessionId, content: 'hi' }),
-    ];
-    for (const envelope of accepted)
-      expect(isAgentConnectionEnvelope(envelope)).toBe(true);
+  // Typed over every client frame, so a new ClientEnvelope type fails to
+  // compile here until someone decides whether an Agent Session answers it.
+  const routedByType = {
+    'client.history.get': true,
+    'client.assistant_message.acknowledged': true,
+    assistant_message: true,
+    chart_request: false,
+    'client.diagnostics.subscribe': false,
+    'client.agent.input': false,
+  } satisfies Record<ClientEnvelope['type'], boolean>;
 
-    const chartRequest = ChartRequestMessage({
-      sessionId,
-      request: {
-        type: 'chart_request',
-        context: {
-          updateReasons: [{ type: 'user_intent', intent: 'hi' }],
-          chartDimensions: { rows: 8, columns: 12 },
-          layoutMode: 'grid',
-        },
-        instances: [],
-        vessels: [],
-        layout: { type: 'grid', positions: [] },
-      },
-    });
-    expect(isAgentConnectionEnvelope(chartRequest)).toBe(false);
-  });
+  test.each(Object.entries(routedByType))(
+    'routes %s to the Agent Session: %p',
+    (type, routed) => {
+      const envelope = {
+        type,
+        id: MessageId('frame-1'),
+        sessionId,
+      } as ClientEnvelope;
+
+      expect(isAgentConnectionEnvelope(envelope)).toBe(routed);
+    },
+  );
 });
 
 describe('handleAgentConnectionEnvelope', () => {
@@ -82,7 +78,7 @@ describe('handleAgentConnectionEnvelope', () => {
   test.each(['inserted', 'deduped'] as const)(
     'answers an acknowledged injection with outcome %s',
     async (outcome) => {
-      const added: AssistantInjectionMessageType[] = [];
+      const added: AssistantInjectionMessage[] = [];
       const request = AcknowledgedAssistantMessage({
         sessionId,
         id: MessageId('inject-1'),
@@ -192,7 +188,7 @@ describe('handleAgentConnectionEnvelope', () => {
   );
 
   test('passes the legacy assistant_message to the connection unchanged', async () => {
-    const added: AssistantInjectionMessageType[] = [];
+    const added: AssistantInjectionMessage[] = [];
     const request = AssistantInjectionMessage({ sessionId, content: 'hi' });
 
     await handleAgentConnectionEnvelope(fakeConnection({ added }), request);
@@ -204,7 +200,7 @@ describe('handleAgentConnectionEnvelope', () => {
 function fakeConnection(options: {
   history?: readonly SessionHistoryEntry[];
   outcome?: AssistantMessageOutcome;
-  added?: AssistantInjectionMessageType[];
+  added?: AssistantInjectionMessage[];
 }): AgentConnection {
   return {
     send: () => Promise.resolve(),
