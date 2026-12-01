@@ -50,7 +50,10 @@ export function ShopHistoryPanel({
           }}
         >
           {visibleEntries.map((entry) => (
-            <li key={`${entry.kind}:${entry.id}`} className="shop-history-entry">
+            <li
+              key={`${entry.kind}:${entry.id}`}
+              className="shop-history-entry"
+            >
               <HistoryEntry entry={entry} />
             </li>
           ))}
@@ -66,33 +69,33 @@ function HistoryEntry({ entry }: { readonly entry: SessionHistoryEntry }) {
       return (
         <>
           {entry.userIntent ? (
-            <HistoryLine role="user" text={entry.userIntent} />
+            <HistoryLine speaker="user" text={entry.userIntent} />
           ) : null}
           {entry.assistantMessage ? (
-            <HistoryLine role="assistant" text={entry.assistantMessage} />
+            <HistoryLine speaker="assistant" text={entry.assistantMessage} />
           ) : null}
           {entry.uiChange ? (
-            <HistoryLine role="screen" text={entry.uiChange} />
+            <HistoryLine speaker="screen" text={entry.uiChange} />
           ) : null}
         </>
       );
     case 'injection':
-      return <HistoryLine role="assistant" text={entry.content} />;
+      return <HistoryLine speaker="assistant" text={entry.content} />;
     default:
       return assertNever(entry);
   }
 }
 
 function HistoryLine({
-  role,
+  speaker,
   text,
 }: {
-  readonly role: HistoryRole;
+  readonly speaker: HistorySpeaker;
   readonly text: string;
 }) {
   return (
-    <p className="shop-history-line" data-role={role}>
-      <span className="shop-history-speaker">{SPEAKER_LABEL[role]}</span>
+    <p className="shop-history-line" data-role={speaker}>
+      <span className="shop-history-speaker">{SPEAKER_LABEL[speaker]}</span>
       {text}
     </p>
   );
@@ -118,9 +121,9 @@ function assertNever(value: never): never {
   throw new Error(`Unhandled history entry: ${JSON.stringify(value)}`);
 }
 
-type HistoryRole = 'user' | 'assistant' | 'screen';
+type HistorySpeaker = 'user' | 'assistant' | 'screen';
 
-const SPEAKER_LABEL: Readonly<Record<HistoryRole, string>> = {
+const SPEAKER_LABEL: Readonly<Record<HistorySpeaker, string>> = {
   user: 'You',
   assistant: 'Assistant',
   screen: 'Screen',
