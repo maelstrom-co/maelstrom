@@ -130,6 +130,29 @@ describe('reduceAgentRuns', () => {
     expect(only(entries)).not.toHaveProperty('ok');
   });
 
+  it('keeps screenUnconfirmed in the outcome of a finished run and leaves it absent otherwise', () => {
+    const unconfirmed = only(
+      fold(
+        ...accepted(),
+        agentFinishedEvent(RUN, {
+          reply: 'Already there.',
+          screenUnconfirmed: true,
+        }),
+      ),
+    );
+    expect(unconfirmed).toMatchObject({
+      status: 'finished',
+      reply: 'Already there.',
+      outcome: { reason: 'completed', screenUnconfirmed: true },
+    });
+
+    const confirmed = only(fold(...accepted(), agentFinishedEvent(RUN)));
+    expect(confirmed.status).toBe('finished');
+    expect(
+      confirmed.status === 'finished' && confirmed.outcome,
+    ).not.toHaveProperty('screenUnconfirmed');
+  });
+
   it('fails a run that finished without reaching its goal', () => {
     const entries = fold(
       ...accepted(),

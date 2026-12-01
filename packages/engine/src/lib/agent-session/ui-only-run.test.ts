@@ -165,10 +165,10 @@ test.each([
     { ok: true, reply: 'Done.' },
   ],
   [
-    'unknown without a code',
+    'a no-op plan on an unconfirmed screen',
     { status: 'unknown', summary: '', userMessage: 'Done.' },
     ['message', 'finished'],
-    { ok: true, reply: 'Done.' },
+    { ok: true, reply: 'Done.', screenUnconfirmed: true },
   ],
   [
     'a Planner verdict that failed without a code',
@@ -253,6 +253,8 @@ test.each([
     expect(events.slice(2).map((event) => event.type)).toEqual([...types]);
     expect(events.at(-1)).toMatchObject(finished);
     expect(events.at(-1)).not.toHaveProperty(finished.ok ? 'code' : 'reply');
+    if (!('screenUnconfirmed' in finished))
+      expect(events.at(-1)).not.toHaveProperty('screenUnconfirmed');
     expect(runs.pendingRuns()).toBe(0);
   },
 );

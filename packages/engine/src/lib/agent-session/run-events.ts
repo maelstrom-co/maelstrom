@@ -72,6 +72,7 @@ export function buildRunEnding(
   reply?: string,
   outcome?: RunFailure | RunBudgetExhaustion,
   counters?: AgentRunCounters,
+  screenUnconfirmed?: true,
 ): RunEnding {
   const { runId } = run;
   const budget =
@@ -81,6 +82,7 @@ export function buildRunEnding(
       ? outcome
       : undefined;
   const ok = outcome === undefined;
+  const unconfirmed = ok && screenUnconfirmed === true;
   const reason =
     budget?.reason ?? failure?.reason ?? (failure ? 'error' : 'completed');
   const metrics = {
@@ -117,6 +119,7 @@ export function buildRunEnding(
         ok,
         reason,
         ...(finalReply === undefined ? {} : { reply: finalReply }),
+        ...(unconfirmed ? { screenUnconfirmed: true } : {}),
         metrics,
       },
     ],
@@ -134,6 +137,7 @@ export function buildRunEnding(
       durationMs: metrics.elapsedMs,
       ...(failure ? { code: failure.code } : {}),
       ...(budget ? { limit: budget.limit } : {}),
+      ...(unconfirmed ? { screenUnconfirmed: true } : {}),
       ...(counters
         ? { unreportedUsageCalls: counters.unreportedUsageCalls }
         : {}),

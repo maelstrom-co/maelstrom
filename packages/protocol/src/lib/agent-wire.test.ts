@@ -297,6 +297,24 @@ describe('AgentEvent round-trip', () => {
     },
   );
 
+  test('finished round-trips screenUnconfirmed and still decodes without it', () => {
+    const value = { ...eventFixtures.finished, screenUnconfirmed: true };
+    expect(roundTrip(AgentEventSchema, value)).toEqual(value);
+    const decoded = roundTrip(AgentEventSchema, eventFixtures.finished);
+    expect(decoded).toEqual(eventFixtures.finished);
+    expect('screenUnconfirmed' in (decoded as object)).toBe(false);
+  });
+
+  test('finished rejects a screenUnconfirmed flag that is not true', () => {
+    const result = AgentEventSchema.safeParse({
+      ...eventFixtures.finished,
+      screenUnconfirmed: false,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success)
+      expect(result.error.issues[0]?.path).toEqual(['screenUnconfirmed']);
+  });
+
   test('ui_change round-trips a response without userMessage', () => {
     const { userMessage: _omit, ...replyless } = response();
     const value = { ...eventFixtures.ui_change, response: replyless };

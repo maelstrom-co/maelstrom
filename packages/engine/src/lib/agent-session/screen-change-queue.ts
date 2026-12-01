@@ -59,8 +59,8 @@ export interface ScreenChangeJob {
    * known (`missing_chart`), or when the change sent fails or is not
    * acknowledged (`ui_apply_failed` or `ui_ack_timeout`), also on a
    * `needs_clarification` result whose partial change did. A `cancelled`
-   * result, a no-op plan settled `unknown` and a goal the Planner's own
-   * verdict failed carry no `code`.
+   * result, a no-op plan settled `unknown` because the screen was
+   * unconfirmed and a goal the Planner's own verdict failed carry no `code`.
    */
   readonly reply?: true;
 }

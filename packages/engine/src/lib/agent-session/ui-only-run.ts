@@ -32,8 +32,9 @@ export interface UiOnlyRunsOptions {
  * The UI-only runs of one connection. Each utterance becomes one run that
  * emits `placeholder` and `accepted{disposition: 'ui_only'}`, plans through
  * the Screen Change queue, and ends with exactly one `finished`, preceded by
- * the reply `message` when the run succeeded with a reply. No `started` event
- * is emitted.
+ * the reply `message` when the run succeeded with a reply. A run whose plan
+ * changed nothing while the screen was unconfirmed finishes successfully
+ * with `screenUnconfirmed`. No `started` event is emitted.
  */
 export interface UiOnlyRuns {
   /** Runs accepted and not yet finished, including the one planning or awaiting acknowledgement. */
@@ -151,6 +152,8 @@ export function createUiOnlyRuns({
         clock(),
         ending.reply,
         ending.failure,
+        undefined,
+        ending.screenUnconfirmed,
       );
       events.emit(...wire);
       observe(
@@ -189,6 +192,7 @@ function deferred(): Deferred {
 interface UiOnlyRunEnding {
   readonly reply?: string;
   readonly failure?: RunFailure;
+  readonly screenUnconfirmed?: true;
 }
 
 const FAILURE_TEXT: ReadonlyMap<string, string> = new Map([
@@ -200,9 +204,10 @@ function endingOf(result: ScreenChangeResult): UiOnlyRunEnding | undefined {
   switch (result.status) {
     case 'applied':
       return { reply: result.userMessage };
+    // Without a code, a no-op plan settled while an earlier change was never acknowledged.
     case 'unknown':
       return result.code === undefined
-        ? { reply: result.userMessage }
+        ? { reply: result.userMessage, screenUnconfirmed: true }
         : { failure: failureOf(result.code) };
     case 'needs_clarification':
       return result.code === undefined

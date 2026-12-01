@@ -382,7 +382,9 @@ export interface AgentUiChangeEvent {
  * text for clients that do not assemble `message` deltas, or the closing
  * message on a budget ending. It is absent when the run failed, was cancelled
  * or ended without text. `error` and `code`
- * carry the cause when the run did not end as intended.
+ * carry the cause when the run did not end as intended. `screenUnconfirmed`
+ * marks a successful `ui_only` run whose screen is not known to match its
+ * reply.
  */
 export const AgentFinishedEventSchema = z
   .object({
@@ -395,6 +397,7 @@ export const AgentFinishedEventSchema = z
     metrics: AgentRunMetricsSchema,
     error: z.string().optional(),
     code: z.string().optional(),
+    screenUnconfirmed: z.literal(true).optional(),
   })
   .refine(
     (e) => e.ok === (e.reason === 'completed' || e.reason === 'waiting'),
@@ -437,6 +440,13 @@ export interface AgentFinishedEvent {
    * meaning as on the `error` event.
    */
   code?: string;
+  /**
+   * Present and `true` only on a successful `ui_only` run whose plan changed
+   * nothing while the screen was unconfirmed, because an earlier change was
+   * never acknowledged. The reply holds, but the screen is not known to match
+   * it. Its absence confirms the screen only on a `ui_only` run.
+   */
+  screenUnconfirmed?: true;
 }
 
 /**

@@ -571,7 +571,7 @@ test('a UI-only clarification whose partial change is not acknowledged ends its 
   }
 });
 
-test('a UI-only plan that changes nothing replies and finishes without a change', async () => {
+test('a UI-only plan that changes nothing on a confirmed screen replies and finishes without a change or screenUnconfirmed', async () => {
   const events: AgentEvent[] = [];
   const chart = makeTilingRequest({
     instances: [],
@@ -600,6 +600,7 @@ test('a UI-only plan that changes nothing replies and finishes without a change'
     'finished',
   ]);
   expect(events.at(-1)).toMatchObject({ ok: true, reply: 'Already there.' });
+  expect(events.at(-1)).not.toHaveProperty('screenUnconfirmed');
   connection.close();
 });
 
@@ -1601,7 +1602,7 @@ test('a timeout fails only that run, the queued run is planned next, and a later
   }
 });
 
-test('a queued no-op plan on the screen a timed-out change left unconfirmed replies and finishes without a change', async () => {
+test('a queued no-op plan on the screen a timed-out change left unconfirmed replies and finishes with screenUnconfirmed', async () => {
   const time = createFakeAgentRunTime();
   const events: AgentEvent[] = [];
   const preTimeout = utterance().chart.layout;
@@ -1655,11 +1656,20 @@ test('a queued no-op plan on the screen a timed-out change left unconfirmed repl
     ]);
     expect(queuedEvents.at(-1)).toMatchObject({
       ok: true,
+      reason: 'completed',
       reply: 'Already there.',
+      screenUnconfirmed: true,
     });
     expect(events.filter((event) => event.type === 'ui_change')).toHaveLength(
       1,
     );
+    await connection.send({ ...utterance(), inputId: MessageId('fresh') });
+    const freshRun = acceptedOf(events, 'fresh');
+    const freshFinished = events.find(
+      (event) => event.type === 'finished' && event.runId === freshRun?.runId,
+    );
+    expect(freshFinished).toMatchObject({ ok: true, reply: 'Already there.' });
+    expect(freshFinished).not.toHaveProperty('screenUnconfirmed');
   } finally {
     connection.close();
     expect(time.pending()).toBe(0);
