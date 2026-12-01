@@ -79,7 +79,9 @@ describe('the keep-layout playground engine', () => {
   ])(
     'sends no reply under skipReply from %s',
     async (_name, script, llmCalls) => {
-      llm.run.mockImplementation(async (input) => replanned(input, false));
+      llm.run.mockImplementation(async (input) =>
+        replanned(input, input.request.skipReply !== true),
+      );
       const { engine } = build(script);
 
       const result = await engine.handle(
@@ -87,6 +89,9 @@ describe('the keep-layout playground engine', () => {
       );
 
       expect(llm.run).toHaveBeenCalledTimes(llmCalls);
+      for (const [input] of llm.run.mock.calls) {
+        expect(input.request.skipReply).toBe(true);
+      }
       expect(result).toMatchObject({
         ok: true,
         value: { type: 'chart_response', response: {} },
