@@ -8,12 +8,21 @@ import {
   type AgentUtteranceInput,
   type MessageId,
   RunId,
+  type SessionHistoryEntry,
+  type SessionId,
   type TilingLayout,
 } from '@maelstrom-co/protocol';
 import { createMaelstrom } from '@maelstrom-co/react';
 import { RealtimeVoiceError } from '@maelstrom-co/realtime';
 import { LiveTransportError } from '@maelstrom-co/realtime-protocol/openai-live';
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -37,6 +46,7 @@ let connector: EngineConnector;
 let orchestrator: Orchestrator | undefined;
 let layoutHostWidth = 1024;
 const seededLayouts: Array<TilingLayout | undefined> = [];
+const connectorSessionIds: SessionId[] = [];
 const m = createMaelstrom({ vessels: [] })
   .with(shopOrchestrator)
   .with((context) => ({
@@ -62,7 +72,10 @@ vi.doMock('./maelstrom', () => ({
   },
 }));
 vi.doMock('../lib/connector', () => ({
-  createDemoConnector: () => connector,
+  createDemoConnector: ({ sessionId }: { sessionId: SessionId }) => {
+    connectorSessionIds.push(sessionId);
+    return connector;
+  },
 }));
 vi.doMock('../lib/hosted-vad', () => ({
   preloadHostedVadAssets: async () => {},
@@ -168,6 +181,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', MeasuredResizeObserver);
   layoutHostWidth = 1024;
   seededLayouts.length = 0;
+  connectorSessionIds.length = 0;
   orchestrator = undefined;
   voiceResult = {
     state: 'idle',
@@ -464,6 +478,46 @@ describe('ShopPage chrome', () => {
     expect(seededLayouts.at(-1)?.tree[0]).toBe('V');
   });
 
+  it('lists a finished turn in the conversation panel, read for the session the connector was made for', async () => {
+    const h = await renderShop();
+    const sessionId = connectorSessionIds.at(-1);
+    if (sessionId === undefined) throw new Error('expected a connector');
+    h.type('show my orders');
+    await h.send();
+    const [inputId] = h.engine.inputIds();
+    if (inputId === undefined) throw new Error('expected a sent input');
+    const runId = RunId('run-history');
+    h.engine.setHistory([
+      {
+        kind: 'turn',
+        id: inputId,
+        sessionId,
+        timestamp: 1,
+        userIntent: 'show my orders',
+        assistantMessage: 'Here are your orders.',
+      },
+    ]);
+
+    await h.engine.emit(accepted(inputId, runId), {
+      type: 'finished',
+      version: AGENT_WIRE_VERSION,
+      runId,
+      ok: true,
+      reason: 'completed',
+      reply: 'Here are your orders.',
+      metrics: NO_METRICS,
+    });
+
+    const panel = within(
+      h.view.getByRole('complementary', { name: 'Conversation' }),
+    );
+    await waitFor(() => {
+      expect(panel.getAllByRole('listitem')).toHaveLength(1);
+    });
+    expect(panel.getByText('show my orders')).toBeTruthy();
+    expect(h.engine.historyReads()).toEqual([sessionId, sessionId]);
+  });
+
   it('offers only GPT-Live and OpenAI Realtime in the voice picker', async () => {
     const h = await renderShop();
 
@@ -536,6 +590,8 @@ function scriptedEngine({ gatedConnect = false } = {}) {
   const inputs: AgentUtteranceInput[] = [];
   const handlers = new Set<(event: AgentEvent) => void>();
   const inputRejections: Error[] = [];
+  const historyReads: SessionId[] = [];
+  let history: readonly SessionHistoryEntry[] = [];
   let chartRequests = 0;
   let openConnection = () => {};
   const connected = gatedConnect
@@ -560,9 +616,17 @@ function scriptedEngine({ gatedConnect = false } = {}) {
         handlers.delete(handler);
       };
     },
+    getHistory: async (sessionId) => {
+      historyReads.push(sessionId);
+      return history;
+    },
   });
   return {
     connector: engineConnector,
+    historyReads: () => [...historyReads],
+    setHistory: (entries: readonly SessionHistoryEntry[]) => {
+      history = entries;
+    },
     get chartRequests() {
       return chartRequests;
     },
