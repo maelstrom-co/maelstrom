@@ -1,0 +1,43 @@
+{
+  "name": "@maelstrom-co/scripts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "nx": {
+    "includedScripts": [],
+    "targets": {
+      "typecheck": {
+        "executor": "nx:run-commands",
+        "options": {
+          "command": "tsc -p scripts/tsconfig.json"
+        },
+        "inputs": [
+          "default",
+          "^default",
+          "toolchain",
+          "{workspaceRoot}/infra/platform/src/RateLimitContract.ts",
+          "{workspaceRoot}/infra/platform/src/PreviewStateStoreContract.ts",
+          "{workspaceRoot}/apps/docs/src/lib/docs-snapshot-target.ts",
+          "{workspaceRoot}/apps/demo/e2e/voice/ci-metrics.ts",
+          "{workspaceRoot}/apps/demo/e2e/voice/ci-diagnostics.ts",
+          "{workspaceRoot}/apps/demo/e2e/voice/docker-output.ts"
+        ]
+      },
+      "test": {
+        "executor": "nx:run-commands",
+        "dependsOn": [],
+        "metadata": {
+          "description": "Runs the `scripts/` suite, including the preview lifecycle tests"
+        },
+        "options": {
+          "command": "bun test scripts"
+        },
+        "inputs": [
+          "{workspaceRoot}/**/*",
+          "^default",
+          "toolchain"
+        ]
+      }
+    }
+  }
+}
