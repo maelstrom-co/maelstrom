@@ -33,8 +33,8 @@ export interface UiOnlyRunsOptions {
  * emits `placeholder` and `accepted{disposition: 'ui_only'}`, plans through
  * the Screen Change queue, and ends with exactly one `finished`, preceded by
  * the reply `message` when the run succeeded with a reply. A run whose plan
- * changed nothing while the screen was unconfirmed finishes successfully
- * with `screenUnconfirmed`. No `started` event is emitted.
+ * changed nothing while the screen was unconfirmed, whether it replied or
+ * asked a question, finishes successfully with `screenUnconfirmed`. No `started` event is emitted.
  */
 export interface UiOnlyRuns {
   /** Runs accepted and not yet finished, including the one planning or awaiting acknowledgement. */
@@ -220,7 +220,10 @@ function endingOf(result: ScreenChangeResult): UiOnlyRunEnding | undefined {
         : { failure: failureOf(result.code) };
     case 'needs_clarification':
       return result.code === undefined
-        ? { reply: clarificationReply(result) }
+        ? {
+            reply: clarificationReply(result),
+            screenUnconfirmed: result.screenUnconfirmed,
+          }
         : { failure: failureOf(result.code) };
     case 'failed':
       return { failure: failureOf(result.code ?? 'planning_failed') };

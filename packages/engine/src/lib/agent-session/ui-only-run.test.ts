@@ -199,6 +199,17 @@ test.each([
     { ok: true, reply: 'Which one?\nInbox, Sent' },
   ],
   [
+    'a clarification on an unconfirmed screen',
+    {
+      status: 'needs_clarification',
+      summary: '',
+      question: 'Which one?',
+      screenUnconfirmed: true,
+    },
+    ['message', 'finished'],
+    { ok: true, reply: 'Which one?', screenUnconfirmed: true },
+  ],
+  [
     'a clarification whose partial change failed',
     {
       status: 'needs_clarification',
