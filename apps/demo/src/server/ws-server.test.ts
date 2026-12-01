@@ -668,6 +668,64 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
     });
   });
 
+  for (const [label, injection] of [
+    [
+      'an acknowledged',
+      AcknowledgedAssistantMessage({
+        sessionId: SessionId('s-1'),
+        id: MessageId('inject-1'),
+        content: 'Welcome back.',
+      }),
+    ],
+    [
+      'a legacy',
+      AssistantInjectionMessage({
+        sessionId: SessionId('s-1'),
+        id: MessageId('inject-1'),
+        content: 'Welcome back.',
+      }),
+    ],
+  ] as const) {
+    it(`gives a later chart_request planner ${label} injection made while an agent session is open`, async () => {
+      const { createEngine, createInMemoryStore } = await vi.importActual<
+        typeof import('@maelstrom-co/engine')
+      >('@maelstrom-co/engine');
+      const plannerHistories: unknown[] = [];
+      const handlers = createWebSocketHandlers({
+        sharedEngine: createEngine({
+          logger: { debug() {}, info() {}, warn() {}, error() {} },
+          retry: false,
+          history: { store: createInMemoryStore() },
+          planner: async (input) => {
+            plannerHistories.push(input.history);
+            return ok({
+              type: 'plan',
+              userMessage: 'Here you go.',
+              rationale: 'Asked for it.',
+              executionPlan: [],
+              layout: { positions: [] },
+            });
+          },
+        }),
+        sharedEngineInitError: null,
+      });
+      const ws = makeFakeWs();
+      const socket = ws as unknown as Parameters<typeof handlers.message>[0];
+      await sendAcknowledgedUtterance(handlers, ws);
+      plannerHistories.length = 0;
+
+      await handlers.message(socket, encodeEnvelope(injection));
+      await handlers.message(socket, chartRequest);
+
+      expect(plannerHistories).toEqual([
+        expect.arrayContaining([
+          { role: 'assistant', content: 'Welcome back.' },
+        ]),
+      ]);
+      expect(await historyKinds(handlers, ws)).toEqual(['turn', 'injection']);
+    });
+  }
+
   it('rejects a playground.hello on a live connection and keeps the transcript', async () => {
     const handlers = createWebSocketHandlers({
       sharedEngine: await uiOnlyEngine(),

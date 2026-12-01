@@ -3,7 +3,6 @@ import {
   HEARTBEAT_PONG_FRAME,
 } from '@maelstrom-co/connectors';
 import {
-  handleAgentConnectionEnvelope,
   handleEnvelope,
   isAgentConnectionEnvelope,
 } from '@maelstrom-co/engine';
@@ -38,12 +37,13 @@ import {
  * connection's Agent Session. A `hello` only runs on a keyless connection,
  * such as one woken from hibernation, and starts a fresh Agent Session. A
  * repeated `hello` on a live keyed connection is rejected as an invalid
- * envelope and the transcript is kept. Before the Agent Session opens,
- * history reads fall back to the engine's in-memory store. Hibernation
- * discards both along with the key, and the rehello handshake restores only
- * the key. A
- * visitor whose session hibernates keeps their connection and their key but
- * resumes with an empty history. That is a deliberate consequence of persisting
+ * envelope and the transcript is kept. An injection the transcript accepts
+ * is also written to the engine's in-memory store, which `chart_request`
+ * still plans from. Before the Agent Session opens, history reads fall back
+ * to the engine's in-memory store. Hibernation discards both along with the
+ * key, and the rehello handshake restores only the key. A visitor whose
+ * session hibernates keeps their connection and their key but resumes with
+ * an empty history. That is a deliberate consequence of persisting
  * nothing — see the migration design doc; giving history durability means
  * writing conversation content to `ctx.storage`, which is a separate
  * decision from key custody and is not made here.
@@ -68,6 +68,7 @@ import * as Result from 'effect/Result';
 
 import {
   type AgentTransport,
+  answerAgentConnectionEnvelope,
   encodeSessionMismatch,
   openAgentTransport,
 } from '../server/agent-transport';
@@ -264,11 +265,12 @@ export class SessionDO extends DurableObject<PlaygroundEnv> {
                   return envelope.type === 'assistant_message'
                     ? null
                     : encodeSessionMismatch(envelope);
-                const reply = await handleAgentConnectionEnvelope(
+                return answerAgentConnectionEnvelope(
+                  engine,
                   agentFor(sessionId).connection,
                   envelope,
+                  frame,
                 );
-                return reply ? encodeEnvelope(reply) : null;
               }
               const reply = await handleEnvelope(engine, frame);
               return reply ? encodeEnvelope(reply) : null;

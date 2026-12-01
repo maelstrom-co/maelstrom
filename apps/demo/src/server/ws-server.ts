@@ -10,17 +10,17 @@
  * Routes agent frames through one streaming connection handle, which the
  * first agent input or assistant injection opens. While that handle is open,
  * history reads and assistant injections are answered from its transcript
- * through handleAgentConnectionEnvelope. Every other frame, and history
- * before the handle opens, keeps the handleEnvelope/encodeEnvelope path
- * shared with the hosted transport (`src/worker/session-do.ts`) through
- * `dispatchFrame`.
+ * through handleAgentConnectionEnvelope, and an accepted injection is also
+ * written to the engine history store that chart_request plans from. Every
+ * other frame, and history before the handle opens, keeps the
+ * handleEnvelope/encodeEnvelope path shared with the hosted transport
+ * (`src/worker/session-do.ts`) through `dispatchFrame`.
  */
 import { HEARTBEAT_PONG_FRAME } from '@maelstrom-co/connectors';
 import {
   createDiagnosticConnection,
   type DiagnosticConnection,
   type Engine,
-  handleAgentConnectionEnvelope,
   handleEnvelope,
   isAgentConnectionEnvelope,
 } from '@maelstrom-co/engine';
@@ -33,6 +33,7 @@ import {
 
 import {
   type AgentTransport,
+  answerAgentConnectionEnvelope,
   encodeSessionMismatch,
   openAgentTransport,
 } from './agent-transport';
@@ -154,11 +155,12 @@ export function createWebSocketHandlers(
               return envelope.type === 'assistant_message'
                 ? null
                 : encodeSessionMismatch(envelope);
-            const reply = await handleAgentConnectionEnvelope(
+            return answerAgentConnectionEnvelope(
+              engine,
               agentFor(sessionId).connection,
               envelope,
+              frame,
             );
-            return reply ? encodeEnvelope(reply) : null;
           }
           if (!ws.data.diagnostics && !isErr(decoded))
             ws.data.diagnostics = createDiagnosticConnection(engine, {

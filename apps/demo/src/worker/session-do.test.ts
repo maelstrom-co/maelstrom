@@ -836,6 +836,64 @@ describe('SessionDO history and injection frames', () => {
     });
   });
 
+  for (const [label, injection] of [
+    [
+      'an acknowledged',
+      AcknowledgedAssistantMessage({
+        sessionId: SessionId('s-1'),
+        id: MessageId('inject-1'),
+        content: 'Welcome back.',
+      }),
+    ],
+    [
+      'a legacy',
+      AssistantInjectionMessage({
+        sessionId: SessionId('s-1'),
+        id: MessageId('inject-1'),
+        content: 'Welcome back.',
+      }),
+    ],
+  ] as const) {
+    it(`gives a later chart_request planner ${label} injection made while an agent session is open`, async () => {
+      const { createEngine, createInMemoryStore } = await vi.importActual<
+        typeof import('@maelstrom-co/engine')
+      >('@maelstrom-co/engine');
+      const plannerHistories: unknown[] = [];
+      createEngineMock.mockReturnValue(
+        createEngine({
+          logger: { debug() {}, info() {}, warn() {}, error() {} },
+          retry: false,
+          history: { store: createInMemoryStore() },
+          planner: async (input) => {
+            plannerHistories.push(input.history);
+            return ok({
+              type: 'plan',
+              userMessage: 'Here you go.',
+              rationale: 'Asked for it.',
+              executionPlan: [],
+              layout: { positions: [] },
+            });
+          },
+        }),
+      );
+      const ws = new FakeWs();
+      const does = new SessionDO(makeCtx([ws]) as never, {} as never);
+      await does.webSocketMessage(ws as never, HELLO);
+      await sendAcknowledgedUtterance(does, ws);
+      plannerHistories.length = 0;
+
+      await does.webSocketMessage(ws as never, encodeEnvelope(injection));
+      await does.webSocketMessage(ws as never, CHART_REQUEST);
+
+      expect(plannerHistories).toEqual([
+        expect.arrayContaining([
+          { role: 'assistant', content: 'Welcome back.' },
+        ]),
+      ]);
+      expect(await historyKinds(does, ws)).toEqual(['turn', 'injection']);
+    });
+  }
+
   it('rejects a playground.hello on a live keyed connection and keeps the transcript', async () => {
     const ws = new FakeWs();
     const does = new SessionDO(makeCtx([ws]) as never, {} as never);
