@@ -2720,6 +2720,84 @@ describe('settled hook', () => {
     },
   );
 
+  test.each([
+    {
+      path: 'an acknowledged change',
+      kind: 'engine.agent.ui_change.applied',
+      settle: async (harness: Harness) => {
+        harness.planner.respond(0, changeResponse(monthChart));
+        const change = await harness.nextUiChange();
+        harness.queue.acknowledge(
+          applied(change.changeId, weekChart, [{ ok: true }]),
+        );
+      },
+    },
+    {
+      path: 'a plan that changes nothing',
+      kind: 'engine.agent.screen_change.settled',
+      settle: async (harness: Harness) => {
+        harness.planner.respond(0, noScreenChange(monthChart));
+        await flushMicrotasks();
+      },
+    },
+    {
+      path: 'a failed Planner call',
+      kind: 'engine.agent.screen_change.failed',
+      settle: async (harness: Harness) => {
+        harness.planner.fail(0, providerError('provider down', undefined));
+        await flushMicrotasks();
+      },
+    },
+    {
+      path: 'an acknowledgement timeout',
+      kind: 'engine.agent.ui_change.timed_out',
+      settle: async (harness: Harness) => {
+        harness.planner.respond(0, changeResponse(monthChart));
+        await harness.nextUiChange();
+        harness.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+      },
+    },
+    {
+      path: 'a dropped run',
+      kind: 'engine.agent.screen_change.cancelled',
+      settle: async (harness: Harness) => {
+        harness.queue.dropRun(screenChange(1).runId);
+        await flushMicrotasks();
+      },
+    },
+  ])(
+    'a job requested by the $kind observer starts only after the settled hook of $path ran, even when the hook throws',
+    async ({ kind, settle }) => {
+      const calls: string[] = [];
+      let requestNext = () => {};
+      const harness = createHarness({
+        onRunDiagnostic: (observed) => {
+          if (observed === kind) requestNext();
+        },
+      });
+      requestNext = () => {
+        requestNext = () => {};
+        harness.queue.request({
+          ...screenChange(2, 2),
+          onStart: () => calls.push('start 2'),
+        });
+      };
+      harness.queue.noteChart(monthChart);
+      harness.queue.request({
+        ...screenChange(1),
+        onSettled: () => {
+          calls.push('settled 1');
+          throw new Error('hook failed');
+        },
+      });
+
+      await settle(harness);
+      await flushMicrotasks();
+
+      expect(calls).toEqual(['settled 1', 'start 2']);
+    },
+  );
+
   test('also fires for a job failed for want of a Chart and for the planning and queued jobs dropRun cancels', async () => {
     const harness = createHarness();
     const settled: string[] = [];

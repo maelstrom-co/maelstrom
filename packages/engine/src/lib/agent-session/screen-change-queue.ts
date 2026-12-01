@@ -247,6 +247,7 @@ export function createScreenChangeQueue({
   // False from an acknowledgement timeout until a Chart arrives: the browser may show that change.
   let chartConfirmed = true;
   let closed = false;
+  let settling = 0;
 
   return {
     request(job, options) {
@@ -334,40 +335,41 @@ export function createScreenChangeQueue({
         );
         return;
       }
-      cancelTimeout();
-      state = { phase: 'idle' };
-      chart = input.chart;
-      chartConfirmed = true;
-      const failed = input.actionOutcomes.filter((outcome) => !outcome.ok);
-      diagnostics.run(
-        job.runId,
-        job.inputId,
-        'engine.agent.ui_change.applied',
-        {
-          changeId: planned.changeId,
-          ...turnIdOf(job),
-          actions: executionPlan.length,
-          failed: failed.length,
-        },
-        () => ({
-          chart: input.chart,
-          actionOutcomes: input.actionOutcomes,
-        }),
-      );
-      settleEach(planned.queued, (goal) =>
-        settlementOf(
-          decision,
-          goal,
-          failed.length === 0
-            ? { outcome: 'applied', changeId: planned.changeId }
-            : {
-                outcome: 'partially_failed',
-                changeId: planned.changeId,
-                code: 'ui_apply_failed',
-              },
-        ),
-      );
-      startNextScreenChange();
+      holdingQueuedWork(() => {
+        cancelTimeout();
+        state = { phase: 'idle' };
+        chart = input.chart;
+        chartConfirmed = true;
+        const failed = input.actionOutcomes.filter((outcome) => !outcome.ok);
+        diagnostics.run(
+          job.runId,
+          job.inputId,
+          'engine.agent.ui_change.applied',
+          {
+            changeId: planned.changeId,
+            ...turnIdOf(job),
+            actions: executionPlan.length,
+            failed: failed.length,
+          },
+          () => ({
+            chart: input.chart,
+            actionOutcomes: input.actionOutcomes,
+          }),
+        );
+        settleEach(planned.queued, (goal) =>
+          settlementOf(
+            decision,
+            goal,
+            failed.length === 0
+              ? { outcome: 'applied', changeId: planned.changeId }
+              : {
+                  outcome: 'partially_failed',
+                  changeId: planned.changeId,
+                  code: 'ui_apply_failed',
+                },
+          ),
+        );
+      });
     },
     whenIdle() {
       if (closed || (state.phase === 'idle' && queue.length === 0))
@@ -386,13 +388,14 @@ export function createScreenChangeQueue({
         state.phase === 'planning' && state.planned.queued.job.runId === runId
           ? state.planned
           : undefined;
-      if (planning !== undefined) {
-        abortPlanning(planning);
-        state = { phase: 'idle' };
-        cancel(planning.queued, planning.changeId);
-      }
-      for (const queued of dropped) cancel(queued, undefined);
-      if (state.phase === 'idle') startNextScreenChange();
+      holdingQueuedWork(() => {
+        if (planning !== undefined) {
+          abortPlanning(planning);
+          state = { phase: 'idle' };
+          cancel(planning.queued, planning.changeId);
+        }
+        for (const queued of dropped) cancel(queued, undefined);
+      });
     },
     close() {
       closed = true;
@@ -463,6 +466,25 @@ export function createScreenChangeQueue({
     queued: QueuedScreenChange,
     settlementOf: (goal: ScreenChangeBatchGoal) => GoalSettlement,
     { live = false }: { readonly live?: boolean } = {},
+  ) {
+    holdingQueuedWork(() => settleGoals(queued, settlementOf, live));
+  }
+
+  // Observers and hooks inside the step may request a job. It starts after the step, so each settled hook precedes the next start hook.
+  function holdingQueuedWork(step: () => void) {
+    settling += 1;
+    try {
+      step();
+    } finally {
+      settling -= 1;
+    }
+    if (settling === 0) startNextScreenChange();
+  }
+
+  function settleGoals(
+    queued: QueuedScreenChange,
+    settlementOf: (goal: ScreenChangeBatchGoal) => GoalSettlement,
+    live: boolean,
   ) {
     const { job } = queued;
     const results: ScreenChangeResult[] = [];
@@ -572,6 +594,13 @@ export function createScreenChangeQueue({
   }
 
   function expireChange(planned: PlannedScreenChange, decision: PlanDecision) {
+    holdingQueuedWork(() => expireHeldChange(planned, decision));
+  }
+
+  function expireHeldChange(
+    planned: PlannedScreenChange,
+    decision: PlanDecision,
+  ) {
     const { changeId } = planned;
     const { job } = planned.queued;
     // Leave awaiting acknowledgement first so a late ui_applied is refused as unknown.
@@ -605,13 +634,20 @@ export function createScreenChangeQueue({
         code: 'ui_ack_timeout',
       }),
     );
-    startNextScreenChange();
   }
 
   function failScreenChange(
     planned: PlannedScreenChange,
     code: string,
     logContext?: ScreenChangeFailureLogContext,
+  ) {
+    holdingQueuedWork(() => failHeldScreenChange(planned, code, logContext));
+  }
+
+  function failHeldScreenChange(
+    planned: PlannedScreenChange,
+    code: string,
+    logContext: ScreenChangeFailureLogContext | undefined,
   ) {
     const { changeId } = planned;
     const { job } = planned.queued;
@@ -646,7 +682,6 @@ export function createScreenChangeQueue({
       },
     );
     settleEach(planned.queued, () => ({ outcome: 'failed', code }));
-    startNextScreenChange();
   }
 
   function settle(planned: PlannedScreenChange, settled: PlanSettlement) {
@@ -718,18 +753,19 @@ export function createScreenChangeQueue({
   }
 
   function settleUnsent(planned: PlannedScreenChange, decision: PlanDecision) {
-    state = { phase: 'idle' };
-    // After an acknowledgement timeout the request's Chart may no longer be what the browser shows.
-    const confirmed = chartConfirmed;
-    const shown = confirmed
-      ? withOnScreen(decision, planned.request.layout, planned.request)
-      : decision;
-    settleEach(planned.queued, (goal) =>
-      settlementOf(shown, goal, {
-        outcome: confirmed ? 'already_on_screen' : 'unknown',
-      }),
-    );
-    startNextScreenChange();
+    holdingQueuedWork(() => {
+      state = { phase: 'idle' };
+      // After an acknowledgement timeout the request's Chart may no longer be what the browser shows.
+      const confirmed = chartConfirmed;
+      const shown = confirmed
+        ? withOnScreen(decision, planned.request.layout, planned.request)
+        : decision;
+      settleEach(planned.queued, (goal) =>
+        settlementOf(shown, goal, {
+          outcome: confirmed ? 'already_on_screen' : 'unknown',
+        }),
+      );
+    });
   }
 
   async function plan(planned: PlannedScreenChange) {
@@ -754,7 +790,7 @@ export function createScreenChangeQueue({
   }
 
   function pump() {
-    while (!closed && state.phase === 'idle') {
+    while (!closed && settling === 0 && state.phase === 'idle') {
       const queued = queue.shift();
       if (queued === undefined) return;
       if (chart === undefined) {
