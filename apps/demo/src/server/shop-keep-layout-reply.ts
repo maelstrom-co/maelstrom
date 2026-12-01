@@ -18,12 +18,9 @@ const SHOP_REPLIES: Readonly<Record<string, (pick: KeepLayoutPick) => string>> =
     'catalog.addToCart': () => 'Added to your cart.',
     'cart.addToCart': (pick) => addedLine(pick.parameters.quantity),
     'cart.removeFromCart': () => 'Removed from your cart.',
-    'cart.updateCartQuantity': (pick) =>
-      typeof pick.parameters.quantity === 'number'
-        ? `Quantity set to ${pick.parameters.quantity}.`
-        : 'Quantity updated.',
+    'cart.updateCartQuantity': (pick) => quantityLine(pick.parameters.quantity),
     'cart.clearCart': () => 'Your cart is empty now.',
-    'checkout.placeOrder': () => 'Your order is placed.',
+    'checkout.placeOrder': () => 'Placing your order.',
     'checkout.returnToCheckoutReview': () => 'Back to your order review.',
   };
 
@@ -44,4 +41,11 @@ function addedLine(quantity: unknown): string {
   return typeof quantity === 'number' && quantity > 1
     ? `Added ${quantity} to your cart.`
     : 'Added to your cart.';
+}
+
+function quantityLine(quantity: unknown): string {
+  if (quantity === 0) return 'Removed from your cart.';
+  return typeof quantity === 'number'
+    ? `Quantity set to ${quantity}.`
+    : 'Quantity updated.';
 }

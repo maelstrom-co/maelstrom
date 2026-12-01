@@ -48,8 +48,14 @@ describe('shopKeepLayoutReply', () => {
       { sku: 'NP-1', quantity: 2 },
       'Quantity set to 2.',
     ],
+    [
+      'cart',
+      'updateCartQuantity',
+      { sku: 'NP-1', quantity: 0 },
+      'Removed from your cart.',
+    ],
     ['cart', 'clearCart', {}, 'Your cart is empty now.'],
-    ['checkout', 'placeOrder', {}, 'Your order is placed.'],
+    ['checkout', 'placeOrder', {}, 'Placing your order.'],
     ['checkout', 'returnToCheckoutReview', {}, 'Back to your order review.'],
   ])('%s.%s with %o says "%s"', (vesselId, action, parameters, expected) => {
     expect(reply([pick(vesselId, action, parameters)])).toBe(expected);
