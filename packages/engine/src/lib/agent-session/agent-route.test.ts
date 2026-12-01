@@ -1966,6 +1966,9 @@ describe('agent route through the Engine handle', () => {
           assistantMessage: 'Second works.',
         },
       ]);
+      expect(JSON.stringify(model.requests[0]?.messages)).not.toContain(
+        firstRun,
+      );
     });
   });
 

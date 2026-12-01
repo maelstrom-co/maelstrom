@@ -254,7 +254,7 @@ export function createAgentRunQueue({
     if (finished.reason === 'budget' || finished.reason === 'error') {
       screenChanges.dropRun(run.runId);
     }
-    transcript.recordEnding(run.runId, finished);
+    if (run.inputRecorded) transcript.recordEnding(run.runId, finished);
     const now = clock();
     const ending = buildRunEnding(
       { runId: run.runId, started: now },
@@ -355,6 +355,7 @@ export function createAgentRunQueue({
         run.input.text,
         wallClock(),
       );
+      run.inputRecorded = true;
       aborted = whenAborted(run.controller.signal);
       deadline = setupDeadline(agent, scheduleTimeout);
       setup = await Promise.race([
@@ -477,6 +478,7 @@ export function createAgentRunQueue({
       ...next,
       controller: new AbortController(),
       cancelled: false,
+      inputRecorded: false,
       sessionNotes: [],
     };
     active = run;
@@ -494,6 +496,7 @@ interface ActiveAgentRun extends QueuedAgentRun {
   readonly controller: AbortController;
   iterator?: AsyncIterator<AgentRunEvent>;
   cancelled: boolean;
+  inputRecorded: boolean;
   readonly sessionNotes: string[];
 }
 
