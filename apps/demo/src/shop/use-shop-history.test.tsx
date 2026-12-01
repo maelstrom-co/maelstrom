@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
+import type { EngineConnector } from '@maelstrom-co/client';
 import {
   agentFinishedEvent,
   createMockAgentConnector,
-  type MockAgentConnector,
 } from '@maelstrom-co/client/_testing';
 import {
   MessageId,
@@ -26,13 +26,29 @@ const { SHOP_HISTORY_ERROR_COPY, useShopHistory } =
 
 const SESSION = SessionId('session-shop');
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe('useShopHistory', () => {
-  it('reads the history once connected and again after every finished run', async () => {
+  it('reads the history only once connected and again after every finished run', async () => {
     const reads = queuedReads();
-    const view = await renderHistory(reads.getHistory);
+    let openConnection = () => {};
+    const connected = new Promise<void>((resolve) => {
+      openConnection = resolve;
+    });
+    const view = await renderHistory(reads.getHistory, {
+      connect: () => connected,
+    });
 
+    expect(view.connectionStatus()).toBe('connecting');
+    expect(reads.getHistory).not.toHaveBeenCalled();
+
+    await act(async () => {
+      openConnection();
+    });
+    await view.waitForConnected();
     expect(reads.pending).toHaveLength(1);
     expect(reads.getHistory).toHaveBeenLastCalledWith(SESSION);
     await reads.resolve(0, [turn('input-1', 'show my orders')]);
@@ -61,6 +77,7 @@ describe('useShopHistory', () => {
   });
 
   it('ignores a slow earlier read that fails after a newer one succeeded', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const reads = queuedReads();
     const view = await renderHistory(reads.getHistory);
     view.finishRun();
@@ -70,9 +87,15 @@ describe('useShopHistory', () => {
 
     expect(view.intents()).toEqual(['newer']);
     expect(view.error()).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      '[shop-history] history read failed',
+      { sessionId: SESSION, superseded: true },
+      expect.any(Error),
+    );
   });
 
   it('keeps the earlier entries and shows an error when a read fails, then clears it on the next success', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const reads = queuedReads();
     const view = await renderHistory(reads.getHistory);
     await reads.resolve(0, [turn('input-1', 'show my orders')]);
@@ -82,6 +105,11 @@ describe('useShopHistory', () => {
 
     expect(view.intents()).toEqual(['show my orders']);
     expect(view.error()).toBe(SHOP_HISTORY_ERROR_COPY);
+    expect(warn).toHaveBeenCalledWith(
+      '[shop-history] history read failed',
+      { sessionId: SESSION, superseded: false },
+      expect.any(Error),
+    );
 
     view.finishRun();
     await reads.resolve(2, [
@@ -90,6 +118,30 @@ describe('useShopHistory', () => {
     ]);
     expect(view.error()).toBeNull();
     expect(view.intents()).toEqual(['show my orders', 'show my cart']);
+  });
+
+  it('reads again after a reconnect, replacing the entries and clearing the error', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const reads = queuedReads();
+    const view = await renderHistory(reads.getHistory);
+    await reads.resolve(0, [turn('input-1', 'show my orders')]);
+    view.finishRun();
+    await reads.reject(1);
+    expect(view.error()).toBe(SHOP_HISTORY_ERROR_COPY);
+
+    view.replaceConnector(
+      createMockAgentConnector({ getHistory: reads.getHistory }).connector,
+    );
+
+    await waitFor(() => {
+      expect(reads.pending).toHaveLength(3);
+    });
+    await reads.resolve(2, [
+      turn('input-1', 'show my orders'),
+      turn('input-2', 'show my cart'),
+    ]);
+    expect(view.intents()).toEqual(['show my orders', 'show my cart']);
+    expect(view.error()).toBeNull();
   });
 });
 
@@ -123,14 +175,20 @@ function queuedReads() {
 }
 
 async function renderHistory(
-  getHistory: (sessionId: SessionId) => Promise<readonly SessionHistoryEntry[]>,
+  getHistory: EngineConnector['getHistory'],
+  { connect }: { connect?: EngineConnector['connect'] } = {},
 ): Promise<{
-  agent: MockAgentConnector;
+  connectionStatus: () => string | undefined;
+  waitForConnected: () => Promise<void>;
   intents: () => string[];
   error: () => string | null;
   finishRun: () => void;
+  replaceConnector: (connector: EngineConnector) => void;
 }> {
-  const agent = createMockAgentConnector({ getHistory });
+  const agent = createMockAgentConnector({
+    getHistory,
+    ...(connect ? { connect } : {}),
+  });
   let latest: ReturnType<typeof useShopHistory> | null = null;
   let runCount = 0;
 
@@ -140,14 +198,22 @@ async function renderHistory(
     return <span data-testid="connection" data-status={connectionStatus} />;
   }
 
-  const view = render(
-    <m.Provider connector={agent.connector} sessionId={SESSION}>
-      <Probe />
-    </m.Provider>,
-  );
-  await waitFor(() => {
-    expect(view.getByTestId('connection').dataset['status']).toBe('connected');
-  });
+  function Harness({ connector }: { connector: EngineConnector }) {
+    return (
+      <m.Provider connector={connector} sessionId={SESSION}>
+        <Probe />
+      </m.Provider>
+    );
+  }
+
+  const view = render(<Harness connector={agent.connector} />);
+  const connectionStatus = () =>
+    view.getByTestId('connection').dataset['status'];
+  const waitForConnected = () =>
+    waitFor(() => {
+      expect(connectionStatus()).toBe('connected');
+    });
+  if (!connect) await waitForConnected();
 
   const current = () => {
     if (latest === null) throw new Error('expected a history result');
@@ -155,7 +221,8 @@ async function renderHistory(
   };
 
   return {
-    agent,
+    connectionStatus,
+    waitForConnected,
     intents: () =>
       current().entries.map((entry) =>
         entry.kind === 'turn' ? entry.userIntent : entry.content,
@@ -168,6 +235,9 @@ async function renderHistory(
           agentFinishedEvent(RunId(`run-${runCount}`), { reply: 'Done.' }),
         );
       });
+    },
+    replaceConnector(connector) {
+      view.rerender(<Harness connector={connector} />);
     },
   };
 }

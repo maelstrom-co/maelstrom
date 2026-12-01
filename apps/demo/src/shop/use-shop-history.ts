@@ -6,16 +6,20 @@ import { shopM } from './maelstrom';
 /** The shop conversation as the Engine last reported it. */
 export interface ShopHistory {
   readonly entries: readonly SessionHistoryEntry[];
-  readonly error: string | null;
+  /**
+   * Null while the newest read succeeded. Otherwise the newest read failed
+   * and `entries` still hold the last successful read.
+   */
+  readonly error: typeof SHOP_HISTORY_ERROR_COPY | null;
 }
 
-/** Shown when a history read fails. The earlier entries stay on screen. */
+/** Shown when the newest history read fails. The earlier entries stay on screen. */
 export const SHOP_HISTORY_ERROR_COPY = 'Could not refresh the conversation.';
 
 /**
- * Reads the shop conversation once the connection is up and again after
- * every finished Agent Run, typed or voice. Only the newest read may
- * update the result, so a slow earlier read never replaces a newer one.
+ * Reads the shop conversation whenever the connection becomes connected and
+ * again after every finished Agent Run, typed or voice. Only the newest read
+ * may update the result, so a slow earlier read never replaces a newer one.
  */
 export function useShopHistory(sessionId: SessionId): ShopHistory {
   const orchestrator = shopM.useShopOrchestrator();
@@ -32,8 +36,14 @@ export function useShopHistory(sessionId: SessionId): ShopHistory {
         if (read !== latestReadRef.current) return;
         setHistory({ entries, error: null });
       },
-      () => {
-        if (read !== latestReadRef.current) return;
+      (error: unknown) => {
+        const superseded = read !== latestReadRef.current;
+        console.warn(
+          '[shop-history] history read failed',
+          { sessionId, superseded },
+          error,
+        );
+        if (superseded) return;
         setHistory((previous) => ({
           entries: previous.entries,
           error: SHOP_HISTORY_ERROR_COPY,
@@ -45,13 +55,6 @@ export function useShopHistory(sessionId: SessionId): ShopHistory {
   useEffect(() => {
     if (connectionStatus === 'connected') refresh();
   }, [connectionStatus, refresh]);
-
-  useEffect(
-    () => () => {
-      latestReadRef.current += 1;
-    },
-    [],
-  );
 
   shopM.useAgentEvent('finished', refresh);
 
