@@ -277,6 +277,13 @@ export function createTranscript({
       };
     },
     recordUiChange(runId, turnId, text) {
+      // A late change for an evicted run would only spend the bound.
+      if (
+        !entries.some(
+          (entry) => entry.kind !== 'injected_message' && entry.runId === runId,
+        )
+      )
+        return;
       append({
         kind: 'ui_change',
         runId,

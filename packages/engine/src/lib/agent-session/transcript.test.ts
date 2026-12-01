@@ -655,7 +655,35 @@ describe('history records', () => {
       ).toEqual([inputIdOf(secondRun), inputIdOf(thirdRun)]);
     });
 
-    test('a late UI change for an evicted run never shows and is itself evicted by the bound', () => {
+    test('a late UI change for an evicted run is discarded, so it never evicts a retained run', () => {
+      const transcript = createTranscript({ maxChars: 60 });
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'a'.repeat(10),
+        0,
+      );
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'b'.repeat(55),
+        0,
+      );
+
+      transcript.recordUiChange(firstRun, undefined, 'z'.repeat(3));
+      transcript.recordUserInput(
+        thirdRun,
+        inputIdOf(thirdRun),
+        'c'.repeat(4),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun), inputIdOf(thirdRun)]);
+    });
+
+    test('a late UI change for an evicted run never shows in history or the prompt', () => {
       const transcript = createTranscript({ maxChars: 60 });
       transcript.recordUserInput(
         firstRun,
