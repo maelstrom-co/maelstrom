@@ -110,17 +110,8 @@ export async function withBlogBuild<T>(
     ]) {
       await cp(join(app, path), join(root, path), { recursive: true });
     }
-    for (const path of ['node_modules', 'packages', 'infra']) {
+    for (const path of ['node_modules', 'packages', 'infra', 'tools']) {
       await symlink(join(repository, path), join(temporary, path), 'dir');
-    }
-    for (const path of [
-      'prompts/library/maelstrom-project-onboarding.md',
-      'src/lib/skill-onboarding.ts',
-      'tools/skills/published-examples/package.json.template',
-    ]) {
-      const target = resolve(root, '../docs', path);
-      await mkdir(dirname(target), { recursive: true });
-      await cp(join(repository, 'apps/docs', path), target);
     }
     await mkdir(join(root, 'node_modules'));
     for (const dependency of await readdir(join(app, 'node_modules'))) {

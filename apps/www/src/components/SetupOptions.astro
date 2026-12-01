@@ -1,10 +1,11 @@
 ---
-import promptSource from '../../../docs/prompts/library/maelstrom-project-onboarding.md?raw';
+import promptSource from '@maelstrom-co/prompt-library/prompts/maelstrom-project-onboarding.md?raw';
 import {
   reactStarterRepository,
   skillInstaller,
   skillRepository,
-} from '../../../docs/src/lib/skill-onboarding';
+} from '@maelstrom-co/prompt-library/skill-onboarding';
+
 import CopyButton from './CopyButton.astro';
 
 const frontmatter = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(promptSource);

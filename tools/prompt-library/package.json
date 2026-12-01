@@ -1,0 +1,15 @@
+{
+  "name": "@maelstrom-co/prompt-library",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    ".": "./src/index.ts",
+    "./skill-onboarding": "./src/skill-onboarding.ts",
+    "./prompts/*": "./prompts/*"
+  }
+}

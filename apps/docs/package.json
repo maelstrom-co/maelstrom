@@ -33,6 +33,8 @@
     "@effect/platform-bun": "catalog:",
     "@effect/platform-node": "catalog:",
     "@maelstrom-co/platform-infra": "workspace:*",
+    "@maelstrom-co/prompt-library": "workspace:*",
+    "@maelstrom-co/published-consumer": "workspace:*",
     "@astrojs/check": "catalog:",
     "@maelstrom-co/client": "workspace:*",
     "@maelstrom-co/connectors": "workspace:*",
@@ -209,7 +211,7 @@
         "executor": "nx:run-commands",
         "cache": true,
         "inputs": [
-          "{projectRoot}/prompts/library/**/*",
+          "{workspaceRoot}/tools/prompt-library/**/*",
           "{projectRoot}/tools/prompts/**/*",
           "{workspaceRoot}/bun.lock"
         ],

@@ -1,0 +1,14 @@
+{
+  "name": "prompt-library",
+  "projectType": "library",
+  "targets": {
+    "test": {
+      "command": "bun test tools/prompt-library",
+      "cache": false
+    },
+    "typecheck": {
+      "command": "tsc -p tools/prompt-library/tsconfig.json --noEmit",
+      "cache": false
+    }
+  }
+}

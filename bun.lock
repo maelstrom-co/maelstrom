@@ -169,7 +169,9 @@
         "@maelstrom-co/engine": "workspace:*",
         "@maelstrom-co/planner-llm": "workspace:*",
         "@maelstrom-co/platform-infra": "workspace:*",
+        "@maelstrom-co/prompt-library": "workspace:*",
         "@maelstrom-co/protocol": "workspace:*",
+        "@maelstrom-co/published-consumer": "workspace:*",
         "@maelstrom-co/react": "workspace:*",
         "@maelstrom-co/react-devtools": "workspace:*",
         "@maelstrom-co/react-realtime": "workspace:*",
@@ -220,7 +222,9 @@
         "@effect/sql-d1": "catalog:",
         "@maelstrom-co/client": "workspace:*",
         "@maelstrom-co/platform-infra": "workspace:*",
+        "@maelstrom-co/prompt-library": "workspace:*",
         "@maelstrom-co/protocol": "workspace:*",
+        "@maelstrom-co/published-consumer": "workspace:*",
         "@maelstrom-co/react": "workspace:*",
         "@radix-ui/react-scroll-area": "catalog:",
         "astro": "catalog:",
@@ -580,6 +584,14 @@
         "@langfuse/client": "catalog:",
         "@opentelemetry/api": "catalog:",
       },
+    },
+    "tools/prompt-library": {
+      "name": "@maelstrom-co/prompt-library",
+      "version": "0.0.0",
+    },
+    "tools/published-consumer": {
+      "name": "@maelstrom-co/published-consumer",
+      "version": "0.0.0",
     },
   },
   "patchedDependencies": {
@@ -1355,7 +1367,11 @@
 
     "@maelstrom-co/platform-infra": ["@maelstrom-co/platform-infra@workspace:infra/platform"],
 
+    "@maelstrom-co/prompt-library": ["@maelstrom-co/prompt-library@workspace:tools/prompt-library"],
+
     "@maelstrom-co/protocol": ["@maelstrom-co/protocol@workspace:packages/protocol"],
+
+    "@maelstrom-co/published-consumer": ["@maelstrom-co/published-consumer@workspace:tools/published-consumer"],
 
     "@maelstrom-co/react": ["@maelstrom-co/react@workspace:packages/react"],
 

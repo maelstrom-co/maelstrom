@@ -1,4 +1,4 @@
-import pinTemplateSource from '../../../docs/tools/skills/published-examples/package.json.template?raw';
+import pinTemplateSource from '@maelstrom-co/published-consumer/templates/package.json.template?raw';
 
 /**
  * The exact `@maelstrom-co/react` version from the shared published version

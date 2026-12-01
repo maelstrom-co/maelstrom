@@ -1,0 +1,14 @@
+{
+  "name": "published-consumer",
+  "projectType": "library",
+  "targets": {
+    "test": {
+      "command": "bun test tools/published-consumer",
+      "cache": false
+    },
+    "typecheck": {
+      "command": "tsc -p tools/published-consumer/tsconfig.json --noEmit",
+      "cache": false
+    }
+  }
+}
