@@ -92,8 +92,8 @@ const SINGLE_TOOL_RUN_WIRE: readonly AgentEvent['type'][] = [
   'started',
   'tool_call',
   'tool_result',
-  'history',
   'message',
+  'history',
   'finished',
 ];
 
@@ -126,10 +126,9 @@ describe('agent route through the Engine handle', () => {
         'started',
         'tool_call',
         'tool_result',
-        'history',
+        'message',
         'message',
         'history',
-        'message',
         'finished',
       ]);
       expect(session.received[1]).toMatchObject({
@@ -261,8 +260,8 @@ describe('agent route through the Engine handle', () => {
         'ui_change',
         'history',
         'tool_result',
-        'history',
         'message',
+        'history',
         'finished',
       ]);
       expect(toolResultEventOf(session.received, 'c1')).toEqual({
@@ -2279,8 +2278,8 @@ describe('agent route through the Engine handle', () => {
         'tool_call',
         'error',
         'tool_result',
-        'history',
         'message',
+        'history',
         'finished',
       ]);
       expect(lastFinished(session.received)).toMatchObject({
@@ -2873,14 +2872,13 @@ describe('history through the connection handle', () => {
     expect(session.received.filter(isHistory)).toEqual([
       turn({}),
       turn({ uiChange: `applied: "${goal}"` }),
-      turn({ uiChange: `applied: "${goal}"`, assistantMessage: 'It is ' }),
       turn({
         uiChange: `applied: "${goal}"`,
         assistantMessage: 'It is on screen.',
       }),
     ]);
     const types = session.received.map((event) => event.type);
-    expect(types.indexOf('history')).toBeLessThan(types.indexOf('message'));
+    expect(types.lastIndexOf('history')).toBe(types.indexOf('finished') - 1);
   });
 
   test('pushes an injected assistant message as a history event', async () => {

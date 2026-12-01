@@ -1019,8 +1019,8 @@ describe('agent run diagnostics', () => {
       'started',
       'tool_call',
       'tool_result',
-      'history',
       'message',
+      'history',
       'finished',
     ]);
     expect(finishedOf(received).metrics).toMatchObject({
