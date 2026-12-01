@@ -252,6 +252,59 @@ describe('withFallback structured deferral reporting', () => {
     ]);
   });
 
+  test('a named fallback deferring without a source is attributed to its name', async () => {
+    const { instrument, events } = eventSpy();
+
+    const result = await withFallback(
+      recordingPlanner(deferred({ code: 'a' })).planner,
+      named('second', recordingPlanner(deferred({ code: 'b' })).planner),
+    )(makePlanningInput(), makeStageContext({ instrument }));
+
+    expect(isErr(result) && result.error).toMatchObject({
+      _tag: 'Deferred',
+      source: 'second',
+      code: 'b',
+    });
+    expect(events).toHaveLength(1);
+  });
+
+  test('an explicit source from the fallback is never overwritten', async () => {
+    const result = await withFallback(
+      recordingPlanner(deferred({ code: 'a' })).planner,
+      named(
+        'second',
+        recordingPlanner(deferred({ source: 'jevSelect', code: 'b' })).planner,
+      ),
+    )(makePlanningInput(), makeStageContext());
+
+    expect(isErr(result) && result.error).toMatchObject({
+      source: 'jevSelect',
+    });
+  });
+
+  test('a left-nested chain reports the inner fallback under its name', async () => {
+    const { instrument, events } = eventSpy();
+
+    await withFallback(
+      withFallback(
+        named('first', recordingPlanner(deferred({ code: 'a' })).planner),
+        named('second', recordingPlanner(deferred({ code: 'b' })).planner),
+      ),
+      recordingPlanner('candidate').planner,
+    )(makePlanningInput(), makeStageContext({ instrument }));
+
+    expect(
+      events.map((event) => [
+        event.name,
+        event.attributes['maelstrom.deferral.source'],
+        event.attributes['maelstrom.deferral.code'],
+      ]),
+    ).toStrictEqual([
+      ['planner.deferred', 'first', 'a'],
+      ['planner.deferred', 'second', 'b'],
+    ]);
+  });
+
   test.each([
     ['a candidate', 'candidate' as const],
     ['an EngineError', providerError('upstream', new Error('boom'))],

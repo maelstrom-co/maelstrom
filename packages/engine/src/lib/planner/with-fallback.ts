@@ -1,4 +1,4 @@
-import { isOk } from '@maelstrom-co/protocol';
+import { err, isErr, isOk } from '@maelstrom-co/protocol';
 
 import type { InstrumentAttributes } from './instrument.js';
 import { stageName } from './instrument.js';
@@ -14,7 +14,9 @@ import { attributeDeferral, isDeferred } from './stage.js';
  * Each hand-off is logged with the deferral's `reason`, `source` and `code`
  * and emitted as a `planner.deferred` instrument event. A deferral without a
  * `source` is reported under the primary's `named()` label, when it has
- * one.
+ * one. A deferral returned by `fallback` without a `source` is likewise
+ * attributed to the fallback's `named()` label and returned without being
+ * recorded as a hand-off.
  *
  * The two run one after the other: on deferral the latencies add up. Both
  * stages share the request's signal and must honour it.
@@ -36,7 +38,10 @@ export function withFallback<In, Out>(
     const result = await primary(input, ctx);
     if (isOk(result) || !isDeferred(result.error)) return result;
     recordHandOff(attributeDeferral(result.error, stageName(primary)), ctx);
-    return fallback(input, ctx);
+    const fallbackResult = await fallback(input, ctx);
+    return isErr(fallbackResult) && isDeferred(fallbackResult.error)
+      ? err(attributeDeferral(fallbackResult.error, stageName(fallback)))
+      : fallbackResult;
   };
 }
 
