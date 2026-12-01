@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { diagnosticCapture } from '../lib/diagnostic-capture';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
-import { shopOrchestrator } from './shop-orchestrator';
 import { SHOP_VOICE_PROVIDERS } from './voice-providers';
 
 const state = vi.hoisted(() => ({
@@ -80,11 +79,10 @@ describe('shop instance', () => {
     ]);
   });
 
-  it('installs realtime, then its own demo telemetry, then the orchestrator reader, then devtools', () => {
+  it('installs realtime, then its own demo telemetry, then devtools', () => {
     expect(state.installedExtensions).toEqual([
       state.realtimeExtension,
       state.telemetryOwner.extension,
-      shopOrchestrator,
       state.devtoolsExtension,
     ]);
     expect(state.realtimeOptions).toHaveLength(1);

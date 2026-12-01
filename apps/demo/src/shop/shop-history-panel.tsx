@@ -1,5 +1,4 @@
 import type { SessionHistoryEntry } from '@maelstrom-co/protocol';
-import { useStore } from '@tanstack/react-store';
 import { useLayoutEffect, useRef } from 'react';
 
 import { shopM } from './maelstrom';
@@ -13,15 +12,8 @@ export const SHOP_HISTORY_ERROR_COPY = 'Could not load the conversation.';
  * change it caused and any assistant message stored in the session.
  */
 export function ShopHistoryPanel() {
-  const orchestrator = shopM.useShopOrchestrator();
-  const entries = useStore(
-    orchestrator.agent.history,
-    (state) => state.entries,
-  );
-  const failed = useStore(
-    orchestrator.agent.history,
-    (state) => state.status === 'error',
-  );
+  const entries = shopM.useAgentHistory((history) => history.entries);
+  const failed = shopM.useAgentHistory((history) => history.status === 'error');
   const visibleEntries = entries.filter(hasVisibleLine);
   const listRef = useRef<HTMLOListElement>(null);
   const followNewestRef = useRef(true);

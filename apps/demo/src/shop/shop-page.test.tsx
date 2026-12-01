@@ -30,7 +30,6 @@ import {
   clearPlaygroundKey,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
-import { shopOrchestrator } from './shop-orchestrator';
 
 interface VoiceResultStub {
   state: string;
@@ -47,11 +46,9 @@ let orchestrator: Orchestrator | undefined;
 let layoutHostWidth = 1024;
 const seededLayouts: Array<TilingLayout | undefined> = [];
 const connectorSessionIds: SessionId[] = [];
-const m = createMaelstrom({ vessels: [] })
-  .with(shopOrchestrator)
-  .with((context) => ({
-    useContext: context.useMaelstromContext,
-  }));
+const m = createMaelstrom({ vessels: [] }).with((context) => ({
+  useContext: context.useMaelstromContext,
+}));
 type ProviderProps = ComponentProps<typeof m.Provider>;
 
 vi.doMock('./maelstrom', () => ({
