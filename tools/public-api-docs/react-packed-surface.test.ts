@@ -28,7 +28,7 @@ function run(command: string[], cwd: string) {
   return Bun.spawnSync(command, { cwd, stderr: 'pipe', stdout: 'pipe' });
 }
 
-function expectSuccess(result: ReturnType<typeof Bun.spawnSync>): void {
+function expectSuccess(result: Bun.SyncSubprocess<'pipe', 'pipe'>): void {
   expect(
     result.exitCode,
     `${result.stdout.toString()}\n${result.stderr.toString()}`,
