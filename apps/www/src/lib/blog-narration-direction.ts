@@ -1,12 +1,13 @@
 import { narrationDigest } from './blog-narration';
 
-const reflective = { speed: 0.92, stability: 0.42, style: 0.16 };
-export const steadyNarrationDelivery = {
-  speed: 1.04,
-  stability: 0.38,
-  style: 0.2,
-};
-const brisk = { speed: 1.1, stability: 0.35, style: 0.24 };
+const reflective = '[thoughtfully, measured pace]';
+const steadyNarrationDelivery = '[conversationally]';
+const brisk = '[briskly]';
+
+type NarrationDelivery =
+  | typeof reflective
+  | typeof steadyNarrationDelivery
+  | typeof brisk;
 
 const articles = [
   {
@@ -44,7 +45,9 @@ export function narrationDirection(text: string) {
   );
   if (!article) return [];
 
-  const passages = [{ offset: 0, delivery: reflective }];
+  const passages: { offset: number; delivery: NarrationDelivery }[] = [
+    { offset: 0, delivery: reflective },
+  ];
   let previousOffset = 0;
   for (const [anchor, delivery] of article.cues) {
     const offset = text.indexOf(anchor, article.title.length);

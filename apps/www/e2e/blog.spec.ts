@@ -808,7 +808,7 @@ test('the same production article becomes playable on reload after independent r
   await withBlogBuild(async ({ root, output, build }) => {
     const requests: {
       text: string;
-      delivery: [speed: number, stability: number, style: number];
+      delivery: string;
     }[] = [];
     const publication = {
       apiKey: mockSecret,
@@ -816,12 +816,10 @@ test('the same production article becomes playable on reload after independent r
       voiceRevision: '1',
       store: memoryStore(),
       request(url: string, init: RequestInit) {
-        const payload = JSON.parse(String(init.body));
-        const { speed, stability, style } = payload.voice_settings;
-        requests.push({
-          text: payload.text,
-          delivery: [speed, stability, style],
-        });
+        const { text } = JSON.parse(String(init.body)) as { text: string };
+        const cue = /^(\[[^\]]+\]) /u.exec(text);
+        if (!cue) throw new Error('Missing delivery cue');
+        requests.push({ text: text.slice(cue[0].length), delivery: cue[1] });
         return fixtureSpeech(url, init);
       },
     };
@@ -933,16 +931,16 @@ test('the same production article becomes playable on reload after independent r
       while (offset < requests.length && spoken.length < text.length) {
         const request = requests[offset++];
         spoken += request.text;
-        if (deliveries.at(-1)?.[0] !== request.delivery[0]) {
+        if (deliveries.at(-1) !== request.delivery) {
           deliveries.push(request.delivery);
         }
       }
       expect(spoken).toBe(text);
       expect(deliveries).toEqual([
-        [0.92, 0.42, 0.16],
-        [1.04, 0.38, 0.2],
-        [1.1, 0.35, 0.24],
-        [0.92, 0.42, 0.16],
+        '[thoughtfully, measured pace]',
+        '[conversationally]',
+        '[briskly]',
+        '[thoughtfully, measured pace]',
       ]);
     }
     expect(offset).toBe(requests.length);

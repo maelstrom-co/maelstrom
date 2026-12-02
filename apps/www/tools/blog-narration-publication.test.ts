@@ -21,6 +21,7 @@ import {
   narrationVoiceHash,
   parseNarrationHtml,
   publishNarration,
+  publishNarrationArticle,
   splitNarration,
 } from './blog-narration-publication';
 
@@ -154,6 +155,155 @@ test('publication restores immutable media on a fresh runner and versions spoken
   });
   expect((await manifest(changedVoice)).version).not.toBe(initial.version);
   expect(calls).toBe(callsAfterEdit + initial.chunks.length);
+});
+
+test('the v4 model regenerates unchanged prose without reusing or replacing v2 media', async () => {
+  const text = 'An unchanged article.';
+  const textHash = await narrationDigest(text);
+  const v2Config = {
+    algorithm: 2,
+    synthesis: {
+      model_id: 'eleven_multilingual_v2',
+      apply_text_normalization: 'auto',
+      voice_settings: {
+        similarity_boost: 0.75,
+        use_speaker_boost: true,
+        speed: 1.04,
+        stability: 0.38,
+        style: 0.2,
+      },
+    },
+    format: 'pcm_16000',
+    limit: 3_000,
+    ...blogNarrator,
+  };
+  const v2Voice = await narrationDigest(JSON.stringify(v2Config));
+  const v2Version = await narrationDigest(
+    JSON.stringify({ textHash, direction: [], ...v2Config }),
+  );
+  const v2CacheKey = `blog-narration/${v2Version}/manifest.json`;
+  const v2Manifest = JSON.stringify({
+    version: v2Version,
+    textHash,
+    chunks: [],
+  });
+  const objects = new Map([[v2CacheKey, v2Manifest]]);
+  const media: string[] = [];
+  let published: NarrationManifest | undefined;
+  let requests = 0;
+  await publishNarrationArticle(
+    text,
+    {
+      ...blogNarrator,
+      apiKey: mockSecret,
+      store: memoryStore(objects),
+      request(url, init) {
+        requests++;
+        expect(url).toBe(
+          'https://api.elevenlabs.io/v1/text-to-speech/z6zqEwo6ZfPIjLgH6K2P/with-timestamps?output_format=pcm_16000',
+        );
+        expect(init.method).toBe('POST');
+        expect(JSON.parse(String(init.body))).toEqual({
+          model_id: 'eleven_v4',
+          apply_text_normalization: 'auto',
+          text,
+        });
+        return fixtureSpeech(url, init, blogNarrator.voiceId);
+      },
+    },
+    {
+      async writeAudio(path) {
+        media.push(path);
+      },
+      async writeManifest(json) {
+        published = JSON.parse(json);
+      },
+    },
+  );
+  expect(requests).toBe(1);
+  expect(await narrationVoiceHash(blogNarrator)).not.toBe(v2Voice);
+  expect(published?.textHash).toBe(textHash);
+  expect(published?.version).not.toBe(v2Version);
+  if (!published) throw new Error('Missing v4 manifest');
+  expect(media).toEqual([narrationMediaPath(published.version, 0)]);
+  expect(objects.get(v2CacheKey)).toBe(v2Manifest);
+});
+
+test('delivery cues count toward both paid checks and never shift the visible word ranges', async () => {
+  const text = 'Maelstrom is now open source Café 🐚 today.';
+  const prefix = '[thoughtfully, measured pace] ';
+  const base = {
+    ...input,
+    limit: undefined,
+  };
+  for (const alignment of ['tagged', 'source', 'omitted word']) {
+    const objects = new Map<string, string>();
+    const checks: { stage: string; characters: number }[] = [];
+    let published: NarrationManifest | undefined;
+    const publication = publishNarrationArticle(
+      text,
+      {
+        ...base,
+        store: memoryStore(objects),
+        async beforeSynthesis(characters) {
+          checks.push({ stage: 'claim', characters });
+        },
+        async beforeSend(characters) {
+          checks.push({ stage: 'send', characters });
+        },
+        request(url, init) {
+          const payload = JSON.parse(String(init.body));
+          expect(payload.text).toBe(prefix + text);
+          const alignedText =
+            alignment === 'tagged'
+              ? payload.text
+              : alignment === 'source'
+                ? text
+                : text.replace('Café ', '');
+          return fixtureSpeech(url, {
+            ...init,
+            body: JSON.stringify({ ...payload, text: alignedText }),
+          });
+        },
+      },
+      {
+        async writeAudio() {},
+        async writeManifest(json) {
+          published = JSON.parse(json);
+        },
+      },
+    );
+    if (alignment === 'omitted word') {
+      await expect(publication).rejects.toThrow('Held narration');
+      expect(published).toBeUndefined();
+      expect(
+        [...objects.keys()].some((key) => key.startsWith('blog-narration/')),
+      ).toBe(false);
+    } else {
+      await publication;
+      if (!published) throw new Error('Missing directed manifest');
+      const words = published.chunks[0].words;
+      expect(words.map(({ from, to }) => text.slice(from, to))).toEqual([
+        'Maelstrom',
+        'is',
+        'now',
+        'open',
+        'source',
+        'Café',
+        'today',
+      ]);
+      const cueCharacters = alignment === 'tagged' ? prefix.length : 0;
+      expect(words[0].start).toBe(cueCharacters * 0.085);
+      expect(words.at(-1)?.start).toBe(
+        (cueCharacters + [...text.slice(0, text.indexOf('today'))].length) *
+          0.085,
+      );
+    }
+    expect(checks).toEqual([
+      { stage: 'claim', characters: (prefix + text).length },
+      { stage: 'send', characters: (prefix + text).length },
+    ]);
+  }
 });
 
 test('a failed chunk write leaves no manifest and a retry reuses independently committed chunks', async () => {

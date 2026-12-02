@@ -582,11 +582,21 @@ deployments; removing the one-time launch gate is separate cleanup.
 #### Blog narration
 
 Set the `ELEVENLABS_API_KEY` secret in the GitHub `production` environment.
-The publisher uses ElevenLabs’ Michael voice (Warm, Deep & Expressive). The
-website build and the trusted publishers share the voice configuration in
+The publisher uses Eleven v4 with ElevenLabs’ Michael voice (Warm, Deep &
+Expressive). The website build and trusted publishers share the voice
+configuration in
 [`blog-narration-publication.ts`](apps/www/tools/blog-narration-publication.ts).
-Bump the voice revision to regenerate recordings after a provider-side voice
-update. Changing synthesis settings also creates new recording versions.
+To regenerate production narration after a spoken-text edit or a synthesis
+change, deploy the change to production. **Recover Production Blog Narration**
+runs after a successful website deployment and hourly. Reload the article
+after recovery publishes the new recording. A spoken-text edit or an applied
+cue change creates a new version for that article. A change to the shared
+synthesis settings or voice creates new versions for all articles.
+
+To request a fresh take with the same text and settings, bump
+`blogNarrator.voiceRevision` in the shared configuration and deploy it.
+Keep previous recordings and attempt records in storage. For a held chunk,
+follow the authorization steps below.
 
 Configure `CLOUDFLARE_NARRATION_MANAGEMENT_API_TOKEN` in that same protected
 environment. Give it Workers R2 Storage Write on the production and preview
@@ -701,8 +711,9 @@ this prompt, then review each suggestion against the text.
 > start of a sentence or section for each change. Keep the article's words and
 > punctuation intact. Explain why each change helps the listener.
 
-Each pace also adjusts the delivery style. The chosen settings go to
-ElevenLabs alongside the article text.
+Each pace uses an Eleven v4 audio tag to guide delivery. The publisher adds
+the tag to the synthesis request and keeps highlight offsets tied to the
+rendered article.
 An applied cue change creates a new recording for that post. The preview paid
 synthesis rule still requires a verified change to the spoken text. Pace-only
 changes can reuse matching audio in preview and take effect after publication.

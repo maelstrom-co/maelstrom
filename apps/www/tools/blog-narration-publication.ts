@@ -14,10 +14,7 @@ import {
   type NarrationManifest,
   type WordTiming,
 } from '../src/lib/blog-narration';
-import {
-  narrationDirection,
-  steadyNarrationDelivery,
-} from '../src/lib/blog-narration-direction';
+import { narrationDirection } from '../src/lib/blog-narration-direction';
 import {
   fencedSpeech,
   NarrationAttemptUnavailable,
@@ -29,16 +26,9 @@ export const blogNarrator = {
   voiceRevision: '1',
 };
 
-const voiceSettings = {
-  similarity_boost: 0.75,
-  use_speaker_boost: true,
-  ...steadyNarrationDelivery,
-};
-
 const synthesis = {
-  model_id: 'eleven_multilingual_v2',
+  model_id: 'eleven_v4',
   apply_text_normalization: 'auto',
-  voice_settings: voiceSettings,
 };
 const format = 'pcm_16000';
 const sampleRate = 16_000;
@@ -65,7 +55,7 @@ interface SourceChunk {
   text: string;
   offset: number;
   words: { from: number; to: number }[];
-  delivery?: typeof steadyNarrationDelivery;
+  delivery?: ReturnType<typeof narrationDirection>[number]['delivery'];
 }
 
 export function splitNarration(
@@ -221,6 +211,7 @@ function decodeAudio(encoded: unknown) {
 
 function align(
   source: SourceChunk,
+  speechText: string,
   alignment: unknown,
   duration: number,
 ): WordTiming[] {
@@ -239,11 +230,15 @@ function align(
     ends.length !== characters.length ||
     !characters.every(
       (character) => typeof character === 'string' && character.length > 0,
-    ) ||
-    characters.join('') !== source.text
+    )
   )
+    throw new Error('Invalid narration character alignment');
+
+  const alignedText = characters.join('');
+  if (alignedText !== source.text && alignedText !== speechText)
     throw new Error('Narration alignment does not match the source text');
 
+  const cueLength = alignedText.length - source.text.length;
   const characterIndex: number[] = [];
   for (const [index, character] of characters.entries()) {
     const start = starts[index];
@@ -264,8 +259,11 @@ function align(
   const timings = source.words.map(({ from, to }) => ({
     from,
     to,
-    start: starts[characterIndex[from - source.offset]] as number,
-    end: Math.min(duration, ends[characterIndex[to - source.offset - 1]]),
+    start: starts[characterIndex[cueLength + from - source.offset]] as number,
+    end: Math.min(
+      duration,
+      ends[characterIndex[cueLength + to - source.offset - 1]],
+    ),
   }));
   for (const [index, word] of timings.entries()) {
     const next = timings[index + 1];
@@ -274,7 +272,7 @@ function align(
   return timings;
 }
 
-function speechRequest(source: SourceChunk, options: NarrationPublication) {
+function speechRequest(text: string, options: NarrationPublication) {
   return (options.request ?? fetch)(
     `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(options.voiceId)}/with-timestamps?output_format=${format}`,
     {
@@ -285,11 +283,7 @@ function speechRequest(source: SourceChunk, options: NarrationPublication) {
       },
       body: JSON.stringify({
         ...synthesis,
-        text: source.text,
-        voice_settings: {
-          ...voiceSettings,
-          ...source.delivery,
-        },
+        text,
       }),
       redirect: 'error',
       keepalive: false,
@@ -298,7 +292,11 @@ function speechRequest(source: SourceChunk, options: NarrationPublication) {
   );
 }
 
-async function decodeResponse(source: SourceChunk, raw: string) {
+async function decodeResponse(
+  source: SourceChunk,
+  speechText: string,
+  raw: string,
+) {
   const { audio_base64: audio, alignment } = JSON.parse(raw) as Record<
     string,
     unknown
@@ -309,7 +307,7 @@ async function decodeResponse(source: SourceChunk, raw: string) {
   const timing: NarrationChunk = {
     duration,
     sha256: await narrationDigest(media),
-    words: align(source, alignment, duration),
+    words: align(source, speechText, alignment, duration),
   };
   return { timing, audio };
 }
@@ -359,17 +357,20 @@ async function cachedChunk(
     };
   };
   if (stored !== undefined) return validateChunk(JSON.parse(stored));
+  const speechText = source.delivery
+    ? `${source.delivery} ${source.text}`
+    : source.text;
   const { chunk, validated } = await fencedSpeech({
     store: options.store,
     version,
     index,
     maySynthesize,
     now: options.now,
-    beforeSynthesis: async () => options.beforeSynthesis?.(source.text.length),
-    beforeSend: async () => options.beforeSend?.(source.text.length),
-    request: () => speechRequest(source, options),
+    beforeSynthesis: async () => options.beforeSynthesis?.(speechText.length),
+    beforeSend: async () => options.beforeSend?.(speechText.length),
+    request: () => speechRequest(speechText, options),
     async decode(raw) {
-      const chunk = await decodeResponse(source, raw);
+      const chunk = await decodeResponse(source, speechText, raw);
       return { chunk, validated: await validateChunk(chunk) };
     },
   });
