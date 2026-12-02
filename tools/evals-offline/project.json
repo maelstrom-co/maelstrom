@@ -1,5 +1,6 @@
 {
   "name": "evals-offline",
+  "tags": ["type:tool"],
   "projectType": "library",
   "implicitDependencies": ["@maelstrom-co/evals", "@maelstrom-co/client"],
   "targets": {

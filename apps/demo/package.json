@@ -22,6 +22,9 @@
     "agent-repl": "bun --conditions=@maelstrom-co/source run scripts/agent-repl.ts"
   },
   "nx": {
+    "tags": [
+      "type:app"
+    ],
     "targets": {
       "build": {
         "...": true,

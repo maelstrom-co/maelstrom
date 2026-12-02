@@ -13,6 +13,9 @@
     "./rate-limit-contract": "./rate-limit-contract.ts"
   },
   "nx": {
+    "tags": [
+      "type:tool"
+    ],
     "targets": {
       "typecheck": {
         "executor": "nx:run-commands",
