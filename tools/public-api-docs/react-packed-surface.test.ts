@@ -66,23 +66,6 @@ test('packed React keeps testing exports private and renders with production Rea
   const root = await mkdtemp(join(tmpdir(), 'react-packed-surface-'));
   temporaryRoots.push(root);
 
-  expectSuccess(
-    Bun.spawnSync(
-      [
-        join(repositoryRoot, 'node_modules/.bin/nx'),
-        'build',
-        '@maelstrom-co/react',
-        '--skip-nx-cache',
-      ],
-      {
-        cwd: repositoryRoot,
-        env: { ...process.env, NODE_ENV: 'development' },
-        stdout: 'pipe',
-        stderr: 'pipe',
-      },
-    ),
-  );
-
   const packages = await Promise.all([
     packPackage(
       '@maelstrom-co/protocol',

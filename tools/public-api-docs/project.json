@@ -14,6 +14,17 @@
         "{workspaceRoot}/packages/react/**/*",
         "{workspaceRoot}/apps/docs/package.json",
         "toolchain"
+      ],
+      "dependsOn": [
+        {
+          "target": "build",
+          "projects": [
+            "@maelstrom-co/client",
+            "@maelstrom-co/connectors",
+            "@maelstrom-co/protocol",
+            "@maelstrom-co/react"
+          ]
+        }
       ]
     },
     "typecheck": {
