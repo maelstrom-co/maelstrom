@@ -1,12 +1,12 @@
-import { plannerAdapter } from '../../packages/evals/src/adapters/planner.js';
+import { plannerAdapter } from '@maelstrom-co/evals/adapters/planner';
 import {
   type ScriptedCandidateData,
   scriptedCandidateDataSchema,
-} from '../../packages/evals/src/adapters/scripted-candidate.js';
-import { fakePluginWith } from '../../packages/evals/src/core/__test-helpers__/fake-planner.js';
-import { resolveArms } from '../../packages/evals/src/core/arms.js';
-import type { EvalOptions } from '../../packages/evals/src/core/run.js';
-import { variantScenarioFromCase } from '../../packages/evals/src/core/variant-case.js';
+} from '@maelstrom-co/evals/adapters/scripted-candidate';
+import { fakePluginWith } from '@maelstrom-co/evals/core/__test-helpers__/fake-planner';
+import { resolveArms } from '@maelstrom-co/evals/core/arms';
+import type { EvalOptions } from '@maelstrom-co/evals/core/run';
+import { variantScenarioFromCase } from '@maelstrom-co/evals/core/variant-case';
 
 /**
  * Real Engine scoring of a JSON-backed scenario with independent candidate

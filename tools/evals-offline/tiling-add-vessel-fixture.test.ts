@@ -6,8 +6,9 @@ import {
   type TilingAddState,
   tilingAddDataSchema,
   tilingAddExpectationsSchema,
-} from '../../packages/evals/src/adapters/legacy-tiling-add-vessel.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-tiling-add-vessel';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import {
   legacyTilingAddVessel,

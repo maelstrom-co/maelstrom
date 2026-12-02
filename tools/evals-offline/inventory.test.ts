@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import {
   jsonBackedScenarioIds,
   scenarios,
-} from '../../packages/evals/src/core/scenarios.js';
+} from '@maelstrom-co/evals/core/scenarios';
+
 import { loadOfflineCases } from './cases.js';
 import { buildInventoryReport } from './inventory.js';
 

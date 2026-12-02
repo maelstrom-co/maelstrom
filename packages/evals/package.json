@@ -8,6 +8,10 @@
     "node": ">=20"
   },
   "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    "./*": "./src/*.ts"
+  },
   "dependencies": {
     "@maelstrom-co/engine": "0.2.1",
     "@maelstrom-co/planner-jev": "0.2.1",

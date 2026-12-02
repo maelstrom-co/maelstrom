@@ -9,12 +9,12 @@ import {
   targetDisambiguationExpectationsSchema,
   targetDisambiguationInputsSchema,
   targetDisambiguationObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-target-disambiguation.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-target-disambiguation';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** Full structural turn evidence, not natural-language disambiguation evidence. */
 export type TargetDisambiguationTurn = SessionTurn<

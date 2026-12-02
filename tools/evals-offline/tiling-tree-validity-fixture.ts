@@ -9,12 +9,12 @@ import {
   tilingTreeExpectationsSchema,
   tilingTreeInputsSchema,
   tilingTreeObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-tiling-tree-validity.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-tiling-tree-validity';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** One complete synthetic Labs addition, not client or renderer evidence. */
 export type TilingTreeTurn = SessionTurn<

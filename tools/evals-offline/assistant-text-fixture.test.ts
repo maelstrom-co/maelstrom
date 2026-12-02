@@ -4,9 +4,10 @@ import {
   assistantTextDataSchema,
   assistantTextExpectationsSchema,
   assistantTextInputsSchema,
-} from '../../packages/evals/src/adapters/legacy-assistant-text.js';
-import { parseOfflineCase } from '../../packages/evals/src/adapters/offline-case.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-assistant-text';
+import { parseOfflineCase } from '@maelstrom-co/evals/adapters/offline-case';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import {
   legacyAssistantText,
   scoreAssistantText,

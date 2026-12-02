@@ -8,6 +8,7 @@
         "@astrojs/compiler-rs": "0.5.2",
         "@babel/core": "^7.14.5",
         "@babel/preset-react": "^7.14.5",
+        "@maelstrom-co/scripts": "workspace:*",
         "@microsoft/api-extractor": "^7.59.0",
         "@nx/devkit": "24.0.2",
         "@nx/js": "24.0.2",
@@ -588,7 +589,19 @@
       "version": "0.0.0",
       "dependencies": {
         "@langfuse/client": "catalog:",
+        "@maelstrom-co/evals": "workspace:*",
         "@opentelemetry/api": "catalog:",
+      },
+    },
+    "tools/evals-offline": {
+      "name": "@maelstrom-co/evals-offline",
+      "version": "0.0.0",
+      "dependencies": {
+        "@maelstrom-co/client": "workspace:*",
+        "@maelstrom-co/engine": "workspace:*",
+        "@maelstrom-co/evals": "workspace:*",
+        "@maelstrom-co/planner-jev": "workspace:*",
+        "@maelstrom-co/protocol": "workspace:*",
       },
     },
     "tools/prompt-library": {
@@ -1366,6 +1379,8 @@
     "@maelstrom-co/evals": ["@maelstrom-co/evals@workspace:packages/evals"],
 
     "@maelstrom-co/evals-langfuse": ["@maelstrom-co/evals-langfuse@workspace:tools/evals-langfuse"],
+
+    "@maelstrom-co/evals-offline": ["@maelstrom-co/evals-offline@workspace:tools/evals-offline"],
 
     "@maelstrom-co/planner-jev": ["@maelstrom-co/planner-jev@workspace:packages/planner-jev"],
 

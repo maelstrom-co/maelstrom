@@ -8,12 +8,12 @@ import {
   type ResponseConstraintExpectations,
   type ResponseConstraintInput,
   validateResponseConstraint,
-} from '../../packages/evals/src/adapters/legacy-response-constraint.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-response-constraint';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 type State = Pick<ConstraintResponse, 'instances'>;
 export type ResponseConstraintTurn = SessionTurn<

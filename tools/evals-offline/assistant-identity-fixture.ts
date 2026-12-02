@@ -7,9 +7,9 @@ import {
   assistantIdentityExpectationsSchema,
   assistantIdentityInputsSchema,
   assistantIdentityObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-assistant-identity.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/legacy-assistant-identity';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 /** Literal case-insensitive substring checks, not a semantic identity classifier. */
 export function scoreAssistantIdentity(

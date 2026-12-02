@@ -10,20 +10,20 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { LangfuseClient } from '@langfuse/client';
-import { trace } from '@opentelemetry/api';
-
-import { createOperationalCollector } from '../../packages/evals/src/core/operational-telemetry.js';
+import { createOperationalCollector } from '@maelstrom-co/evals/core/operational-telemetry';
 import {
   createEvaluationPublisher,
   type PublicationStatus,
   prepareEvaluationPublication,
   prepareMarkdownReportPublication,
   prepareRunTelemetryPublication,
-} from '../../packages/evals/src/core/publication.js';
+} from '@maelstrom-co/evals/core/publication';
 import {
   type EvaluationResult,
   evaluateSample,
-} from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/core/runtime/evaluate';
+import { trace } from '@opentelemetry/api';
+
 import {
   type LangfuseV3Config,
   type LangfuseV3Sink,
