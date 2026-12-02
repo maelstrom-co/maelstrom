@@ -57,6 +57,13 @@ The page supplies its own title heading, description, date, labels and linked
 author. Start the body at `##`. MDX is executable, trusted repository content, not
 an upload format for untrusted authors.
 
+## Narration
+
+Each post uses the same recording at every viewport size. A `.hidden` class
+excludes the element and all its content from narration, even if a responsive
+class such as `md:block` reveals it at a wider breakpoint. Put words all readers
+should hear in shared markup.
+
 ## SEO and previews
 
 Blog canonical, Open Graph and sitemap URLs use the production origin and a
