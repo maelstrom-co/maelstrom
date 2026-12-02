@@ -2,7 +2,7 @@
 
 Public experimental AG-UI workspace adapter for Maelstrom. The three AG-UI packages use the SDK's fixed release version and public npm release pipeline. Experimental APIs and the workspace wire mapping may change between releases; use matching versions of both endpoints.
 
-The dedicated AG-UI app composes these libraries with its own goal runner and durable records. Headless clients can use the libraries without importing that app.
+The [dedicated AG-UI app](../../apps/agui-demo/README.md) composes these libraries with its own goal runner and durable records. Headless clients can use the libraries without importing that app.
 
 ## Entrypoints
 
@@ -30,7 +30,7 @@ React components only subscribe to protocol errors for display. Application ackn
 
 ## Host responsibilities
 
-Applications supply transport, authentication, and their Engine configuration. The server session accepts a lazy Engine supplier, an event sender, and a synchronous checkpoint callback. The dedicated app uses a same-origin HTTP exchange with a durable app-owned plan and receipt ledger. The outer TanStack frontend-tool continuation and inner workspace operations have separate runtime boundaries.
+Applications supply transport, authentication, and their Engine configuration. The server session accepts a lazy Engine supplier, an event sender, and a synchronous checkpoint callback. The dedicated app uses a same-origin HTTP exchange with a durable app-owned plan and receipt ledger. Its [runtime boundaries](../../apps/agui-demo/README.md#runtime-boundaries) separate outer TanStack frontend-tool continuation from the inner workspace operations.
 
 The adapter retains the experimental `demo.agui.run` and `demo:*` wire names for endpoint compatibility. They are Maelstrom-specific extensions, outside standard AG-UI mid-run input semantics. The [workspace contract](../agui-protocol/CONTRACT.md) defines the mapping, typed local failure reasons, and recovery limits. These names also preserve compatibility with the earlier demo socket attachment.
 
