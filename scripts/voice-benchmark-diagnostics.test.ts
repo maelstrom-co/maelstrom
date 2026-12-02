@@ -505,6 +505,11 @@ async function prepareDockerRunner(root: string) {
   await mkdir(join(root, 'bin'));
 }
 
+function protocolBuildContextGuard(root: string) {
+  const expected = join(root, 'scripts/voice-benchmark-protocol');
+  return `if (args[0] === 'build') { const { existsSync, realpathSync } = await import('node:fs'); const flag = args.indexOf('--build-context'); const [name, path] = (args[flag + 1] ?? '').split(/=(.*)/s); const valid = flag !== -1 && name === 'voice-benchmark-protocol' && existsSync(path) && realpathSync(path) === realpathSync(${JSON.stringify(expected)}) && ['ci-metrics.ts', 'ci-diagnostics.ts', 'docker-output.ts'].every(file => existsSync(join(path, file))); if (!valid) { console.error('invalid voice-benchmark-protocol build context: ' + args.join(' ')); process.exit(99); } }`;
+}
+
 describe('trusted Docker runner phase diagnostics', () => {
   test('Docker signal termination logs the signal without fabricating an exit code', async () => {
     const cache = await mkdtemp(join(tmpdir(), 'voice-diagnostic-cache-'));
@@ -588,7 +593,7 @@ describe('trusted Docker runner phase diagnostics', () => {
               : `Unrecognized Docker error for ${command}: ${secret}`;
           await writeFile(
             docker,
-            `#!${process.execPath}\nimport { writeFileSync } from 'node:fs'; import { join, basename } from 'node:path'; const args = process.argv.slice(2); if (process.env.MAELSTROM_VOICE_DOCKER_OUTPUT_TOKEN) throw new Error('Docker inherited output token'); if (args[0] === ${JSON.stringify(command)}) { console.log('failure stdout: ' + ${JSON.stringify(secret)}); console.error(${JSON.stringify(stderr)}); if (args[0] === 'start') console.log('[voice-benchmark] {"phase":"tests","category":"test-failed"}'); process.exit(${exitCode}); } if (${JSON.stringify(command)} === 'start' && args[0] === 'rm') { console.error(${JSON.stringify(`Error response from daemon: no space left on device: /private/${secret}`)}); process.exit(17); } console.log('successful-docker-stdout'); console.error('successful-docker-stderr'); if (args[0] === 'run') { const mount = args.find(arg => arg.endsWith('dst=/work/audio')); const dir = mount.split(',src=')[1].split(',dst=')[0]; writeFileSync(join(dir, basename(args.at(-1))), 'wave'); }`,
+            `#!${process.execPath}\nimport { writeFileSync } from 'node:fs'; import { join, basename } from 'node:path'; const args = process.argv.slice(2); if (process.env.MAELSTROM_VOICE_DOCKER_OUTPUT_TOKEN) throw new Error('Docker inherited output token'); ${protocolBuildContextGuard(root)} if (args[0] === ${JSON.stringify(command)}) { console.log('failure stdout: ' + ${JSON.stringify(secret)}); console.error(${JSON.stringify(stderr)}); if (args[0] === 'start') console.log('[voice-benchmark] {"phase":"tests","category":"test-failed"}'); process.exit(${exitCode}); } if (${JSON.stringify(command)} === 'start' && args[0] === 'rm') { console.error(${JSON.stringify(`Error response from daemon: no space left on device: /private/${secret}`)}); process.exit(17); } console.log('successful-docker-stdout'); console.error('successful-docker-stderr'); if (args[0] === 'run') { const mount = args.find(arg => arg.endsWith('dst=/work/audio')); const dir = mount.split(',src=')[1].split(',dst=')[0]; writeFileSync(join(dir, basename(args.at(-1))), 'wave'); }`,
           );
           await chmod(docker, 0o700);
           await expect(
