@@ -234,7 +234,9 @@
           "nestedProjectRoots": [
             "tools/astro-plugin",
             "tools/evals-langfuse",
-            "tools/evals-offline"
+            "tools/evals-offline",
+            "tools/prompt-library",
+            "tools/published-consumer"
           ]
         },
         "inputs": [
@@ -244,6 +246,8 @@
           "!{workspaceRoot}/tools/astro-plugin/**/*",
           "!{workspaceRoot}/tools/evals-langfuse/**/*",
           "!{workspaceRoot}/tools/evals-offline/**/*",
+          "!{workspaceRoot}/tools/prompt-library/**/*",
+          "!{workspaceRoot}/tools/published-consumer/**/*",
           "{workspaceRoot}/vitest.config.ts",
           "{workspaceRoot}/.oxlintrc.json",
           "{workspaceRoot}/.gitignore",
