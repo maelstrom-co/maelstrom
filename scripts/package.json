@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "nx": {
-    "includedScripts": [],
     "targets": {
       "typecheck": {
         "executor": "nx:run-commands",
         "options": {
           "command": "tsc -p scripts/tsconfig.json"
+        },
+        "metadata": {
+          "//": "The workspaceRoot inputs mirror the files outside scripts/ listed in scripts/tsconfig.json include. Keep both lists in sync, or a stale cached typecheck can pass."
         },
         "inputs": [
           "default",
