@@ -14,11 +14,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs under bun --no-install and in the voice Docker image, where workspace package names do not resolve.
 import {
   logVoiceDiagnostic,
   type VoiceDiagnostic,
   voiceDiagnosticConsumer,
 } from '../../../../scripts/voice-benchmark-protocol/ci-diagnostics.ts';
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs under bun --no-install and in the voice Docker image, where workspace package names do not resolve.
 import {
   dockerOutputTokenEnvironment,
   encodeDockerOutput,

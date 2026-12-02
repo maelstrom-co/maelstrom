@@ -1,3 +1,4 @@
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs under bun --no-install and in the voice Docker image, where workspace package names do not resolve.
 import { readCiMetric } from '../../../../../scripts/voice-benchmark-protocol/ci-metrics.ts';
 import type { AudioTimelineMeasurement } from './shared-audio-timeline.ts';
 

@@ -11,6 +11,7 @@
         "@maelstrom-co/scripts": "workspace:*",
         "@microsoft/api-extractor": "^7.59.0",
         "@nx/devkit": "24.0.2",
+        "@nx/eslint-plugin": "24.0.2",
         "@nx/js": "24.0.2",
         "@nx/oxlint": "24.0.2",
         "@nx/playwright": "24.0.2",
