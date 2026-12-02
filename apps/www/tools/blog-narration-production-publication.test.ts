@@ -528,3 +528,69 @@ test('individual HTML limits and stream failures remain production recovery erro
     expect(published.requests()).toBe(0);
   }
 });
+
+for (const [remainingMiB, partitioned] of [
+  [1, false],
+  [1, true],
+  [2, false],
+  [3, false],
+] as const) {
+  test(`production classifies a ${remainingMiB} MiB aggregate remainder with ${partitioned ? 'split' : 'single'} response chunks`, async () => {
+    const published = await fixture('Original narration.');
+    const run = published.fresh();
+    await recoverProductionNarration(run);
+    const mib = 1024 * 1024;
+    const filling = Array.from(
+      { length: Math.ceil((30 - remainingMiB) / 2) },
+      (_, index) => `/blog/filler-${index}/`,
+    );
+    const target = '/blog/over-limit/';
+    const reports: string[] = [];
+    let filled = 0;
+    const operation = recoverProductionNarration({
+      ...run,
+      report: (message) => reports.push(message),
+      async requestPage(url, init) {
+        const origin = await run.requestPage(url, init);
+        const body = await origin.text();
+        if (url.pathname === '/blog/') {
+          const archive = body.replace(
+            /<li class="blog-card">.*?<\/li>/u,
+            [...filling, target]
+              .map(
+                (path) =>
+                  `<li class="blog-card"><h2><a href="${path}">Story</a></h2></li>`,
+              )
+              .join(''),
+          );
+          filled += Buffer.byteLength(archive);
+          return new Response(archive, { headers: origin.headers });
+        }
+        if (url.pathname !== target) {
+          const maximum = Math.min(2 * mib, (30 - remainingMiB) * mib - filled);
+          const page = body.padEnd(maximum);
+          filled += Buffer.byteLength(page);
+          return new Response(page, { headers: origin.headers });
+        }
+        expect(filled).toBe((30 - remainingMiB) * mib);
+        const page = new TextEncoder().encode(body.padEnd(2 * mib + 1));
+        const stream = new ReadableStream({
+          start(controller) {
+            if (partitioned) {
+              controller.enqueue(page.subarray(0, mib + 1));
+              controller.enqueue(page.subarray(mib + 1));
+            } else controller.enqueue(page);
+            controller.close();
+          },
+        });
+        return new Response(stream, { headers: origin.headers });
+      },
+    });
+    if (remainingMiB === 1) {
+      await expect(operation).resolves.toMatchObject({ published: 0 });
+      expect(reports).toEqual([
+        'Production narration download budget exhausted',
+      ]);
+    } else await expect(operation).rejects.toThrow('size limit');
+  });
+}

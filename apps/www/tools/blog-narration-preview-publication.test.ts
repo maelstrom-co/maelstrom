@@ -778,14 +778,14 @@ for (const [failedRead, reason, timing] of [
         });
       }) as typeof fetch,
     };
+    const diagnostics: string[] = [];
     const outcome = await publishPreviewNarration({
+      report: (message) => diagnostics.push(message),
       deliveryBase: base,
       readTarget: async () => 'https://preview.example/',
       maySynthesize: (route) => route === path,
-      async requireSynthesisCurrent() {
-        if (!(await isPreviewComparisonCurrent(context, baseTip, github))) {
-          throw new Error('Preview narration comparison is no longer current');
-        }
+      async isSynthesisCurrent() {
+        return isPreviewComparisonCurrent(context, baseTip, github);
       },
       requestPage: async (url) =>
         url.pathname === '/blog/'
@@ -820,6 +820,9 @@ for (const [failedRead, reason, timing] of [
     expect(comparisonReads).toBe(failedRead);
     expect(manifests).toEqual([`${prefix}${cached.slice(1)}narration.json`]);
     const newObjects = [...objects].filter(([key]) => !existingKeys.has(key));
+    expect(diagnostics).toEqual([
+      `${reason === 'retargeted' ? 'PR comparison changed' : 'GitHub comparison could not be verified'} for ${path} (${timing === 'after claim' ? 'before send' : 'before claim'})`,
+    ]);
     const attemptObjects = newObjects.filter(([key]) =>
       key.startsWith('blog-narration-attempts/'),
     );
@@ -972,3 +975,80 @@ test('a transient response from one article preserves publication of other artic
     expect(reports[0]).toContain(String(failure));
   }
 });
+
+for (const unknown of [false, true]) {
+  test(`preview spend budget ${unknown ? 'retains an unknown dispatch debit' : 'preserves characters on confirmed no-send'}`, async () => {
+    const next = '/blog/next/';
+    const first = 'first '.repeat(20).trim();
+    const nextBody = 'word '.repeat(3_985).trim();
+    const diagnostics: string[] = [];
+    const paid: string[] = [];
+    const secret = 'PRIVATE COMPARISON RESPONSE';
+    let checks = 0;
+    const result = await publishPreviewNarration({
+      deliveryBase: base,
+      readTarget: async () => 'https://preview.example/',
+      report: (message) => diagnostics.push(message),
+      maySynthesize: () => true,
+      async isSynthesisCurrent() {
+        if (++checks === 2 && !unknown) throw new Error(secret);
+        return true;
+      },
+      async requestPage(url) {
+        return url.pathname === '/blog/'
+          ? html(archive([path, next]))
+          : html(
+              article(
+                url.pathname === path ? first : nextBody,
+                undefined,
+                url.pathname,
+              ),
+            );
+      },
+      async deliver() {},
+      publication: {
+        ...settings,
+        store: memoryStore(),
+        async request(_url, init) {
+          const { text } = JSON.parse(String(init.body)) as { text: string };
+          paid.push(text);
+          if (unknown && paid.length === 1)
+            throw new Error('Provider response unknown');
+          const characters = [...text];
+          return Response.json({
+            audio_base64: Buffer.alloc(characters.length * 4 + 4).toString(
+              'base64',
+            ),
+            alignment: {
+              characters,
+              character_start_times_seconds: characters.map(
+                (_, index) => index / 8000,
+              ),
+              character_end_times_seconds: characters.map(
+                (_, index) => (index + 1) / 8000,
+              ),
+            },
+          });
+        },
+      },
+    });
+    if (unknown) {
+      expect(result).toMatchObject({
+        published: 0,
+        skipped: { held: 1, budget: 1 },
+      });
+      expect(paid[0]).toContain(first);
+      expect(paid.join('').length).toBeLessThanOrEqual(20_000);
+    } else {
+      expect(result).toMatchObject({
+        published: 1,
+        skipped: { cacheOnly: 1, budget: 0 },
+      });
+      expect(paid.join('')).toBe(`Story title Short description. ${nextBody}`);
+      expect(diagnostics).toEqual([
+        `GitHub comparison could not be verified for ${path} (before send)`,
+      ]);
+      expect(diagnostics.join('')).not.toContain(secret);
+    }
+  });
+}

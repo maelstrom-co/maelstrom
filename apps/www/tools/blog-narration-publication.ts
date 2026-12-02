@@ -40,7 +40,7 @@ export interface NarrationPublication {
   request?: (url: string, init: RequestInit) => Promise<Response>;
   limit?: number;
   beforeSynthesis?: (characters: number) => Promise<void>;
-  beforeSend?: () => Promise<void>;
+  beforeSend?: (characters: number) => Promise<void>;
   now?: () => number;
   legacyText?: string;
 }
@@ -324,7 +324,7 @@ async function cachedChunk(
     maySynthesize,
     now: options.now,
     beforeSynthesis: async () => options.beforeSynthesis?.(source.text.length),
-    beforeSend: options.beforeSend,
+    beforeSend: async () => options.beforeSend?.(source.text.length),
     request: () => speechRequest(source, options),
     async decode(raw) {
       const chunk = await decodeResponse(source, raw);

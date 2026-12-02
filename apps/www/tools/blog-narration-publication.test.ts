@@ -294,7 +294,7 @@ test('a fitting word stays intact when the preceding boundary is near the start'
   ).toEqual(['a', 'abcdefghi', 'end']);
 });
 
-test('hidden blocks leave the spoken hash and highlight endpoints unchanged', async () => {
+test('hidden blocks intentionally join adjacent text to preserve the recording hash', async () => {
   const plain = extractNarration(
     parseNarrationHtml('<p data-narration-text>AB</p>'),
   );

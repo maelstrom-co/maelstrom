@@ -48,7 +48,9 @@ export async function recoverProductionNarration(options: Recovery) {
   const voiceHash = await narrationVoiceHash(publication);
   let downloaded = 0;
   const fetchPage = async (path: string) => {
-    if (downloaded >= totalHtmlLimit) throw new NarrationDownloadExhausted();
+    const remainingBytes = totalHtmlLimit - downloaded;
+    if (remainingBytes <= 0) throw new NarrationDownloadExhausted();
+    const aggregateLimitFirst = remainingBytes < htmlLimit;
     const response = await (options.requestPage ?? fetch)(
       new URL(path, productionOrigin),
       {
@@ -69,14 +71,12 @@ export async function recoverProductionNarration(options: Recovery) {
         `Published narration HTML unavailable at ${path} (HTTP ${response.status})`,
       );
     }
-    let pageBytes = 0;
     const text = await readBoundedNarrationBody(
       response,
-      htmlLimit,
+      Math.min(remainingBytes, htmlLimit),
       (length) => {
-        pageBytes += length;
         downloaded += length;
-        if (pageBytes <= htmlLimit && downloaded > totalHtmlLimit) {
+        if (aggregateLimitFirst && downloaded > totalHtmlLimit) {
           throw new NarrationDownloadExhausted();
         }
       },

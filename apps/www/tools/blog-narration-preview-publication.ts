@@ -23,7 +23,7 @@ interface PreviewPublication {
   report?: (message: string) => void;
   readPriorityPaths?: () => Promise<readonly string[]>;
   maySynthesize?: (path: string, text: string) => boolean;
-  requireSynthesisCurrent?: () => Promise<void>;
+  isSynthesisCurrent?: () => Promise<boolean>;
   deliveryBase: URL;
   deliver: (
     key: string,
@@ -206,10 +206,22 @@ export async function publishPreviewNarration(options: PreviewPublication) {
   const cacheOnly = new Error(
     'Preview narration has no verified spoken-text change',
   );
-  const requirePaidComparison = async () => {
+  const requirePaidComparison = async (
+    path: string,
+    stage: 'before claim' | 'before send',
+  ) => {
+    if (!options.isSynthesisCurrent) return;
+    let current: boolean;
     try {
-      await options.requireSynthesisCurrent?.();
+      current = await options.isSynthesisCurrent();
     } catch {
+      options.report?.(
+        `GitHub comparison could not be verified for ${path} (${stage})`,
+      );
+      throw cacheOnly;
+    }
+    if (!current) {
+      options.report?.(`PR comparison changed for ${path} (${stage})`);
       throw cacheOnly;
     }
   };
@@ -221,9 +233,10 @@ export async function publishPreviewNarration(options: PreviewPublication) {
         {
           ...options.publication,
           legacyText,
-          async beforeSend() {
+          async beforeSend(length) {
             await requireCurrent();
-            await requirePaidComparison();
+            await requirePaidComparison(path, 'before send');
+            remainingSynthesis -= length;
           },
           async beforeSynthesis(length) {
             if (options.maySynthesize?.(path, text) !== true) {
@@ -234,8 +247,7 @@ export async function publishPreviewNarration(options: PreviewPublication) {
             }
             await options.publication.beforeSynthesis?.(length);
             await requireCurrent();
-            await requirePaidComparison();
-            remainingSynthesis -= length;
+            await requirePaidComparison(path, 'before claim');
           },
         },
         {

@@ -71,13 +71,11 @@ const outcome = await publishPreviewNarration({
   readPriorityPaths: async () =>
     comparison?.posts.map(({ path }) => path) ?? [],
   maySynthesize,
-  async requireSynthesisCurrent() {
-    if (
-      !comparison ||
-      !(await isPreviewComparisonCurrent(context, comparison.base, github()))
-    ) {
-      throw new Error('Preview narration comparison is no longer current');
-    }
+  async isSynthesisCurrent() {
+    return (
+      comparison !== undefined &&
+      (await isPreviewComparisonCurrent(context, comparison.base, github()))
+    );
   },
   publication: readNarrationConfig(),
   deliver: (path, value, type) =>
