@@ -51,6 +51,10 @@ async function copyAuditCli(workspace: string): Promise<void> {
       discoverySource,
     ),
   ]);
+  await symlink(
+    join(import.meta.dir, 'node_modules'),
+    join(workspace, 'tools/public-api-docs/node_modules'),
+  );
 }
 
 async function emitDeclaration(
@@ -114,6 +118,7 @@ function runTool(path: string, arguments_: string[]) {
     [process.execPath, join(import.meta.dir, path), ...arguments_],
     {
       cwd: join(import.meta.dir, '../..'),
+      env: uncoloredEnvironment(),
       stderr: 'pipe',
       stdout: 'pipe',
     },
@@ -148,7 +153,12 @@ async function runTypedocAudit(generated: 'missing' | 'empty' | 'valid') {
       join(workspace, 'tools/public-api-docs/audit.ts'),
       '--typedoc',
     ],
-    { cwd: workspace, stderr: 'pipe', stdout: 'pipe' },
+    {
+      cwd: workspace,
+      env: uncoloredEnvironment(),
+      stderr: 'pipe',
+      stdout: 'pipe',
+    },
   );
 }
 
@@ -174,8 +184,19 @@ function runDeclarationAudit(workspace: string, arguments_: string[] = []) {
       '--declarations',
       ...arguments_,
     ],
-    { cwd: workspace, stderr: 'pipe', stdout: 'pipe' },
+    {
+      cwd: workspace,
+      env: uncoloredEnvironment(),
+      stderr: 'pipe',
+      stdout: 'pipe',
+    },
   );
+}
+
+// Bun colors console.error output when a runner such as Nx sets FORCE_COLOR,
+// which would break exact stderr assertions.
+function uncoloredEnvironment(): Record<string, string | undefined> {
+  return { ...process.env, FORCE_COLOR: '0' };
 }
 
 async function writePublishableFixture(workspace: string): Promise<void> {
@@ -1210,7 +1231,12 @@ test('declaration audit reports missing build output before packing', async () =
       '--declarations',
       '--packages=@fixture/unbuilt',
     ],
-    { cwd: workspace, stderr: 'pipe', stdout: 'pipe' },
+    {
+      cwd: workspace,
+      env: uncoloredEnvironment(),
+      stderr: 'pipe',
+      stdout: 'pipe',
+    },
   );
 
   expect(result.exitCode).toBe(1);
