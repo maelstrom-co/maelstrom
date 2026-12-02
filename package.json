@@ -66,7 +66,6 @@
     "@astrojs/compiler-rs": "0.5.2",
     "@babel/core": "^7.14.5",
     "@babel/preset-react": "^7.14.5",
-    "@maelstrom-co/scripts": "workspace:*",
     "@microsoft/api-extractor": "^7.59.0",
     "@nx/devkit": "24.0.2",
     "@nx/eslint-plugin": "24.0.2",
@@ -233,6 +232,7 @@
             "tools/evals-langfuse",
             "tools/evals-offline",
             "tools/prompt-library",
+            "tools/public-api-docs",
             "tools/published-consumer"
           ]
         },
@@ -243,6 +243,7 @@
           "!{workspaceRoot}/tools/evals-langfuse/**/*",
           "!{workspaceRoot}/tools/evals-offline/**/*",
           "!{workspaceRoot}/tools/prompt-library/**/*",
+          "!{workspaceRoot}/tools/public-api-docs/**/*",
           "!{workspaceRoot}/tools/published-consumer/**/*",
           "{workspaceRoot}/vitest.config.ts",
           "{workspaceRoot}/.oxlintrc.json",

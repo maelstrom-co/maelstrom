@@ -8,7 +8,6 @@
         "@astrojs/compiler-rs": "0.5.2",
         "@babel/core": "^7.14.5",
         "@babel/preset-react": "^7.14.5",
-        "@maelstrom-co/scripts": "workspace:*",
         "@microsoft/api-extractor": "^7.59.0",
         "@nx/devkit": "24.0.2",
         "@nx/eslint-plugin": "24.0.2",
@@ -608,6 +607,13 @@
     "tools/prompt-library": {
       "name": "@maelstrom-co/prompt-library",
       "version": "0.0.0",
+    },
+    "tools/public-api-docs": {
+      "name": "@maelstrom-co/public-api-docs",
+      "version": "0.0.0",
+      "dependencies": {
+        "@maelstrom-co/scripts": "workspace:*",
+      },
     },
     "tools/published-consumer": {
       "name": "@maelstrom-co/published-consumer",
@@ -1392,6 +1398,8 @@
     "@maelstrom-co/prompt-library": ["@maelstrom-co/prompt-library@workspace:tools/prompt-library"],
 
     "@maelstrom-co/protocol": ["@maelstrom-co/protocol@workspace:packages/protocol"],
+
+    "@maelstrom-co/public-api-docs": ["@maelstrom-co/public-api-docs@workspace:tools/public-api-docs"],
 
     "@maelstrom-co/published-consumer": ["@maelstrom-co/published-consumer@workspace:tools/published-consumer"],
 

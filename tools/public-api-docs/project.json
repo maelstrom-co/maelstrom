@@ -1,0 +1,41 @@
+{
+  "name": "public-api-docs",
+  "tags": ["type:tool"],
+  "projectType": "library",
+  "implicitDependencies": [
+    "@maelstrom-co/client",
+    "@maelstrom-co/connectors",
+    "@maelstrom-co/protocol",
+    "@maelstrom-co/react"
+  ],
+  "targets": {
+    "test": {
+      "command": "bun test tools/public-api-docs",
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/packages/client/**/*",
+        "{workspaceRoot}/packages/connectors/**/*",
+        "{workspaceRoot}/packages/protocol/**/*",
+        "{workspaceRoot}/packages/react/**/*",
+        "{workspaceRoot}/apps/docs/package.json",
+        { "dependentTasksOutputFiles": "**/*", "transitive": true },
+        "toolchain"
+      ],
+      "dependsOn": [
+        {
+          "target": "build",
+          "projects": [
+            "@maelstrom-co/client",
+            "@maelstrom-co/connectors",
+            "@maelstrom-co/protocol",
+            "@maelstrom-co/react"
+          ]
+        }
+      ]
+    },
+    "typecheck": {
+      "command": "tsc -p tools/public-api-docs/tsconfig.json --noEmit"
+    }
+  }
+}
