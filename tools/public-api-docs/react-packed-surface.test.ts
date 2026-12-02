@@ -5,6 +5,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -62,6 +63,45 @@ async function packPackage(
   return { name, tarball: join(destination, tarballs[0]) };
 }
 
+async function packDevelopmentBuiltReact(
+  root: string,
+): Promise<PackageAuditInput> {
+  const developmentOutput = join(root, 'react-development-dist');
+  const developmentBuild = Bun.spawnSync(
+    [
+      join(repositoryRoot, 'node_modules/.bin/vite'),
+      'build',
+      '--outDir',
+      developmentOutput,
+      '--emptyOutDir',
+    ],
+    {
+      cwd: join(repositoryRoot, 'packages/react'),
+      env: { ...process.env, NODE_ENV: 'development' },
+      stderr: 'pipe',
+      stdout: 'pipe',
+    },
+  );
+  expectSuccess(developmentBuild);
+
+  const workspacePack = await packPackage(
+    '@maelstrom-co/react',
+    join(repositoryRoot, 'packages/react'),
+    join(root, 'react-workspace-pack'),
+  );
+  const staging = join(root, 'react-staging');
+  await mkdir(staging, { recursive: true });
+  expectSuccess(
+    run(['tar', '-xzf', workspacePack.tarball, '-C', staging], root),
+  );
+  const stagedPackage = join(staging, 'package');
+  await rm(join(stagedPackage, 'dist'), { recursive: true, force: true });
+  await rename(developmentOutput, join(stagedPackage, 'dist'));
+  return packPackage('@maelstrom-co/react', stagedPackage, root);
+}
+
+// Run through `nx test public-api-docs` so protocol, client and connectors are
+// rebuilt before their dist folders are packed.
 test('packed React keeps testing exports private and renders with production React', async () => {
   const root = await mkdtemp(join(tmpdir(), 'react-packed-surface-'));
   temporaryRoots.push(root);
@@ -82,11 +122,7 @@ test('packed React keeps testing exports private and renders with production Rea
       join(repositoryRoot, 'packages/connectors'),
       root,
     ),
-    packPackage(
-      '@maelstrom-co/react',
-      join(repositoryRoot, 'packages/react'),
-      root,
-    ),
+    packDevelopmentBuiltReact(root),
   ]);
   const consumerRoot = join(root, 'consumer');
   expect((await installPackedConsumer(packages, consumerRoot)).errors).toEqual(
