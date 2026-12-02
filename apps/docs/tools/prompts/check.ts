@@ -72,10 +72,10 @@ async function extractPromptTree(
     { cwd, encoding: 'utf8' },
   );
   const names = listing.split('\n').filter((name) => name.endsWith('.md'));
+  const library = singlePopulatedLibraryPath(names, revision);
   await Promise.all(
     names.map(async (name) => {
-      const relative = relativeToPromptLibrary(name);
-      const path = join(directory, relative);
+      const path = join(directory, name.slice(library.length + 1));
       await mkdir(dirname(path), { recursive: true });
       const contents = execFileSync('git', ['show', `${resolved}:${name}`], {
         cwd,
@@ -112,10 +112,16 @@ if (
   });
 }
 
-function relativeToPromptLibrary(name: string): string {
-  const directory = promptLibraryRepositoryPaths.find((path) =>
-    name.startsWith(`${path}/`),
+function singlePopulatedLibraryPath(
+  names: readonly string[],
+  revision: string,
+): string {
+  const populated = promptLibraryRepositoryPaths.filter((path) =>
+    names.some((name) => name.startsWith(`${path}/`)),
   );
-  if (!directory) throw new Error(`Unexpected prompt path: ${name}`);
-  return name.slice(directory.length + 1);
+  if (populated.length > 1)
+    throw new Error(
+      `Revision ${revision} has prompts in more than one prompt library path: ${populated.join(', ')}`,
+    );
+  return populated[0] ?? promptLibraryRepositoryPath;
 }

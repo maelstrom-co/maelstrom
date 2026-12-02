@@ -238,4 +238,30 @@ describe('canonical prompt source', () => {
       'body changed without a higher',
     );
   });
+
+  test('git revision comparison rejects a revision with prompts at both library paths', async () => {
+    const root = await temporaryDirectory();
+    git(root, 'init', '-q');
+    const base = await commitLibrary(root, { 'sample.md': source() });
+    await mkdir(join(root, previousLibraryPath), { recursive: true });
+    await writeFile(
+      join(root, previousLibraryPath, 'stranded.md'),
+      source('stranded', '0.1.0'),
+    );
+    git(root, 'add', '-A');
+    git(
+      root,
+      '-c',
+      'user.name=Prompt Test',
+      '-c',
+      'user.email=prompt-test@example.invalid',
+      'commit',
+      '-m',
+      'split library',
+    );
+    const split = git(root, 'rev-parse', 'HEAD');
+    await expect(checkPromptVersions(base, split, root)).rejects.toThrow(
+      'more than one prompt library path',
+    );
+  });
 });
