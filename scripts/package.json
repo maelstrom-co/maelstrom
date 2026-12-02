@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./docs-snapshot-target": "./docs-snapshot-target.ts",
+    "./lib/workspace-packages": "./lib/workspace-packages.ts",
     "./preview-state-copy": "./preview-state-copy.ts",
     "./preview-state-http-policy": "./preview-state-http-policy.ts",
     "./preview-state-isolation": "./preview-state-isolation.ts",
