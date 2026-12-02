@@ -5,23 +5,6 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
-  logVoiceDiagnostic,
-  type VoiceDiagnostic,
-  voiceDiagnosticConsumer,
-} from '../apps/demo/e2e/voice/ci-diagnostics.ts';
-import {
-  readCiMetrics,
-  readCiProvenance,
-  type VoiceCiLane,
-  type VoiceCiMetrics,
-  type VoiceCiProvenance,
-} from '../apps/demo/e2e/voice/ci-metrics.ts';
-import {
-  dockerOutputConsumer,
-  dockerOutputTokenEnvironment,
-  logDockerOutput,
-} from '../apps/demo/e2e/voice/docker-output.ts';
-import {
   type PreviewGithubDependencies,
   readVoiceBenchmarkContext,
   saveVoiceBenchmarkComment,
@@ -37,6 +20,23 @@ import {
   VOICE_HISTORY_CHUNK_SIZE,
   type VoiceHistoryReference,
 } from './voice-benchmark-history.ts';
+import {
+  logVoiceDiagnostic,
+  type VoiceDiagnostic,
+  voiceDiagnosticConsumer,
+} from './voice-benchmark-protocol/ci-diagnostics.ts';
+import {
+  readCiMetrics,
+  readCiProvenance,
+  type VoiceCiLane,
+  type VoiceCiMetrics,
+  type VoiceCiProvenance,
+} from './voice-benchmark-protocol/ci-metrics.ts';
+import {
+  dockerOutputConsumer,
+  dockerOutputTokenEnvironment,
+  logDockerOutput,
+} from './voice-benchmark-protocol/docker-output.ts';
 
 type LegacyClaim = {
   readonly sha: string;

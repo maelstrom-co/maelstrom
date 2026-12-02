@@ -182,6 +182,7 @@
         "@maelstrom-co/realtime-openai-server": "workspace:*",
         "@maelstrom-co/realtime-protocol": "workspace:*",
         "@maelstrom-co/realtime-vad": "workspace:*",
+        "@maelstrom-co/scripts": "workspace:*",
         "@maelstrom-co/telemetry": "workspace:*",
         "@playwright/test": "^1.61.1",
         "@tailwindcss/vite": "catalog:",
