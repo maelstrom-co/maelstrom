@@ -997,7 +997,7 @@ if (import.meta.main) {
   }
 }
 
-// The consumer is not an Nx workspace, so workspace JS plugins and their rules cannot load there.
+// The consumer installs neither Nx nor the Nx Oxlint plugin, so the copy drops jsPlugins and the top-level @nx/ rules. A JS plugin with another rule prefix, or an @nx/ rule inside overrides, needs handling here too.
 function standaloneLintConfig(text: string): string {
   const { jsPlugins: _jsPlugins, ...config } = JSON.parse(text) as {
     jsPlugins?: string[];

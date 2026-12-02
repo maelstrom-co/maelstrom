@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs under bun --no-install and in the voice Docker image, where workspace package names do not resolve.
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs inside the voice Docker image, which holds only this directory and a copy of scripts/voice-benchmark-protocol at the path this relative import resolves to.
 import {
   extractCiMetric,
   readCiMetric,
