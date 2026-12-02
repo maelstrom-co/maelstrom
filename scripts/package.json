@@ -31,6 +31,7 @@
       "test": {
         "executor": "nx:run-commands",
         "dependsOn": [],
+        "parallelism": false,
         "metadata": {
           "description": "Runs the `scripts/` suite, including the preview lifecycle tests"
         },
