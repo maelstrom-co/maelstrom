@@ -18,6 +18,34 @@ including the one for the `scripts` project.
 Server and worker packages extend the root lint config and restrict browser imports. The
 layer-boundary tests check both the configuration and actual linter diagnostics.
 
+## Project boundaries
+
+The root lint config loads `@nx/enforce-module-boundaries` through the Nx Oxlint
+boundaries plugin, so it runs inside every lint target, including configs that
+extend the root. Every project carries one type tag:
+
+| Tag | Projects | May depend on |
+| --- | --- | --- |
+| `type:app` | `www`, `docs`, `demo`, `agui-workspace-poc` | `type:package`, `type:tool` |
+| `type:package` | Published `@maelstrom-co` SDK packages | `type:package` |
+| `type:tool` | Private packages, tool projects, `scripts`, and `platform-infra` | `type:package`, `type:tool` |
+| `type:root` | The workspace root project | `type:package`, `type:tool` |
+
+Imports across projects use package names. Relative paths into another project
+fail lint. A project may import an `@maelstrom-co` package statically even when
+it also loads it with `import()` elsewhere, because Nx's lazy-loaded-library
+check is disabled for those names. Tag constraints still apply to dynamic
+imports. The plugin API is experimental, so `oxlint` is pinned exactly and
+`scripts/module-boundaries.test.ts` plants violations to prove the rule still
+reports them.
+
+Exceptions are per-line suppressions with a reason, never project-wide overrides
+or broad allow patterns. Two kinds exist: demo voice benchmark files, which run
+either in the voice Docker image or under `bun --no-install` with no installed
+workspace, and the demo Vite config, whose bundler ignores the source export
+condition. File reads across projects are invisible to the rule, so tests that
+read them declare those paths as Nx inputs.
+
 ## Rule differences from Biome
 
 The configuration maps the previous blocking recommendations to native Oxlint

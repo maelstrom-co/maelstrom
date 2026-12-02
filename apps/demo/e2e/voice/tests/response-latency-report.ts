@@ -1,3 +1,4 @@
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs inside the voice Docker image, which holds only this directory and a copy of scripts/voice-benchmark-protocol at the path this relative import resolves to.
 import { readCiMetric } from '../../../../../scripts/voice-benchmark-protocol/ci-metrics.ts';
 import type { AudioTimelineMeasurement } from './shared-audio-timeline.ts';
 

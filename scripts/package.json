@@ -13,6 +13,9 @@
     "./rate-limit-contract": "./rate-limit-contract.ts"
   },
   "nx": {
+    "tags": [
+      "type:tool"
+    ],
     "targets": {
       "typecheck": {
         "executor": "nx:run-commands",
@@ -28,6 +31,7 @@
       "test": {
         "executor": "nx:run-commands",
         "dependsOn": [],
+        "parallelism": false,
         "metadata": {
           "description": "Runs the `scripts/` suite, including the preview lifecycle tests"
         },

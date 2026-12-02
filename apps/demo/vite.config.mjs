@@ -7,6 +7,7 @@ import { tanstackStart } from '@tanstack/react-start/plugin/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, loadEnv } from 'vite';
 
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- The Vite config bundler ignores the source export condition, so the package entry would need a prior build.
 import { browserVadAssetNamesForModel } from '../../packages/realtime-vad/src/vad-asset-manifest.ts';
 import { localLiveDevPlugin } from './local-live-dev-plugin.ts';
 import { HOSTED_VAD_MODEL } from './src/lib/hosted-vad-model.ts';

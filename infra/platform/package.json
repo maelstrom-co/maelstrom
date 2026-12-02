@@ -16,6 +16,9 @@
     "validate": "bun run typecheck && bun run test"
   },
   "nx": {
+    "tags": [
+      "type:tool"
+    ],
     "targets": {
       "validate": {
         "executor": "nx:run-commands",

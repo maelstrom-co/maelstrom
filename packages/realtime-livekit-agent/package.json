@@ -61,6 +61,9 @@
     "@maelstrom-co/realtime-protocol": "0.2.1"
   },
   "nx": {
+    "tags": [
+      "type:package"
+    ],
     "targets": {
       "typecheck": {
         "command": "tsc -p tsconfig.lib.json --noEmit && tsc -p tsconfig.spec.json --noEmit",
