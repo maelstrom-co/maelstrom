@@ -582,8 +582,8 @@ deployments; removing the one-time launch gate is separate cleanup.
 #### Blog narration
 
 Set the `ELEVENLABS_API_KEY` secret in the GitHub `production` environment.
-The publisher uses ElevenLabs' stock Darian voice. The website build and the
-trusted publishers use the same voice configuration in
+The publisher uses ElevenLabs’ Michael voice (Warm, Deep & Expressive). The
+website build and the trusted publishers share the voice configuration in
 [`blog-narration-publication.ts`](apps/www/tools/blog-narration-publication.ts).
 Bump the voice revision to regenerate recordings after a provider-side voice
 update. Changing synthesis settings also creates new recording versions.

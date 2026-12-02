@@ -24,9 +24,9 @@ import {
   type NarrationStore,
 } from './blog-narration-attempt';
 
-export const stockNarrator = {
-  voiceId: 'gOupLcAkjEnguROwi4oS',
-  voiceRevision: 'darian-1',
+export const blogNarrator = {
+  voiceId: 'z6zqEwo6ZfPIjLgH6K2P',
+  voiceRevision: '1',
 };
 
 const voiceSettings = {
