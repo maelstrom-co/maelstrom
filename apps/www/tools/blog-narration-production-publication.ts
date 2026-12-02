@@ -183,9 +183,15 @@ export async function recoverProductionNarration(options: Recovery) {
                 'Production narration synthesis budget exhausted',
               );
             await publication.beforeSynthesis?.(characters);
+          },
+          async beforeSend(characters) {
+            await requireCurrent();
+            if (publication.beforeSend) {
+              await publication.beforeSend(characters);
+              await requireCurrent();
+            }
             remaining -= characters;
           },
-          beforeSend: requireCurrent,
         },
         {
           writeAudio: (audio, value) =>

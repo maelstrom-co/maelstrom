@@ -47,7 +47,11 @@ const github = () => ({
 const comparison = await readPreviewBlogChanges(
   { ...context, defaultBranch: required('DEFAULT_BRANCH') },
   github(),
-).catch(() => undefined);
+).catch(() => {
+  console.log(
+    'Initial GitHub comparison could not be verified. Preview narration will use cached recordings.',
+  );
+});
 const maySynthesize = comparison
   ? compareNarrationBaseline(
       process.env.BLOG_NARRATION_BASELINE ?? '',

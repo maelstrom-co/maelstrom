@@ -181,6 +181,7 @@ test('trusted preview fetches served HTML, stages speech before its manifest, an
 
 test('archive redirects, unsafe links and oversized public responses authorize no paid requests', async () => {
   const visited: string[] = [];
+  let providerCalls = 0;
   let archiveResponse = () =>
     new Response(null, { status: 302, headers: { location: '/never' } });
   const server = Bun.serve({
@@ -205,6 +206,7 @@ test('archive redirects, unsafe links and oversized public responses authorize n
       ...settings,
       store: memoryStore(),
       async request() {
+        providerCalls++;
         throw new Error('No synthesis expected');
       },
     },
@@ -235,6 +237,7 @@ test('archive redirects, unsafe links and oversized public responses authorize n
       'byte limit',
     );
     expect(visited).toEqual(Array<string>(10).fill('/blog/'));
+    expect(providerCalls).toBe(0);
   } finally {
     server.stop(true);
   }
@@ -293,9 +296,127 @@ test('queued or replaced preview heads cannot spend or publish a reader manifest
 
   checks = 0;
   await expect(run(3)).rejects.toThrow('no longer current');
+  expect(providerCalls).toBe(0);
+  expect(delivered).toEqual([]);
+
+  checks = 0;
+  await expect(run(4)).rejects.toThrow('no longer current');
   expect(providerCalls).toBe(1);
   expect(delivered).toHaveLength(1);
   expect(delivered[0]).toEndWith('.wav');
+});
+
+for (const stage of ['comparison', 'configured hook'] as const) {
+  test(`preview rechecks the approved target after the ${stage}`, async () => {
+    let target: string | undefined = 'https://preview.example/';
+    let comparisonChecks = 0;
+    const sent: string[] = [];
+    await expect(
+      publishPreviewNarration({
+        deliveryBase: base,
+        readTarget: async () => target,
+        maySynthesize: () => true,
+        async isSynthesisCurrent() {
+          if (++comparisonChecks === 2 && stage === 'comparison')
+            target = undefined;
+          return true;
+        },
+        async requestPage(url) {
+          return url.pathname === '/blog/'
+            ? html(archive())
+            : html(article('Shown text'));
+        },
+        async deliver() {
+          throw new Error('Stale preview must not deliver audio');
+        },
+        publication: {
+          ...settings,
+          store: memoryStore(),
+          async beforeSend(characters) {
+            expect(characters).toBe(
+              'Story title Short description. Shown text'.length,
+            );
+            if (stage === 'configured hook') target = undefined;
+          },
+          async request(url, init) {
+            sent.push(url);
+            return fixtureSpeech(url, init);
+          },
+        },
+      }),
+    ).rejects.toThrow('no longer current');
+    expect(sent).toEqual([]);
+  });
+}
+
+test('a preview send hook cannot leave a stale comparison authorized', async () => {
+  let comparisonCurrent = true;
+  let paid = 0;
+  expect(
+    await publishPreviewNarration({
+      deliveryBase: base,
+      readTarget: async () => 'https://preview.example/',
+      maySynthesize: () => true,
+      isSynthesisCurrent: async () => comparisonCurrent,
+      requestPage: async (url) =>
+        url.pathname === '/blog/'
+          ? html(archive())
+          : html(article('Shown text')),
+      async deliver() {},
+      publication: {
+        ...settings,
+        store: memoryStore(),
+        async beforeSend() {
+          comparisonCurrent = false;
+        },
+        async request(url, init) {
+          paid++;
+          return fixtureSpeech(url, init);
+        },
+      },
+    }),
+  ).toMatchObject({ published: 0, skipped: { cacheOnly: 1 } });
+  expect(paid).toBe(0);
+});
+
+test('the configured preview send hook can stop paid dispatch after a claim', async () => {
+  let paid = 0;
+  let time = 0;
+  let allow = false;
+  const checked: number[] = [];
+  const options = {
+    deliveryBase: base,
+    readTarget: async () => 'https://preview.example/',
+    maySynthesize: () => true,
+    requestPage: async (url: URL) =>
+      url.pathname === '/blog/' ? html(archive()) : html(article('Shown text')),
+    async deliver() {},
+    publication: {
+      ...settings,
+      store: memoryStore(),
+      now: () => time,
+      async beforeSend(characters: number) {
+        await Promise.resolve();
+        checked.push(characters);
+        if (!allow) throw new Error('Dispatch paused');
+      },
+      async request(url: string, init: RequestInit) {
+        paid++;
+        return fixtureSpeech(url, init);
+      },
+    },
+  };
+  await expect(publishPreviewNarration(options)).rejects.toThrow(
+    'Dispatch paused',
+  );
+  expect(paid).toBe(0);
+  allow = true;
+  time += 60_000;
+  expect(await publishPreviewNarration(options)).toMatchObject({
+    published: 1,
+  });
+  expect(checked).toEqual([41, 41]);
+  expect(paid).toBe(1);
 });
 
 test('preview rejects extra narration marks and bounds text and total paid characters', async () => {
@@ -920,14 +1041,16 @@ for (const situation of ['long route', 'shortened transcript'] as const) {
   });
 }
 
-test('a transient response from one article preserves publication of other articles', async () => {
-  const older = '/blog/older-post/';
-  for (const [failure, failedRoute] of [
-    [408, older],
-    [429, older],
-    [503, older],
-    [503, path],
-  ] as const) {
+const older = '/blog/older-post/';
+for (const [failure, failedRoute] of [
+  [408, older],
+  [429, older],
+  [503, older],
+  [503, path],
+  ['request timeout', older],
+  ['response stream', older],
+] as const) {
+  test(`a preview download failure (${failure}) at ${failedRoute} preserves publication of other articles`, async () => {
     const healthy = failedRoute === path ? older : path;
     const fetched: string[] = [];
     const delivered: string[] = [];
@@ -942,8 +1065,20 @@ test('a transient response from one article preserves publication of other artic
       async requestPage(url) {
         fetched.push(url.pathname);
         if (url.pathname === '/blog/') return html(archive([older, path]));
-        if (url.pathname === failedRoute)
+        if (url.pathname === failedRoute) {
+          if (failure === 'request timeout')
+            throw new DOMException('PRIVATE REQUEST DETAILS', 'TimeoutError');
+          if (failure === 'response stream')
+            return new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.error(new Error('PRIVATE STREAM DETAILS'));
+                },
+              }),
+              { headers: { 'content-type': 'text/html' } },
+            );
           return new Response('temporarily unavailable', { status: failure });
+        }
         return html(
           article('This article can be narrated.', undefined, healthy),
         );
@@ -973,6 +1108,59 @@ test('a transient response from one article preserves publication of other artic
     expect(reports).toHaveLength(1);
     expect(reports[0]).toContain(failedRoute);
     expect(reports[0]).toContain(String(failure));
+    expect(reports[0]).not.toContain('PRIVATE');
+  });
+}
+
+test('a redirect or invalid article still blocks the preview batch after a priority article is validated', async () => {
+  const older = '/blog/older-post/';
+  const visited: string[] = [];
+  let paid = 0;
+  let failure = 'redirect';
+  const server = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      visited.push(pathname);
+      if (pathname === '/blog/') return html(archive([older, path]));
+      if (pathname === path) return html(article('Priority article'));
+      if (failure === 'redirect')
+        return new Response(null, {
+          status: 302,
+          headers: { location: '/never/' },
+        });
+      return new Response(new Uint8Array([0xff]), {
+        headers: { 'content-type': 'text/html' },
+      });
+    },
+  });
+  try {
+    const publish = () =>
+      publishPreviewNarration({
+        deliveryBase: base,
+        readTarget: async () => server.url.href,
+        readPriorityPaths: async () => [path],
+        maySynthesize: () => true,
+        async deliver() {
+          throw new Error('No delivery expected');
+        },
+        publication: {
+          ...settings,
+          store: memoryStore(),
+          async request() {
+            paid++;
+            throw new Error('No synthesis expected');
+          },
+        },
+      });
+    await expect(publish()).rejects.toThrow();
+    failure = 'invalid UTF-8';
+    await expect(publish()).rejects.toThrow();
+    expect(visited).toEqual(['/blog/', path, older, '/blog/', path, older]);
+    expect(paid).toBe(0);
+  } finally {
+    server.stop(true);
   }
 });
 

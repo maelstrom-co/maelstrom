@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test';
 
-import { memoryStore, mockSecret } from '../e2e/fixtures/blog/narration';
+import {
+  fixtureSpeech,
+  memoryStore,
+  mockSecret,
+} from '../e2e/fixtures/blog/narration';
 import {
   narrationDigest,
   narrationManifestPath,
@@ -9,6 +13,7 @@ import { authorizeHeldAttempt } from './blog-narration-attempt';
 import { recoverProductionNarration } from './blog-narration-production-publication';
 import {
   narrationVoiceHash,
+  NarrationAttemptUnavailable,
   publishNarrationArticle,
   splitNarration,
   type NarrationPublication,
@@ -124,6 +129,106 @@ test('a new runner can finish a long production recording without a website rebu
     published: 0,
   });
   expect(fixtureLong.requests()).toBe(requests);
+});
+
+for (const blocked of [
+  'claim race',
+  'configured hook',
+  'unknown dispatch',
+] as const) {
+  test(`production accounts for synthesis allowance when blocked by: ${blocked}`, async () => {
+    const original = 'first '.repeat(20).trim();
+    const next = 'word '.repeat(3_985).trim();
+    const later = '/blog/later/';
+    const published = await fixture(original);
+    const run = published.fresh();
+    const checks: number[] = [];
+    let claims = 0;
+    let sent = 0;
+    expect(
+      await recoverProductionNarration({
+        ...run,
+        async requestPage(url, init) {
+          const response = await run.requestPage(url, init);
+          const html = await response.text();
+          return new Response(
+            url.pathname === '/blog/'
+              ? html.replace(
+                  '</ul>',
+                  `<li class="blog-card"><h2><a href="${later}">Later</a></h2></li></ul>`,
+                )
+              : url.pathname === later
+                ? html.replace(original, next)
+                : html,
+            { headers: response.headers },
+          );
+        },
+        publication: {
+          ...run.publication,
+          async beforeSend(characters) {
+            await Promise.resolve();
+            checks.push(characters);
+            if (blocked === 'configured hook' && checks.length === 1)
+              throw new NarrationAttemptUnavailable('Dispatch paused');
+          },
+          async request(url, init) {
+            sent++;
+            if (blocked === 'unknown dispatch' && sent === 1)
+              throw new Error('Provider outcome unknown');
+            return run.publication.request(url, init);
+          },
+          store: {
+            ...run.publication.store,
+            async compareAndSet(key, value, etag) {
+              if (
+                blocked === 'claim race' &&
+                key.startsWith('blog-narration-attempts/') &&
+                ++claims === 1
+              )
+                return false;
+              return run.publication.store.compareAndSet(key, value, etag);
+            },
+          },
+        },
+      }),
+    ).toMatchObject({ published: blocked === 'unknown dispatch' ? 0 : 1 });
+    expect(published.delivery.has(await published.key())).toBe(false);
+    if (blocked === 'unknown dispatch') {
+      expect(sent).toBeGreaterThan(1);
+      expect(published.paid()).toBeLessThanOrEqual(20_000 - 150);
+    } else {
+      expect(sent).toBe(published.requests());
+      expect(published.paid()).toBe(19_955);
+    }
+    if (blocked !== 'claim race') expect(checks[0]).toBe(150);
+    expect(
+      checks
+        .slice(blocked === 'claim race' ? 0 : 1)
+        .reduce((total, length) => total + length, 0),
+    ).toBe(published.paid());
+  });
+}
+
+test('production rechecks the deployed article after the configured send hook', async () => {
+  const published = await fixture('Original narration.');
+  const run = published.fresh();
+  const key = await published.key();
+  let checked = 0;
+  expect(
+    await recoverProductionNarration({
+      ...run,
+      publication: {
+        ...run.publication,
+        async beforeSend(characters) {
+          checked = characters;
+          published.publishText('Edited narration.');
+        },
+      },
+    }),
+  ).toMatchObject({ published: 0 });
+  expect(checked).toBe(50);
+  expect(published.requests()).toBe(0);
+  expect(published.delivery.has(key)).toBe(false);
 });
 
 test('release changes prevent stale publication and leave later committed audio immutable', async () => {
@@ -378,6 +483,26 @@ for (const competingWrite of [false, true]) {
     async () => {
       const published = await fixture('Original narration.');
       const first = published.fresh();
+      const winnerText = 'Story title\nShort description. Original narration.';
+      let winnerVersion: string | undefined;
+      const winnerObjects = new Map<string, string>();
+      if (competingWrite) {
+        await publishNarrationArticle(
+          winnerText,
+          {
+            ...first.publication,
+            store: memoryStore(winnerObjects),
+            request: fixtureSpeech,
+          },
+          {
+            async writeAudio() {},
+            async writeManifest(value) {
+              winnerVersion = (JSON.parse(value) as { version: string })
+                .version;
+            },
+          },
+        );
+      }
       const operation = recoverProductionNarration({
         ...first,
         publication: {
@@ -385,16 +510,25 @@ for (const competingWrite of [false, true]) {
           store: {
             ...first.publication.store,
             async compareAndSet(key, value, etag) {
-              const result = await first.publication.store.compareAndSet(
-                key,
-                value,
-                etag,
-              );
-              if (result && key.startsWith('blog-narration-aliases/')) {
-                if (competingWrite) return false;
-                throw new Error('Lost selection acknowledgement');
+              if (!key.startsWith('blog-narration-aliases/'))
+                return first.publication.store.compareAndSet(key, value, etag);
+              if (competingWrite) {
+                expect(winnerVersion).toBeDefined();
+                expect(JSON.parse(value).version).not.toBe(winnerVersion);
+                for (const [recording, content] of winnerObjects) {
+                  if (recording.startsWith('blog-narration/'))
+                    published.objects.set(recording, content);
+                }
+                const stored = await first.publication.store.compareAndSet(
+                  key,
+                  JSON.stringify({ version: winnerVersion, text: winnerText }),
+                  etag,
+                );
+                expect(stored).toBe(true);
+                return false;
               }
-              return result;
+              await first.publication.store.compareAndSet(key, value, etag);
+              throw new Error('Lost selection acknowledgement');
             },
           },
         },
@@ -409,7 +543,13 @@ for (const competingWrite of [false, true]) {
       expect(await recoverProductionNarration(published.fresh())).toMatchObject(
         { published: 1 },
       );
-      expect(published.requests()).toBe(1);
+      expect(published.requests()).toBe(competingWrite ? 0 : 1);
+      if (competingWrite) {
+        const manifest = JSON.parse(
+          String(published.delivery.get(await published.key())),
+        );
+        expect(manifest.version).toBe(winnerVersion);
+      }
     },
   );
 }

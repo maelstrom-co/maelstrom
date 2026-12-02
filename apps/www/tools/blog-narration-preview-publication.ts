@@ -53,16 +53,26 @@ export async function publishPreviewNarration(options: PreviewPublication) {
   let bytes = 0;
   const getPage = async (path: string) => {
     if (bytes >= maxTotalBytes) throw downloadExhausted;
-    const response = await (options.requestPage ?? fetch)(
-      new URL(path, target),
-      {
-        redirect: 'error',
+    const url = new URL(path, target);
+    const signal = AbortSignal.timeout(15_000);
+    let response: Response;
+    try {
+      response = await (options.requestPage ?? fetch)(url, {
+        // Keep redirects visible so a refusal is distinguishable from a transport failure.
+        redirect: 'manual',
         credentials: 'omit',
         cache: 'no-store',
-        signal: AbortSignal.timeout(15_000),
+        signal,
         headers: { accept: 'text/html', 'cache-control': 'no-cache' },
-      },
-    );
+      });
+    } catch (error) {
+      const timeout =
+        signal.aborted ||
+        (error instanceof Error && error.name === 'TimeoutError');
+      throw new TransientPreviewResponse(
+        `Could not download preview HTML for ${path} (${timeout ? 'request timeout' : 'request failed'})`,
+      );
+    }
     if (
       !response.ok ||
       response.redirected ||
@@ -73,7 +83,7 @@ export async function publishPreviewNarration(options: PreviewPublication) {
         .trim()
         .toLowerCase() !== 'text/html'
     ) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       const message = `Unexpected preview HTML response for ${path} (HTTP ${response.status})`;
       if (
         !response.redirected &&
@@ -91,7 +101,11 @@ export async function publishPreviewNarration(options: PreviewPublication) {
     let html = '';
     try {
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await reader.read().catch(() => {
+          throw new TransientPreviewResponse(
+            `Could not download preview HTML for ${path} (response stream failed)`,
+          );
+        });
         if (done) return parseNarrationHtml(html + decoder.decode());
         size += value.byteLength;
         bytes += value.byteLength;
@@ -100,7 +114,7 @@ export async function publishPreviewNarration(options: PreviewPublication) {
         html += decoder.decode(value, { stream: true });
       }
     } finally {
-      await reader.cancel();
+      await reader.cancel().catch(() => {});
     }
   };
 
@@ -235,7 +249,9 @@ export async function publishPreviewNarration(options: PreviewPublication) {
           legacyText,
           async beforeSend(length) {
             await requireCurrent();
+            await options.publication.beforeSend?.(length);
             await requirePaidComparison(path, 'before send');
+            await requireCurrent();
             remainingSynthesis -= length;
           },
           async beforeSynthesis(length) {
