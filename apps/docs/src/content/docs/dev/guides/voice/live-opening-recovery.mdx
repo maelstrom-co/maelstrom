@@ -14,7 +14,7 @@ provider; it is a different API from OpenAI Realtime.
 Start with a working Maelstrom Provider, Chart, Vessel registry, and Engine
 connector. Your browser needs a secure context and microphone permission. The
 OpenAI project needs access to both the Live voice model and managed Responses
-backend; the examples use `gpt-live-1` and `gpt-6-luna`.
+backend; the examples use `gpt-live-1.1` and `gpt-6-luna`.
 
 ## Connect the browser and server
 
@@ -144,7 +144,7 @@ const exchange: LiveSessionExchange = async (offer, signal) => {
 export const m = createMaelstrom({ vessels: [] }).with(
   maelstromRealtime({
     createAdapter: () => new OpenAILiveAdapter({
-      model: 'gpt-live-1',
+      model: 'gpt-live-1.1',
       responses: { model: 'gpt-6-luna' },
       exchange,
     }),

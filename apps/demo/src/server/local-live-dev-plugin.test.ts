@@ -14,7 +14,7 @@ const options = {
 };
 const offer = {
   session: {
-    model: 'gpt-live-1',
+    model: 'gpt-live-1.1',
     delegation: { type: 'responses', responses: { model: 'gpt-6-luna' } },
   },
   transport: { type: 'webrtc', sdp: 'v=0\r\no=fixture' },

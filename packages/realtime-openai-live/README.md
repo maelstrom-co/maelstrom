@@ -55,7 +55,7 @@ const exchange: LiveSessionExchange = async (offer, signal) => {
 export const m = createMaelstrom({ vessels: [] }).with(
   maelstromRealtime({
     createAdapter: () => new OpenAILiveAdapter({
-      model: 'gpt-live-1',
+      model: 'gpt-live-1.1',
       responses: { model: 'gpt-6-luna' },
       exchange,
     }),

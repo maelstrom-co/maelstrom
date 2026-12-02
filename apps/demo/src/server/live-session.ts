@@ -4,6 +4,8 @@ import {
   LiveTransportError,
 } from '@maelstrom-co/realtime-protocol/openai-live';
 
+import { LIVE_BACKEND_MODEL, LIVE_MODEL } from '../lib/live-model';
+
 export function createLocalLiveHandler(
   apiKey: string,
   requestFetch?: typeof fetch,
@@ -74,8 +76,8 @@ export function createLocalLiveHandler(
       const { session } = parsed.data;
       const backend = session.delegation.responses;
       if (
-        session.model !== 'gpt-live-1' ||
-        backend.model !== 'gpt-6-luna' ||
+        (session.model !== LIVE_MODEL && session.model !== 'gpt-live-1') ||
+        backend.model !== LIVE_BACKEND_MODEL ||
         session.store === true ||
         backend.tools?.some(
           (tool) =>
