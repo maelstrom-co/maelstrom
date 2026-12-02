@@ -1,3 +1,11 @@
+For the current browser experience, use the [dedicated AG-UI app](../agui-demo/README.md).
+See [which path to use and how to reproduce
+the fixture comparison](../../docs/agui-library-impact.md#choose-the-goal-owner)
+and the [paired workspace tests](../agui-demo/test/workspace-comparison.test.ts).
+
+The walkthrough below records the November 2026 proof of concept. Its
+conclusions apply to that prototype.
+
 # What the AG-UI prototype adds
 
 An external agent can pursue a multi-step goal while Maelstrom controls the
@@ -92,3 +100,7 @@ lasts 5 minutes 34 seconds:
 The delivered MP4 is `~/Movies/maelstrom-agui-architecture-code-nacho.mp4`.
 The audio-only export has the same name with an `.m4a` extension.
 Editable scene source and narration text are in [walkthrough](./walkthrough/).
+
+The separate PR 344 film shows the protocol selector and dispatcher at
+[`c9acb82b5ae55974bda48687806a84f320216424`](https://github.com/maelstrom-co/maelstrom/commit/c9acb82b5ae55974bda48687806a84f320216424).
+Use that revision for [PR 344 browser recapture](./walkthrough/README.md#recapture-the-pr-344-browser-images).

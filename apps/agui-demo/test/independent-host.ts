@@ -5,6 +5,17 @@ import {
   FrontendResultSchema,
 } from '@maelstrom-co/agui-protocol';
 
+export const journalWorkload = {
+  view: 'Show Journal 旅',
+  createIntent: 'Create Journal 旅',
+  goal: 'Create Journal 旅 on 2026-11-09 and append 旅',
+  create: { kind: 'journal.create', title: '旅', date: '2026-11-09' },
+  text: '旅',
+  viewReply: 'The Journal is visible.',
+  dependentReply: 'The entry and its note are saved.',
+  unknownReply: 'Inspect the entry before continuing.',
+} as const;
+
 export type HostScenario =
   | 'view'
   | 'dependent'
@@ -27,6 +38,8 @@ interface CommandSchema {
 
 export function independentHost(scenario: HostScenario, credential: string) {
   const received: RunAgentInput[] = [];
+  const arrivals: RunAgentInput[] = [];
+  const emitted: { runId: string; callId?: string }[] = [];
   const headerNames: string[][] = [];
   const waiting = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -46,6 +59,7 @@ export function independentHost(scenario: HostScenario, credential: string) {
       return new Response(null, { status: 401 });
     headerNames.push([...request.headers.keys()]);
     const input = RunAgentInputSchema.parse(await request.json());
+    arrivals.push(input);
     if (seen.has(input.runId)) return new Response(null, { status: 409 });
     seen.add(input.runId);
     const descriptor = input.tools.find(
@@ -196,16 +210,16 @@ export function independentHost(scenario: HostScenario, credential: string) {
             recordId = result.evidence.recordId;
             call(
               'append',
-              `Append 旅 to ${recordId} at version ${result.evidence.version}`,
+              `Append ${journalWorkload.text} to ${recordId} at version ${result.evidence.version}`,
               {
                 kind: 'journal.append',
                 target: { id: recordId, version: result.evidence.version },
-                text: '旅',
+                text: journalWorkload.text,
               },
             );
             finish([]);
           } else if (result.evidence.recordId === recordId)
-            reply('The entry and its note are saved.');
+            reply(journalWorkload.dependentReply);
           else return new Response(null, { status: 409 });
           break;
         case 'view':
@@ -215,7 +229,7 @@ export function independentHost(scenario: HostScenario, credential: string) {
             !result.screen.some(({ vesselId }) => vesselId === 'journal')
           )
             return new Response(null, { status: 409 });
-          reply('The Journal is visible.');
+          reply(journalWorkload.viewReply);
           break;
         case 'unknown':
         case 'retry-unknown':
@@ -232,7 +246,7 @@ export function independentHost(scenario: HostScenario, credential: string) {
           } else
             reply(
               result.status === 'unknown'
-                ? 'Inspect the entry before continuing.'
+                ? journalWorkload.unknownReply
                 : 'The write was refused.',
             );
           break;
@@ -242,10 +256,10 @@ export function independentHost(scenario: HostScenario, credential: string) {
     } else {
       call(
         'create',
-        scenario === 'view' ? 'Show Journal 旅' : 'Create Journal 旅',
         scenario === 'view'
-          ? null
-          : { kind: 'journal.create', title: '旅', date: '2026-11-09' },
+          ? journalWorkload.view
+          : journalWorkload.createIntent,
+        scenario === 'view' ? null : journalWorkload.create,
         scenario !== 'incomplete',
       );
       if (scenario === 'duplicate')
@@ -284,6 +298,9 @@ export function independentHost(scenario: HostScenario, credential: string) {
               multibyte === -1 ? Math.floor(bytes.length / 2) : multibyte + 1;
             controller.enqueue(bytes.subarray(0, split));
             controller.enqueue(bytes.subarray(split));
+            if (event.type === EventType.TOOL_CALL_START)
+              emitted.push({ runId, callId: event.toolCallId });
+            if (event.type === EventType.RUN_FINISHED) emitted.push({ runId });
           }
           controller.close();
         } catch (error) {
@@ -298,6 +315,8 @@ export function independentHost(scenario: HostScenario, credential: string) {
   return {
     post,
     received,
+    arrivals,
+    emitted,
     headerNames,
     waiting: waiting.promise,
     release: release.resolve,

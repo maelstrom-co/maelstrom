@@ -8,7 +8,7 @@ The [dedicated AG-UI app](../../apps/agui-demo/README.md) composes these librari
 
 | Import | Responsibility |
 | --- | --- |
-| `@maelstrom-co/agui/browser` | `AguiWorkspaceClient` for host-owned transport, `AguiWebSocketConnector`, complete-run validation, application acknowledgment, and observable protocol errors. |
+| `@maelstrom-co/agui/browser` | `createFrontendToolHandler` and `readFrontendRun` for standard frontend calls; `AguiWorkspaceClient` and `AguiWebSocketConnector` for the experimental workspace wire. |
 | `@maelstrom-co/agui-server` | `AguiWorkspaceSession`, Engine dispatch, sequence/revision admission, and checkpoint restoration. |
 | `@maelstrom-co/agui-protocol` | Experimental input, result, correlation, and checkpoint schemas. |
 
@@ -30,15 +30,17 @@ React components only subscribe to protocol errors for display. Application ackn
 
 ## Host responsibilities
 
-Applications supply transport, authentication, and their Engine configuration. The server session accepts a lazy Engine supplier, an event sender, and a synchronous checkpoint callback. The dedicated app uses a same-origin HTTP exchange with a durable app-owned plan and receipt ledger. Its [runtime boundaries](../../apps/agui-demo/README.md#runtime-boundaries) separate outer TanStack frontend-tool continuation from the inner workspace operations.
+Applications supply transport, authentication, and their Engine configuration. The server session accepts a lazy Engine supplier, an event sender, and a synchronous checkpoint callback. The dedicated app uses a same-origin HTTP exchange with a durable app-owned plan and receipt ledger. Its [runtime boundaries](../../apps/agui-demo/README.md#runtime-boundaries) separate standard frontend-tool continuation from the inner workspace operations.
 
 The adapter retains the experimental `demo.agui.run` and `demo:*` wire names for endpoint compatibility. They are Maelstrom-specific extensions, outside standard AG-UI mid-run input semantics. The [workspace contract](../agui-protocol/CONTRACT.md) defines the mapping, typed local failure reasons, and recovery limits. These names also preserve compatibility with the earlier demo socket attachment.
 
 Runtime requirements are WebSocket for `AguiWebSocketConnector`, Web Crypto, `TextEncoder`, and `AbortController`. `AguiWorkspaceClient` accepts a host-owned transport. The tested binding uses AG-UI `1.0.0`; arbitrary AG-UI agents and event streams are not interchangeable with this workspace protocol.
+
 ## Execute a standard frontend tool
 
-Keep one handler per live binding and thread so the same call ID cannot
-execute twice. Each handler admits 200 distinct calls, including calls whose
+Register `applyWorkspaceDescriptor()` through `RunAgentInput.tools`. Keep one
+handler per live binding and thread so the same call ID cannot execute twice.
+Each handler admits 200 distinct calls, including calls whose
 execution fails. Read `remainingCapacity` before accepting another call.
 An idle, exhausted handler rejects a new call with `FrontendToolCapacityError`.
 Duplicate or concurrent submissions remain unavailable.
@@ -142,6 +144,12 @@ export function createWorkspaceViewHost(
   };
 }
 ```
+
+Call `run()` with a user goal. If the host leaves a call unanswered, `run.messages`
+preserves the original assistant call. The handler returns a tool message with
+the matching `toolCallId` and the serialized result in `content`. The browser
+sends this history on the same thread using a fresh `runId` and the issuing
+run's ID as `parentRunId`. The host decides the next tool call.
 
 On `capacity_exhausted`, the browser has no application result to send for the
 unadmitted call. Once `run()` settles, call `rotate()` to open a new thread and

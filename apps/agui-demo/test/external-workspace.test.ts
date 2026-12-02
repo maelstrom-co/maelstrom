@@ -1,296 +1,80 @@
 import { Database } from 'bun:sqlite';
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 
-import type { RunAgentInput } from '@ag-ui/core';
-import { RunAgentInputSchema } from '@ag-ui/core/schemas';
-import {
-  FrontendResultSchema,
-  WorkspaceRunSchema,
-} from '@maelstrom-co/agui-protocol';
-import { Orchestrator } from '@maelstrom-co/client';
-import { createEngine } from '@maelstrom-co/engine';
-import {
-  InstanceId,
-  ok,
-  SessionId,
-  TilingResponseSchema,
-  VesselId,
-} from '@maelstrom-co/protocol';
+import { InstanceId, VesselId } from '@maelstrom-co/protocol';
 import { z } from 'zod';
 
-import { GoalRunner, type WorkspaceRequest } from '../src/browser/goal-runner';
-import { bindWorkspaceActions } from '../src/browser/workspace-actions';
-import { WorkspaceConnector } from '../src/browser/workspace-connector';
-import { WorkspaceState } from '../src/browser/workspace-state';
-import {
-  applyRecordCommand,
-  emptyRecords,
-  RecordsSchema,
-} from '../src/records';
-import { fixedGoalHost } from '../src/server/external-goal-host';
-import { LocalWorkspaceHost } from '../src/server/http-host';
-import {
-  SqlPlanStorage,
-  type WorkspaceDatabase,
-} from '../src/server/sql-plan-storage';
-import { SqlWorkspaceRepository } from '../src/server/sql-workspace-repository';
-import {
-  calendarVessel,
-  journalVessel,
-  labsVessel,
-  mapVessel,
-  tasksVessel,
-  weatherVessel,
-} from '../src/vessels/definitions';
-import { type HostScenario, independentHost } from './independent-host';
+import { RecordsSchema } from '../src/records';
+import { fixture, lastResult, upstream } from './external-workspace-driver';
 
-const origin = 'http://localhost:5173';
-const upstream = 'https://independent.invalid/run';
-const serviceCredential = 'fixture-service-credential';
-const visitorKey = 'fixture-visitor-key';
-const bootstrap = z.object({
-  bindingId: z.string(),
-  sessionId: z.string(),
-  threadId: z.string(),
-  records: RecordsSchema,
+const bootstrap = z.object({ bindingId: z.string(), records: RecordsSchema });
+
+test('fixture closes SQLite if ledger initialization fails before returning it', async () => {
+  const error = new Error('Injected ledger schema failure.');
+  const initialize = spyOn(Database.prototype, 'exec').mockImplementation(
+    () => {
+      throw error;
+    },
+  );
+  const close = spyOn(Database.prototype, 'close');
+  try {
+    await expect(fixture('view')).rejects.toBe(error);
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
+    initialize.mockRestore();
+    close.mockRestore();
+  }
 });
 
-async function fixture(
-  scenario: HostScenario,
-  options: {
-    tamper?: (input: RunAgentInput) => void;
-    substituteAutomaticRequest?: boolean;
-  } = {},
-) {
-  const db = new Database(':memory:');
-  const driver: WorkspaceDatabase = {
-    exec(query, ...params) {
-      if (query.startsWith('CREATE TABLE')) {
-        db.exec(query);
-        return [];
-      }
-      return db.query(query).all(...params);
-    },
-    transaction: (body) => db.transaction(body)(),
-  };
-  const storage = new SqlPlanStorage(driver);
-  const seeded = applyRecordCommand(emptyRecords(), {
-    kind: 'journal.create',
-    title: 'Existing entry',
-    date: '2026-11-08',
-  }).records;
-  seeded.revision = 8;
-  driver.exec(
-    'INSERT INTO workspace_records (id, payload) VALUES (1, ?)',
-    JSON.stringify(seeded),
-  );
-  const agent = independentHost(scenario, serviceCredential);
-  const host = new LocalWorkspaceHost(
-    origin,
-    {
-      goalHost: fixedGoalHost(
-        upstream,
-        serviceCredential,
-        Object.assign(
-          (input: RequestInfo | URL, init?: RequestInit) => {
-            expect(init?.redirect).toBe('error');
-            return agent.post(new Request(input, init));
-          },
-          { preconnect: fetch.preconnect },
-        ),
-      ),
-      engine: (key) => {
-        expect(key).toBe(visitorKey);
-        return createEngine({
-          retry: false,
-          logger: { debug() {}, info() {}, warn() {}, error() {} },
-          planner: async ({ request }) => {
-            const goal = request.context.updateReasons.find(
-              (reason) => reason.type === 'user_intent',
-            );
-            const append = goal?.intent.match(
-              /^Append 旅 to (.+) at version (\d+)$/,
-            );
-            const view = goal?.intent.startsWith('Show');
-            return ok(
-              TilingResponseSchema.parse({
-                type: 'plan',
-                rationale: 'External workspace fixture',
-                userMessage: 'Journal',
-                layout: {
-                  tree: ['ID:journal-main'],
-                  instances: [
-                    {
-                      instanceId: 'journal-main',
-                      vesselId: 'journal',
-                      variant: append ? 'entry' : 'list',
-                    },
-                  ],
-                },
-                executionPlan: view
-                  ? []
-                  : [
-                      {
-                        instanceId: 'journal-main',
-                        action: append ? 'writeContent' : 'createEntry',
-                        paramsJson: JSON.stringify(
-                          append
-                            ? {
-                                id: append[1],
-                                version: Number(append[2]),
-                                text: '旅',
-                              }
-                            : {
-                                title:
-                                  scenario === 'refused' ? 'Wrong title' : '旅',
-                                date: '2026-11-09',
-                              },
-                        ),
-                      },
-                    ],
-              }),
-            );
-          },
-        });
-      },
-    },
-    new SqlWorkspaceRepository(driver, origin),
-  );
-  let cookie = '';
-  let binding = '';
-  const submitted: RunAgentInput[] = [];
-  const operations: unknown[] = [];
-  const exchangeKinds: string[] = [];
-  const post = async (
-    path: string,
-    body: unknown,
-    signal?: AbortSignal,
-    bindingId = binding,
-  ) => {
-    const response = await host.fetch(
-      new Request(`${origin}${path}`, {
-        method: 'POST',
-        headers: {
-          origin,
-          'content-type': 'application/json',
-          'x-workspace-binding': bindingId,
-          cookie,
-          'x-openai-key': visitorKey,
+test('fixture setup preserves its failure and closes every acquired resource', async () => {
+  const setupError = new Error('Fixture failed before connecting.');
+  const cleanupError = new Error('Injected listener cleanup failure.');
+  const closed: string[] = [];
+  const log = spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await expect(
+      fixture('view', {
+        comparison: true,
+        beforeConnect() {
+          throw setupError;
         },
-        signal,
-        body: JSON.stringify(body),
+        afterClose(resource) {
+          closed.push(resource);
+          if (resource === 'listener') throw cleanupError;
+        },
       }),
+    ).rejects.toBe(setupError);
+    expect(closed.sort()).toEqual([
+      'actions',
+      'agent',
+      'ledger',
+      'listener',
+      'orchestrator',
+      'runner',
+      'state',
+    ]);
+    expect(log).toHaveBeenCalledWith(
+      'External workspace fixture cleanup failed during setup.',
+      expect.objectContaining({ errors: [cleanupError] }),
     );
-    cookie = response.headers.getSetCookie()[0]?.split(';')[0] ?? cookie;
-    return response;
-  };
-  const data = bootstrap.parse(
-    await (await post('/api/workspace/bootstrap', {})).json(),
-  );
-  binding = data.bindingId;
-  const request: WorkspaceRequest = async (path, body, signal) => {
-    if (path === '/api/goal') {
-      const input = RunAgentInputSchema.parse(body);
-      submitted.push(structuredClone(input));
-      if (input.parentRunId) options.tamper?.(input);
-      return post(path, input, signal);
-    }
-    if (path === '/api/workspace/operations') operations.push(body);
-    return post(path, body, signal);
-  };
-  const connector = new WorkspaceConnector(async (message, signal) => {
-    const frame = JSON.parse(message.frame);
-    const input = WorkspaceRunSchema.parse(frame.input);
-    const { forwardedProps } = input;
-    exchangeKinds.push(forwardedProps.kind);
-    const exchange =
-      options.substituteAutomaticRequest && forwardedProps.kind === 'plan'
-        ? {
-            ...message,
-            frame: JSON.stringify({
-              ...frame,
-              input: {
-                ...input,
-                forwardedProps: {
-                  ...forwardedProps,
-                  message: {
-                    ...forwardedProps.message,
-                    request: {
-                      ...forwardedProps.message.request,
-                      context: {
-                        ...forwardedProps.message.request.context,
-                        updateReasons: [
-                          {
-                            type: 'chart_resize',
-                            previous: { rows: 6, columns: 5 },
-                            current: { rows: 6, columns: 6 },
-                          },
-                        ],
-                      },
-                    },
-                  },
-                },
-              },
-            }),
-          }
-        : message;
-    const response = await request('/api/workspace/exchange', exchange, signal);
-    if (
-      (scenario === 'unknown' || scenario === 'retry-unknown') &&
-      forwardedProps.kind === 'applied'
-    )
-      throw new Error('Lost application acknowledgment response.');
-    if (!response.ok) throw new Error('Application exchange stopped.');
-    return z.array(z.unknown()).parse(await response.json());
-  });
-  const orchestrator = new Orchestrator(connector, {
-    sessionId: SessionId(data.sessionId),
-    vessels: [
-      calendarVessel,
-      journalVessel,
-      tasksVessel,
-      weatherVessel,
-      labsVessel,
-      mapVessel,
-    ],
-  });
-  const state = new WorkspaceState(data.records, connector, request);
-  const unbind = bindWorkspaceActions(orchestrator.commandProcessor, state);
-  const runner = new GoalRunner(
-    data.threadId,
-    request,
-    connector,
-    orchestrator,
-  );
-  await orchestrator.connect();
-  return {
-    runner,
-    data,
-    agent,
-    seeded,
-    storage,
-    submitted,
-    operations,
-    exchangeKinds,
-    orchestrator,
-    post,
-    async close() {
-      agent.release();
-      await runner.stop(false);
-      state.dispose();
-      unbind();
-      await orchestrator.dispose();
-      db.close();
-    },
-  };
-}
+  } finally {
+    log.mockRestore();
+  }
+});
 
-function lastResult(input: RunAgentInput) {
-  const message = input.messages.at(-1);
-  if (message?.role !== 'tool' || typeof message.content !== 'string')
-    throw new Error('Expected a standard tool message.');
-  return FrontendResultSchema.parse(JSON.parse(message.content));
-}
+test('normal fixture teardown exposes cleanup errors and still releases the ledger', async () => {
+  const cleanupError = new Error('Injected listener cleanup failure.');
+  const closed: string[] = [];
+  const f = await fixture('view', {
+    comparison: true,
+    afterClose(resource) {
+      closed.push(resource);
+      if (resource === 'listener') throw cleanupError;
+    },
+  });
+  await expect(f.close()).rejects.toMatchObject({ errors: [cleanupError] });
+  expect(closed).toContain('ledger');
+});
 
 test.each(['view', 'dependent'] as const)(
   'a separate AG-UI host controls standard %s continuation',
@@ -419,8 +203,25 @@ test.each(['refused', 'unknown', 'retry-unknown'] as const)(
       });
       expect(lastResult(f.agent.received[1])).not.toHaveProperty('evidence');
       expect(f.operations).toHaveLength(scenario === 'refused' ? 0 : 1);
-      const saved = f.storage.load().records;
+      const { records: saved, plans } = f.storage.load();
       expect(saved.revision).toBe(scenario === 'refused' ? 8 : 9);
+      if (scenario !== 'refused') {
+        // This fixture loses the response after the server accepted the ack.
+        expect(plans).toHaveLength(1);
+        expect(plans[0]).toMatchObject({
+          settled: true,
+          accepted: { application: { status: 'applied' } },
+          receipt: { recordId: saved.journal[0].id },
+        });
+        expect(f.links.filter(({ kind }) => kind === 'applied')).toEqual([
+          expect.objectContaining({
+            id: plans[0].response.requestId,
+            delivered: true,
+            responded: true,
+            completed: false,
+          }),
+        ]);
+      }
       const fresh = bootstrap.parse(
         await (
           await f.post('/api/workspace/bootstrap', { reconcile: true })
