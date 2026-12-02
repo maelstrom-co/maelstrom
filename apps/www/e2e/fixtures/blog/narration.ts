@@ -25,10 +25,14 @@ export function memoryStore(
 
 export const mockSecret = 'narration-fixture-secret';
 
-export async function fixtureSpeech(url: string, init: RequestInit) {
+export async function fixtureSpeech(
+  url: string,
+  init: RequestInit,
+  expectedVoice = 'myvoice',
+) {
   if (
     !url.startsWith(
-      'https://api.elevenlabs.io/v1/text-to-speech/myvoice/with-timestamps?',
+      `https://api.elevenlabs.io/v1/text-to-speech/${expectedVoice}/with-timestamps?`,
     ) ||
     new Headers(init.headers).get('xi-api-key') !== mockSecret
   )

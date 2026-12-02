@@ -109,6 +109,7 @@ The `@maelstrom-co/*` packages serve external consumers. The full contract is `a
 
 ## Workspace Conventions
 
+- Blog narration: Review delivery cues when writing or editing a post’s spoken text. Follow [Direct narration for a post](CONTRIBUTING.md#direct-narration-for-a-post). Presentation-only edits skip cue review.
 - Never commit provider keys. `.env.example` documents the variables.
 - SDK packages publish publicly to npm under the `@maelstrom-co` scope. Apps, infrastructure, and tools stay private. `CONTRIBUTING.md` covers publishing and preview releases.
 - Keep Effect ecosystem versions aligned in the root catalog with Alchemy's peers. Do not pin `effect` or `@effect/platform-*` in app manifests, and do not add `@effect/language-service` until a `tsconfig` plugin loads it.

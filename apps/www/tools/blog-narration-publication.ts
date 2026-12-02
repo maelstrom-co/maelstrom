@@ -15,14 +15,30 @@ import {
   type WordTiming,
 } from '../src/lib/blog-narration';
 import {
+  narrationDirection,
+  steadyNarrationDelivery,
+} from '../src/lib/blog-narration-direction';
+import {
   fencedSpeech,
   NarrationAttemptUnavailable,
   type NarrationStore,
 } from './blog-narration-attempt';
 
+export const blogNarrator = {
+  voiceId: 'z6zqEwo6ZfPIjLgH6K2P',
+  voiceRevision: '1',
+};
+
+const voiceSettings = {
+  similarity_boost: 0.75,
+  use_speaker_boost: true,
+  ...steadyNarrationDelivery,
+};
+
 const synthesis = {
   model_id: 'eleven_multilingual_v2',
   apply_text_normalization: 'auto',
+  voice_settings: voiceSettings,
 };
 const format = 'pcm_16000';
 const sampleRate = 16_000;
@@ -49,6 +65,7 @@ interface SourceChunk {
   text: string;
   offset: number;
   words: { from: number; to: number }[];
+  delivery?: typeof steadyNarrationDelivery;
 }
 
 export function splitNarration(
@@ -118,6 +135,24 @@ export function splitNarration(
     offset = end;
   }
   return chunks;
+}
+
+function splitDirectedNarration(text: string, limit: number | undefined) {
+  const passages = narrationDirection(text);
+  if (passages.length === 0) return splitNarration(text, limit);
+  return passages.flatMap(({ offset, delivery }, index) =>
+    splitNarration(text.slice(offset, passages[index + 1]?.offset), limit).map(
+      (source) => ({
+        ...source,
+        offset: source.offset + offset,
+        delivery,
+        words: source.words.map(({ from, to }) => ({
+          from: from + offset,
+          to: to + offset,
+        })),
+      }),
+    ),
+  );
 }
 
 export function parseNarrationHtml(html: string): Document {
@@ -248,7 +283,14 @@ function speechRequest(source: SourceChunk, options: NarrationPublication) {
         'xi-api-key': options.apiKey,
         'content-type': 'application/json',
       },
-      body: JSON.stringify({ ...synthesis, text: source.text }),
+      body: JSON.stringify({
+        ...synthesis,
+        text: source.text,
+        voice_settings: {
+          ...voiceSettings,
+          ...source.delivery,
+        },
+      }),
       redirect: 'error',
       keepalive: false,
       signal: AbortSignal.timeout(120_000),
@@ -362,10 +404,15 @@ export function narrationVoiceHash(
   );
 }
 
-function recordingVersion(textHash: string, options: NarrationPublication) {
+function recordingVersion(
+  text: string,
+  textHash: string,
+  options: NarrationPublication,
+) {
   return narrationDigest(
     JSON.stringify({
       textHash,
+      direction: narrationDirection(text),
       algorithm: narrationVersion,
       synthesis,
       format,
@@ -417,7 +464,7 @@ export async function publishNarrationArticle(
   destination: NarrationDestination,
 ) {
   const canonicalHash = await narrationDigest(text);
-  const canonicalVersion = await recordingVersion(canonicalHash, options);
+  const canonicalVersion = await recordingVersion(text, canonicalHash, options);
   const selectionKey = `blog-narration-aliases/${canonicalVersion}.json`;
   const selected = await options.store.get(selectionKey);
   const selection =
@@ -437,7 +484,7 @@ export async function publishNarrationArticle(
       throw new Error('Invalid narration version selection');
     recordingText = selection.text;
     textHash = await narrationDigest(recordingText);
-    version = await recordingVersion(textHash, options);
+    version = await recordingVersion(recordingText, textHash, options);
     if (selection.version !== version)
       throw new Error('Invalid narration version selection');
     if (version !== canonicalVersion) {
@@ -457,7 +504,7 @@ export async function publishNarrationArticle(
       )) === undefined
     ) {
       const legacyHash = await narrationDigest(legacy);
-      const legacyVersion = await recordingVersion(legacyHash, options);
+      const legacyVersion = await recordingVersion(legacy, legacyHash, options);
       const legacyPrefix = `blog-narration/${legacyVersion}`;
       const legacyManifest = await options.store.get(
         `${legacyPrefix}/manifest.json`,
@@ -501,7 +548,7 @@ export async function publishNarrationArticle(
     },
   };
   const manifestKey = `${prefix}/manifest.json`;
-  const sources = splitNarration(recordingText, options.limit ?? chunkLimit);
+  const sources = splitDirectedNarration(recordingText, options.limit);
   checkManifestCapacity(sources);
   const manifest: NarrationManifest = { version, textHash, chunks: [] };
   for (const [index, source] of sources.entries()) {

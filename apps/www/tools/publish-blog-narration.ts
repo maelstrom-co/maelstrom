@@ -1,6 +1,7 @@
 import { S3Client } from 'bun';
 
 import {
+  blogNarrator,
   type NarrationPublication,
   type NarrationStore,
 } from './blog-narration-publication';
@@ -116,8 +117,7 @@ export function narrationCacheClient() {
 export function readNarrationConfig(): NarrationPublication {
   return {
     store: signedNarrationStore(narrationCacheClient()),
-    voiceId: required('ELEVENLABS_MYVOICE_ID'),
-    voiceRevision: required('ELEVENLABS_MYVOICE_REVISION'),
+    ...blogNarrator,
     apiKey: required('ELEVENLABS_API_KEY'),
   };
 }

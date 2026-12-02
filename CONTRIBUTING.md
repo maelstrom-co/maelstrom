@@ -581,10 +581,12 @@ deployments; removing the one-time launch gate is separate cleanup.
 
 #### Blog narration
 
-In the GitHub `production` environment, use the existing
-`ELEVENLABS_API_KEY`, `ELEVENLABS_MYVOICE_ID`, and
-`ELEVENLABS_MYVOICE_REVISION` settings. Bump the revision when you replace or
-edit the voice or its settings.
+Set the `ELEVENLABS_API_KEY` secret in the GitHub `production` environment.
+The publisher uses ElevenLabs’ Michael voice (Warm, Deep & Expressive). The
+website build and the trusted publishers share the voice configuration in
+[`blog-narration-publication.ts`](apps/www/tools/blog-narration-publication.ts).
+Bump the voice revision to regenerate recordings after a provider-side voice
+update. Changing synthesis settings also creates new recording versions.
 
 Configure `CLOUDFLARE_NARRATION_MANAGEMENT_API_TOKEN` in that same protected
 environment. Give it Workers R2 Storage Write on the production and preview
@@ -650,7 +652,7 @@ The first website deployment can precede narration infrastructure or object
 credential setup. It still serves article text. Once reconciliation succeeds and object credentials are configured, production
 recovery runs independently after a successful website release and hourly.
 Recovery skips checkout and dependency installation while the required
-storage credentials or voice settings are missing. Preview and recovery share a narration-only queue. The website
+storage credentials or the ElevenLabs API key are missing. Preview and recovery share a narration-only queue. The website
 deployment has no narration step or dependency on that queue.
 
 Production recovery reads the published article and checks its release, voice,
@@ -679,6 +681,31 @@ The retry keeps the delivery path embedded in the deployed preview and can
 reuse any completed chunks. A newer head needs its own approval and deploy.
 Without the management identity or verified storage, preview and production
 deployments continue with static articles.
+
+##### Direct narration for a post
+
+Posts use the same narrator and a steady pace by default. To direct a post, add
+its title and reviewed pace changes to the
+[narration directions](apps/www/src/lib/blog-narration-direction.ts). The opening
+starts at the reflective pace. Place pace changes at a complete sentence or
+section boundary after sentence-ending punctuation. Use an exact quote from the
+rendered text that occurs once in the post. The publisher skips cues that no
+longer match these conditions. Run the blog playback tests after editing the
+published articles or their cues.
+
+An LLM can propose cues during editing. Give it the rendered article text and
+this prompt, then review each suggestion against the text.
+
+> Choose up to three pace changes for a natural reading of this article.
+> Suggest a reflective, steady, or brisk pace for each passage. Quote the exact
+> start of a sentence or section for each change. Keep the article's words and
+> punctuation intact. Explain why each change helps the listener.
+
+Each pace also adjusts the delivery style. The chosen settings go to
+ElevenLabs alongside the article text.
+An applied cue change creates a new recording for that post. The preview paid
+synthesis rule still requires a verified change to the spoken text. Pace-only
+changes can reuse matching audio in preview and take effect after publication.
 
 ##### Retry a held narration attempt
 

@@ -17,6 +17,8 @@ import {
   type NarrationManifest,
 } from '../src/lib/blog-narration';
 import {
+  blogNarrator,
+  narrationVoiceHash,
   parseNarrationHtml,
   publishNarration,
   splitNarration,
@@ -138,10 +140,17 @@ test('publication restores immutable media on a fresh runner and versions spoken
   expect(calls).toBe(callsAfterEdit);
 
   const changedVoice = await build();
+  const replacement = { ...input, voiceId: blogNarrator.voiceId };
+  expect(await narrationVoiceHash(replacement)).not.toBe(
+    await narrationVoiceHash(input),
+  );
   await publishNarration(changedVoice, {
-    ...input,
-    voiceRevision: '2',
+    ...replacement,
     store: memoryStore(objects),
+    async request(url, init) {
+      calls++;
+      return fixtureSpeech(url, init, replacement.voiceId);
+    },
   });
   expect((await manifest(changedVoice)).version).not.toBe(initial.version);
   expect(calls).toBe(callsAfterEdit + initial.chunks.length);

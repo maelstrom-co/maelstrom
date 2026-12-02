@@ -5,6 +5,10 @@ import {
   narrationManifestPath,
   validateManifest,
 } from '../src/lib/blog-narration';
+import {
+  narrationDeliveryVoice,
+  narrationDirectionPolicyHash,
+} from '../src/lib/blog-narration-direction';
 import { readBoundedNarrationBody } from './blog-narration-attempt';
 import {
   narrationVoiceHash,
@@ -45,7 +49,10 @@ class NarrationDownloadExhausted extends Error {
 
 export async function recoverProductionNarration(options: Recovery) {
   const { publication } = options;
-  const voiceHash = await narrationVoiceHash(publication);
+  const [voiceHash, directionPolicy] = await Promise.all([
+    narrationVoiceHash(publication),
+    narrationDirectionPolicyHash(),
+  ]);
   let downloaded = 0;
   const fetchPage = async (path: string) => {
     const remainingBytes = totalHtmlLimit - downloaded;
@@ -91,7 +98,8 @@ export async function recoverProductionNarration(options: Recovery) {
     !archiveMain ||
     !release ||
     releasePattern.exec(release)?.[0] !== release ||
-    archiveMain?.getAttribute('data-narration-voice') !== voiceHash
+    archiveMain.getAttribute('data-narration-voice') !== voiceHash ||
+    archiveMain.getAttribute('data-narration-policy') !== directionPolicy
   ) {
     return {
       published: 0,
@@ -115,7 +123,8 @@ export async function recoverProductionNarration(options: Recovery) {
     const main = document.querySelector('main.blog-page');
     if (
       main?.getAttribute('data-narration-release') !== release ||
-      main.getAttribute('data-narration-voice') !== voiceHash
+      main.getAttribute('data-narration-voice') !== voiceHash ||
+      main.getAttribute('data-narration-policy') !== directionPolicy
     ) {
       throw new NarrationAttemptUnavailable(
         `Published narration release changed at ${path}`,
@@ -149,7 +158,8 @@ export async function recoverProductionNarration(options: Recovery) {
       const textHash = await narrationDigest(text);
       if (!isNarrationHash(textHash))
         throw new Error('Invalid narration text hash');
-      const publicPath = narrationManifestPath(voiceHash, textHash);
+      const deliveryVoice = await narrationDeliveryVoice(voiceHash, text);
+      const publicPath = narrationManifestPath(deliveryVoice, textHash);
       const already = await options.readDelivery(
         productionDeliveryKey(publicPath),
       );
@@ -158,7 +168,7 @@ export async function recoverProductionNarration(options: Recovery) {
         if (
           !validateManifest(manifest, text) ||
           manifest.textHash !== textHash ||
-          manifest.voiceHash !== voiceHash
+          manifest.voiceHash !== deliveryVoice
         )
           throw new Error(
             'Committed narration manifest does not match the published article',
@@ -199,7 +209,10 @@ export async function recoverProductionNarration(options: Recovery) {
           async writeManifest(json) {
             await requireCurrent();
             const manifest = JSON.parse(json) as NarrationManifest;
-            const committed = JSON.stringify({ ...manifest, voiceHash });
+            const committed = JSON.stringify({
+              ...manifest,
+              voiceHash: deliveryVoice,
+            });
             if (Buffer.byteLength(committed) > 25 * 1024 * 1024)
               throw new Error(
                 'Production narration manifest exceeds its serving limit',
@@ -207,7 +220,7 @@ export async function recoverProductionNarration(options: Recovery) {
             await options.deliver(
               `production-delivery/committed/${manifest.version}.json`,
               JSON.stringify({
-                voiceHash,
+                voiceHash: deliveryVoice,
                 textHash,
                 chunkCount: manifest.chunks.length,
               }),

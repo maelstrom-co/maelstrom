@@ -3,12 +3,16 @@ import { join } from 'node:path';
 
 import { expect, test } from '@playwright/test';
 
-import type { NarrationManifest } from '../src/lib/blog-narration';
+import {
+  extractNarration,
+  type NarrationManifest,
+} from '../src/lib/blog-narration';
 import { previewNarrationBase } from '../src/lib/blog-narration-preview';
 import { publishPreviewNarration } from '../tools/blog-narration-preview-publication';
 import { recoverProductionNarration } from '../tools/blog-narration-production-publication';
 import {
   narrationVoiceHash,
+  parseNarrationHtml,
   publishNarration,
 } from '../tools/blog-narration-publication';
 import {
@@ -801,28 +805,44 @@ test('the same production article becomes playable on reload after independent r
   page,
 }) => {
   test.setTimeout(180_000);
-  await withBlogBuild(async ({ root, output, build, inject }) => {
+  await withBlogBuild(async ({ root, output, build }) => {
+    const requests: {
+      text: string;
+      delivery: [speed: number, stability: number, style: number];
+    }[] = [];
     const publication = {
       apiKey: mockSecret,
       voiceId: 'myvoice',
       voiceRevision: '1',
       store: memoryStore(),
-      request: fixtureSpeech,
+      request(url: string, init: RequestInit) {
+        const payload = JSON.parse(String(init.body));
+        const { speed, stability, style } = payload.voice_settings;
+        requests.push({
+          text: payload.text,
+          delivery: [speed, stability, style],
+        });
+        return fixtureSpeech(url, init);
+      },
     };
     const voiceHash = await narrationVoiceHash(publication);
-    await inject();
-    for (const slug of ['fixture-old', 'fixture-zeta']) {
-      await rm(join(root, 'src/content/blog', `${slug}.mdx`));
+    const directed = ['maelstrom-open-source', 'hello-maelstrom'];
+    for (const { id } of posts) {
+      if (!directed.includes(id))
+        await rm(join(root, 'src/content/blog', `${id}.mdx`));
     }
     build(undefined, undefined, { voiceHash, release: 'a'.repeat(40) });
     const origin = 'https://maelstrom-ai.co';
-    const path = '/blog/fixture-alpha/';
+    const path = '/blog/maelstrom-open-source/';
     const location = origin + path;
     const assets = new Map<
       string,
       { value: string | Uint8Array; type: string }
     >();
-    const html = await outputText(output, 'blog/fixture-alpha/index.html');
+    const html = await outputText(
+      output,
+      'blog/maelstrom-open-source/index.html',
+    );
     let article = html;
     await page.route(`${origin}/**`, async (route) => {
       const requestPath = new URL(route.request().url()).pathname;
@@ -880,12 +900,16 @@ test('the same production article becomes playable on reload after independent r
     await firstMiss;
     const play = page.getByRole('button', { name: 'Play narration' });
     await expect(
-      page.getByRole('heading', { level: 1, name: 'Fictional Alpha' }),
+      page.getByRole('heading', {
+        level: 1,
+        name: 'Maelstrom is now open source',
+      }),
     ).toBeVisible();
     await expect(play).toBeHidden();
 
     await recoverProductionNarration({
       publication,
+      prioritizeRecent: true,
       requestPage: async (url) =>
         new Response(
           await outputText(output, `${url.pathname.slice(1)}index.html`),
@@ -898,6 +922,30 @@ test('the same production article becomes playable on reload after independent r
         assets.set(key, { value, type });
       },
     });
+    let offset = 0;
+    for (const slug of directed) {
+      const source = parseNarrationHtml(
+        await outputText(output, `blog/${slug}/index.html`),
+      );
+      const { text } = extractNarration(source);
+      let spoken = '';
+      const deliveries: (typeof requests)[number]['delivery'][] = [];
+      while (offset < requests.length && spoken.length < text.length) {
+        const request = requests[offset++];
+        spoken += request.text;
+        if (deliveries.at(-1)?.[0] !== request.delivery[0]) {
+          deliveries.push(request.delivery);
+        }
+      }
+      expect(spoken).toBe(text);
+      expect(deliveries).toEqual([
+        [0.92, 0.42, 0.16],
+        [1.04, 0.38, 0.2],
+        [1.1, 0.35, 0.24],
+        [0.92, 0.42, 0.16],
+      ]);
+    }
+    expect(offset).toBe(requests.length);
     const nowReady = manifestResponse(200);
     await page.reload();
     await nowReady;
@@ -913,7 +961,10 @@ test('the same production article becomes playable on reload after independent r
       (element: HTMLAudioElement) => element.currentSrc,
     );
 
-    article = html.replace('Fictional Alpha</h1>', 'Edited Alpha</h1>');
+    article = html.replace(
+      'Maelstrom is now open source</h1>',
+      'Edited title</h1>',
+    );
     const newPage = await page.context().newPage();
     try {
       // Keep the first tab playing while a different release has no matching recording.
@@ -927,7 +978,7 @@ test('the same production article becomes playable on reload after independent r
       });
       await newPage.goto(location);
       await expect(
-        newPage.getByRole('heading', { level: 1, name: 'Edited Alpha' }),
+        newPage.getByRole('heading', { level: 1, name: 'Edited title' }),
       ).toBeVisible();
       await expect(
         newPage.getByRole('button', { name: 'Play narration' }),

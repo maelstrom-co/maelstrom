@@ -7,6 +7,7 @@ import {
   validateManifest,
   type WordTiming,
 } from './blog-narration';
+import { narrationDeliveryVoice } from './blog-narration-direction';
 
 function currentWord(words: WordTiming[], time: number) {
   let low = 0;
@@ -31,10 +32,13 @@ async function setup(player: HTMLElement) {
   const status = player.querySelector('[role="status"]');
   const configuredVoice = player.dataset.narrationVoice;
   const assets = player.dataset.narrationAssets;
-  const voice =
+  const baseVoice =
     !assets && isNarrationHash(configuredVoice) ? configuredVoice : undefined;
   const { text, range } = extractNarration(document);
-  const textHash = await narrationDigest(text);
+  const [textHash, voice] = await Promise.all([
+    narrationDigest(text),
+    baseVoice && narrationDeliveryVoice(baseVoice, text),
+  ]);
   const manifestUrl = voice
     ? narrationManifestPath(voice, textHash)
     : player.dataset.narrationPlayer;
