@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
-import { assertFixtureMatchesSelector } from '../apps/docs/src/lib/docs-snapshot-target';
+import { assertFixtureMatchesSelector } from './docs-snapshot-target';
 import { PACKED_PACKAGE_NAMES } from './lib/packed-manifest';
 import { selectSnapshot } from './promote-context7-release';
 

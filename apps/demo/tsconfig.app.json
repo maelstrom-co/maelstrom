@@ -102,5 +102,10 @@
     {
       "path": "../../infra/platform/tsconfig.lib.json"
     }
-  ]
+  ],
+  "nx": {
+    "sync": {
+      "ignoredDependencies": ["@maelstrom-co/scripts"]
+    }
+  }
 }

@@ -6,8 +6,8 @@ import {
   publishedTemplatesDirectory,
   runConsumerCommand,
 } from '@maelstrom-co/published-consumer';
+import { assertFixtureMatchesSelector } from '@maelstrom-co/scripts/docs-snapshot-target';
 
-import { assertFixtureMatchesSelector } from '../../src/lib/docs-snapshot-target';
 import { collectAuthoredExamples } from './authored-examples';
 
 const revision = process.argv[2];

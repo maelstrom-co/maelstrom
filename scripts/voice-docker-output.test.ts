@@ -5,7 +5,7 @@ import {
   dockerOutputConsumer,
   encodeDockerOutput,
   logDockerOutput,
-} from '../apps/demo/e2e/voice/docker-output.ts';
+} from './voice-benchmark-protocol/docker-output.ts';
 
 const token = 'a'.repeat(64);
 const prefix = `[voice-docker-output:${token}] `;

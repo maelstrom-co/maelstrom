@@ -9,6 +9,9 @@ RUN node -e 'const fs = require("node:fs"); const v = require("/work/e2e/node_mo
     && chown -R pwuser:pwuser /work/maelstrom
 
 COPY --chown=pwuser:pwuser . ./
+# The voice files import ../../../../scripts/voice-benchmark-protocol, the
+# repository path, which resolves to /scripts/voice-benchmark-protocol from here.
+COPY --chown=pwuser:pwuser --from=voice-benchmark-protocol . /scripts/voice-benchmark-protocol/
 
 USER pwuser
 RUN node_modules/.bin/tsx --test ci-metrics.unit.node-test.ts forward.node-test.ts runner-target.node-test.ts benchmark-selection.unit.node-test.ts tests/evidence.unit.node-test.ts tests/reply-recorder.unit.node-test.ts tests/benchmark-metrics.unit.node-test.ts tests/response-latency-report.unit.node-test.ts tests/barge-in-measurement.unit.node-test.ts tests/barge-in-observer.unit.node-test.ts tests/barge-in-report.unit.node-test.ts tests/barge-in-stimulus.unit.node-test.ts tests/controlled-reference-microphone.unit.node-test.ts tests/task-barge-in-gate.unit.node-test.ts tests/greeting-barge-in-gate.unit.node-test.ts tests/shared-audio-timeline.unit.node-test.ts tests/session-audio-artifacts.unit.node-test.ts tests/tts-cache-dir.node-test.ts tests/inter-turn-schedule.unit.node-test.ts tests/playback-observability.unit.node-test.ts tests/single-turn-validity.unit.node-test.ts tests/voice-test-driver.unit.node-test.ts \
