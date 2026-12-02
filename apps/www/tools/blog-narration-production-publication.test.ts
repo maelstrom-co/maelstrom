@@ -9,6 +9,7 @@ import {
   narrationDigest,
   narrationManifestPath,
 } from '../src/lib/blog-narration';
+import { narrationDirectionPolicyHash } from '../src/lib/blog-narration-direction';
 import { authorizeHeldAttempt } from './blog-narration-attempt';
 import { recoverProductionNarration } from './blog-narration-production-publication';
 import {
@@ -56,9 +57,12 @@ async function fixture(body: string, limit?: number) {
       });
     },
   } satisfies Omit<NarrationPublication, 'store'>;
-  const voice = await narrationVoiceHash(options);
+  const [voice, directionPolicy] = await Promise.all([
+    narrationVoiceHash(options),
+    narrationDirectionPolicyHash(),
+  ]);
   const marker = () =>
-    `data-narration-release="${release}" data-narration-voice="${voice}"`;
+    `data-narration-release="${release}" data-narration-voice="${voice}" data-narration-policy="${directionPolicy}"`;
   function publishText(next: string) {
     body = next;
     release = String.fromCharCode(release.charCodeAt(0) + 1).repeat(40);
@@ -229,6 +233,29 @@ test('production rechecks the deployed article after the configured send hook', 
   expect(checked).toBe(50);
   expect(published.requests()).toBe(0);
   expect(published.delivery.has(key)).toBe(false);
+});
+
+test('recovery waits for the deployed website to request the same narration directions', async () => {
+  const published = await fixture('Already deployed article.');
+  const run = published.fresh();
+  expect(
+    await recoverProductionNarration({
+      ...run,
+      async requestPage(url, init) {
+        const response = await run.requestPage(url, init);
+        return new Response(
+          (await response.text()).replace(
+            /data-narration-policy="[a-f0-9]+"/u,
+            `data-narration-policy="${'b'.repeat(64)}"`,
+          ),
+          { headers: response.headers },
+        );
+      },
+    }),
+  ).toMatchObject({ published: 0, skipped: expect.any(String) });
+  expect(published.requests()).toBe(0);
+  expect(published.objects.size).toBe(0);
+  expect(await recoverProductionNarration(run)).toMatchObject({ published: 1 });
 });
 
 test('release changes prevent stale publication and leave later committed audio immutable', async () => {

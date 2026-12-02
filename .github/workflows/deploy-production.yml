@@ -263,9 +263,6 @@ jobs:
           if [[ "$voice_hash" =~ ^[a-f0-9]{64}$ ]]; then
             printf 'hash=%s\n' "$voice_hash" >> "$GITHUB_OUTPUT"
           fi
-        env:
-          ELEVENLABS_MYVOICE_ID: ${{ vars.ELEVENLABS_MYVOICE_ID }}
-          ELEVENLABS_MYVOICE_REVISION: ${{ vars.ELEVENLABS_MYVOICE_REVISION }}
 
       # Do not trust remote or local cache entries for production artifacts.
       # Credentials are intentionally absent while application code executes.

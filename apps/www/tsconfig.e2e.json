@@ -12,6 +12,7 @@
     "e2e/**/*.js",
     "playwright.config.ts",
     "src/lib/blog-narration.ts",
+    "src/lib/blog-narration-direction.ts",
     "src/lib/blog-narration-preview.ts",
     "tools/blog-narration-publication.ts",
     "tools/blog-narration-attempt.ts",

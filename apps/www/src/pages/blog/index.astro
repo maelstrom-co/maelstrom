@@ -3,6 +3,7 @@ import { getCollection } from 'astro:content';
 
 import Layout from '../../layouts/Layout.astro';
 import { blogPath, productionUrl, sortPosts } from '../../lib/blog';
+import { narrationDirectionPolicyHash } from '../../lib/blog-narration-direction';
 import { parsePreviewNarrationBase } from '../../lib/blog-narration-preview';
 
 import '../../styles/blog.css';
@@ -11,6 +12,9 @@ const posts = sortPosts(await getCollection('blog'));
 const previewNarration = parsePreviewNarrationBase(
   import.meta.env.PUBLIC_BLOG_NARRATION_PREVIEW_BASE,
 );
+const narrationPolicy = import.meta.env.PUBLIC_BLOG_NARRATION_VOICE_HASH
+  ? await narrationDirectionPolicyHash()
+  : undefined;
 ---
 
 <Layout
@@ -21,6 +25,7 @@ const previewNarration = parsePreviewNarrationBase(
   <main
     class="container blog-page blog-archive"
     data-narration-preview-base={previewNarration?.href}
+    data-narration-policy={narrationPolicy}
     data-narration-release={import.meta.env.PUBLIC_BLOG_NARRATION_RELEASE}
     data-narration-voice={import.meta.env.PUBLIC_BLOG_NARRATION_VOICE_HASH}
   >

@@ -53,16 +53,14 @@ jobs:
           OBJECT_ACCESS_KEY_ID: ${{ secrets.BLOG_NARRATION_R2_ACCESS_KEY_ID }}
           OBJECT_SECRET_ACCESS_KEY: ${{ secrets.BLOG_NARRATION_R2_SECRET_ACCESS_KEY }}
           ELEVENLABS_API_KEY: ${{ github.event_name != 'workflow_dispatch' && secrets.ELEVENLABS_API_KEY || '' }}
-          VOICE_ID: ${{ vars.ELEVENLABS_MYVOICE_ID }}
-          VOICE_REVISION: ${{ vars.ELEVENLABS_MYVOICE_REVISION }}
         run: |
           if [ -z "$MANAGEMENT_TOKEN" ] || [ -z "$OBJECT_ACCESS_KEY_ID" ] || [ -z "$OBJECT_SECRET_ACCESS_KEY" ]; then
             echo "Narration storage credentials are not configured."
             if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then exit 1; fi
             exit 0
           fi
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && { [ -z "$ELEVENLABS_API_KEY" ] || [ -z "$VOICE_ID" ] || [ -z "$VOICE_REVISION" ]; }; then
-            echo "Narration voice settings are not configured."
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ -z "$ELEVENLABS_API_KEY" ]; then
+            echo "The narration API key is not configured."
             exit 0
           fi
           echo 'ready=true' >> "$GITHUB_OUTPUT"
@@ -107,8 +105,6 @@ jobs:
         run: bun --no-env-file --no-install apps/www/tools/recover-blog-narration.ts
         env:
           ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
-          ELEVENLABS_MYVOICE_ID: ${{ vars.ELEVENLABS_MYVOICE_ID }}
-          ELEVENLABS_MYVOICE_REVISION: ${{ vars.ELEVENLABS_MYVOICE_REVISION }}
           BLOG_NARRATION_R2_ACCOUNT_ID: ${{ vars.PRODUCTION_ACCOUNT_ID }}
           BLOG_NARRATION_R2_BUCKET: ${{ steps.storage.outputs.cache-bucket }}
           BLOG_NARRATION_R2_ACCESS_KEY_ID: ${{ secrets.BLOG_NARRATION_R2_ACCESS_KEY_ID }}
