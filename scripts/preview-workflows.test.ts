@@ -46,6 +46,37 @@ const localRuntimeFiles = (
   return [relative(root, path), ...dependencies];
 };
 
+const packageImports = (files: string[]): string[] =>
+  files.flatMap((file) =>
+    ts
+      .createSourceFile(
+        file,
+        readFileSync(resolve(root, file), 'utf8'),
+        ts.ScriptTarget.Latest,
+        true,
+      )
+      .statements.flatMap((statement) => {
+        if (
+          !(
+            ts.isImportDeclaration(statement) ||
+            ts.isExportDeclaration(statement)
+          ) ||
+          !statement.moduleSpecifier ||
+          !ts.isStringLiteral(statement.moduleSpecifier)
+        )
+          return [];
+        const typeOnly = ts.isImportDeclaration(statement)
+          ? statement.importClause?.isTypeOnly
+          : statement.isTypeOnly;
+        const specifier = statement.moduleSpecifier.text;
+        return typeOnly ||
+          specifier.startsWith('.') ||
+          specifier.startsWith('node:')
+          ? []
+          : [`${file}: ${specifier}`];
+      }),
+  );
+
 const approvalNoticeLookup =
   'select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- preview-approval-request -->")))';
 const step = (workflow: string, name: string) => {
@@ -534,6 +565,9 @@ describe('preview workflows', () => {
       ...localRuntimeFiles('scripts/preview-lifecycle.ts'),
       'scripts/preview-lifecycle.bunfig.toml',
     ];
+    expect(
+      packageImports(runtimeFiles.filter((file) => file.endsWith('.ts'))),
+    ).toEqual([]);
     for (const [name, command] of [
       ['Deploy demo preview', 'deploy-app demo'],
       ['Deploy remaining previews', 'finish-deployment'],
