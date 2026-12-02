@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   OSS_PREVIEW_STACKS,
   OSS_PREVIEW_STAGE_PATTERN,
-} from '../infra/platform/src/PreviewStateStoreContract.ts';
+} from './preview-state-store-contract.ts';
 
 /** JSON encoding transported by the state API, without reviving library markers. */
 export type WireValue =

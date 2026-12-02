@@ -1,10 +1,6 @@
 import { expect, test } from 'bun:test';
 
 import {
-  OSS_PREVIEW_STATE_STORE_WORKER,
-  PREVIEW_ISOLATION_WORKFLOW,
-} from '../infra/platform/src/PreviewStateStoreContract.ts';
-import {
   assertIsolationReceipt,
   assertIsolationRun,
   readCopyOrigin,
@@ -15,6 +11,10 @@ import {
   previewIsolationContext,
   type IsolationGithubRequest,
 } from './preview-state-isolation.ts';
+import {
+  OSS_PREVIEW_STATE_STORE_WORKER,
+  PREVIEW_ISOLATION_WORKFLOW,
+} from './preview-state-store-contract.ts';
 
 const sourceSha = 'b'.repeat(40);
 const controlSha = 'a'.repeat(40);

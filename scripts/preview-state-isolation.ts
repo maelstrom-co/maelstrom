@@ -1,6 +1,5 @@
 import { spawnSync } from 'node:child_process';
 
-import { OSS_PREVIEW_STATE_STORE_WORKER } from '../infra/platform/src/PreviewStateStoreContract.ts';
 import {
   assertCandidate,
   assertWritersPaused,
@@ -9,6 +8,7 @@ import {
   assertWorkspaceAlchemyVersion,
   assertPreviewStateStore,
 } from './alchemy-version.ts';
+import { OSS_PREVIEW_STATE_STORE_WORKER } from './preview-state-store-contract.ts';
 
 const repository = 'maelstrom-co/maelstrom';
 

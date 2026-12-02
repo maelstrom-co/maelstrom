@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 
-import { OSS_PREVIEW_STATE_STORE_WORKER } from '../infra/platform/src/PreviewStateStoreContract.ts';
 import { allowsPreviewStateRequest } from './preview-state-http-policy.ts';
+import { OSS_PREVIEW_STATE_STORE_WORKER } from './preview-state-store-contract.ts';
 
 const accountId = 'a'.repeat(32);
 const policy = {

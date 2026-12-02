@@ -1,8 +1,8 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { OSS_PREVIEW_STATE_STORE_WORKER } from '../infra/platform/src/PreviewStateStoreContract.ts';
 import type { IsolationCopyReceipt } from './preview-state-isolation-receipt.ts';
+import { OSS_PREVIEW_STATE_STORE_WORKER } from './preview-state-store-contract.ts';
 
 /** Adds a mutation ban to the isolation client's existing origin and path restrictions. */
 export function allowsPreviewRevalidationRequest(

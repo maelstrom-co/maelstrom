@@ -1,11 +1,11 @@
+import type { PreviewCopyProof } from './preview-state-copy.ts';
+import type { IsolationGithubRequest } from './preview-state-isolation.ts';
 import {
   OSS_PREVIEW_STATE_STORE_WORKER,
   OSS_PREVIEW_STACKS,
   OSS_PREVIEW_STAGE_PATTERN,
   PREVIEW_ISOLATION_WORKFLOW,
-} from '../infra/platform/src/PreviewStateStoreContract.ts';
-import type { PreviewCopyProof } from './preview-state-copy.ts';
-import type { IsolationGithubRequest } from './preview-state-isolation.ts';
+} from './preview-state-store-contract.ts';
 
 const repository = 'maelstrom-co/maelstrom';
 
