@@ -51,7 +51,6 @@
     },
     "namedInputs": {
       "externalValidationSources": [
-        "{workspaceRoot}/scripts/**/*",
         "{workspaceRoot}/apps/*/alchemy*.run.ts",
         "{workspaceRoot}/apps/*/infra/**/*",
         "{workspaceRoot}/apps/*/migrations/**/*",

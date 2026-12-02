@@ -120,6 +120,8 @@
           "{projectRoot}/tsconfig.alchemy.json",
           "{workspaceRoot}/infra/platform/src/**/*.ts",
           "{workspaceRoot}/infra/platform/*.json",
+          "{workspaceRoot}/scripts/preview-state-store-contract.ts",
+          "{workspaceRoot}/scripts/rate-limit-contract.ts",
           "{workspaceRoot}/package.json",
           "{workspaceRoot}/bun.lock"
         ]
