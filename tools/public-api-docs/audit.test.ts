@@ -40,24 +40,15 @@ async function write(path: string, contents: string): Promise<void> {
 }
 
 async function copyAuditCli(workspace: string): Promise<void> {
-  const [auditSource, discoverySource, workspacePackagesSource] =
-    await Promise.all([
-      readFile(join(import.meta.dir, 'audit.ts'), 'utf8'),
-      readFile(join(import.meta.dir, 'package-discovery.ts'), 'utf8'),
-      readFile(
-        join(import.meta.dir, '../../scripts/lib/workspace-packages.ts'),
-        'utf8',
-      ),
-    ]);
+  const [auditSource, discoverySource] = await Promise.all([
+    readFile(join(import.meta.dir, 'audit.ts'), 'utf8'),
+    readFile(join(import.meta.dir, 'package-discovery.ts'), 'utf8'),
+  ]);
   await Promise.all([
     write(join(workspace, 'tools/public-api-docs/audit.ts'), auditSource),
     write(
       join(workspace, 'tools/public-api-docs/package-discovery.ts'),
       discoverySource,
-    ),
-    write(
-      join(workspace, 'scripts/lib/workspace-packages.ts'),
-      workspacePackagesSource,
     ),
   ]);
 }

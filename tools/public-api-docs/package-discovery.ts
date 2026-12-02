@@ -1,4 +1,4 @@
-import { listPublishablePackages } from '../../scripts/lib/workspace-packages';
+import { listPublishablePackages } from '@maelstrom-co/scripts/lib/workspace-packages';
 
 export interface PublishablePackageManifest {
   name: string;
