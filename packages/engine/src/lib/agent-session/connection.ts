@@ -1,8 +1,6 @@
 import {
   AGENT_WIRE_VERSION,
   type AgentEvent,
-  type AgentUiAppliedInput,
-  type AgentUtteranceInput,
   type AssistantInjectionMessage,
   AssistantInjectionMessageSchema,
   type SessionHistoryEntry,
@@ -24,6 +22,7 @@ import {
   createOrderedEmitter,
   type OrderedEmitter,
 } from './ordered-emitter.js';
+import type { ScreenChangeAuthority } from './screen-change-authority.js';
 import {
   createScreenChangeQueue,
   type ScreenChangeQueue,
@@ -84,7 +83,8 @@ export interface OpenConnectionOptions {
  * One connection's ordered Agent Session event stream.
  *
  * Capacity is bounded per connection:
- * - At most 32 utterances are pending, including the one being planned or
+ * - Client-dispatched Chart requests require an idle UI-only connection. They preserve the supplied request and wait for acknowledgement even on a no-op. Uncertain application or timeout stops that connection and cancels queued work.
+ * - At most 32 runs are pending, including the one being planned or
  *   awaiting acknowledgement. A further utterance receives an `error` event
  *   with code `queue_full` and is not remembered, so it can be sent again.
  * - At most 4,096 input IDs are remembered, with no eviction, so a repeated
@@ -97,7 +97,7 @@ export interface OpenConnectionOptions {
  *   code `session_capacity`.
  * - Each UI change waits for acknowledgement for at most
  *   {@link OpenConnectionOptions.acknowledgementTimeoutMs}, 30 seconds by
- *   default. On the UI-only route a timeout fails only that run and the
+ *   default. For a UI-only utterance a timeout fails only that run and the
  *   next queued utterance is planned. On an agent connection a timeout of a
  *   `change_screen` change answers the goals that depend on it `unknown`,
  *   leaves a goal with a clarification verdict at `needs_clarification`, and
@@ -109,7 +109,7 @@ export interface OpenConnectionOptions {
  */
 export interface AgentConnection {
   /**
-   * Accepts untrusted input. An utterance resolves when its run finishes, on
+   * Accepts untrusted input. An accepted planning input resolves when its run finishes, on
    * either route. A UI change keeps it pending until `ui_applied` or the
    * acknowledgement timeout, and a UI-only run with no change finishes once
    * its plan settled. Sends queued behind earlier work can also remain
@@ -208,6 +208,25 @@ export function createAgentConnection(
       'acknowledgementTimeoutMs must be a positive timer duration.',
     );
   const controller = new AbortController();
+  const factory = agent?.screenChangeAuthority;
+  let authority: ScreenChangeAuthority | undefined;
+  if (factory) {
+    try {
+      authority = factory({
+        user: options.user,
+        token: options.token,
+        sessionId: options.sessionId,
+        signal: controller.signal,
+      });
+      if (typeof authority?.prepare !== 'function')
+        throw new Error(
+          'Screen Change authority did not resolve this connection.',
+        );
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+  }
   const events = createOrderedEmitter<AgentEvent>({
     onDeliver: (event) =>
       logger.debug(
@@ -215,7 +234,7 @@ export function createAgentConnection(
         eventLogData(options.sessionId, event),
       ),
   });
-  const admission = createInputAdmission();
+  const admission = createInputAdmission(agent === undefined);
   const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
   const wallClock = options.wallClock ?? Date.now;
   const transcript = createTranscript({ maxChars: TRANSCRIPT_MAX_CHARS });
@@ -233,6 +252,7 @@ export function createAgentConnection(
   );
   const screenChanges = createScreenChangeQueue({
     planner,
+    authority,
     events,
     diagnostics,
     recordScreenNote: (runId, turnId, text) =>
@@ -243,7 +263,7 @@ export function createAgentConnection(
     scheduleTimeout,
     acknowledgementTimeoutMs,
   });
-  const runs: UtteranceRoute =
+  const runs =
     agent === undefined
       ? createUiOnlyRuns({
           screenChanges,
@@ -299,7 +319,12 @@ export function createAgentConnection(
     },
     async send(raw) {
       if (controller.signal.aborted) return;
-      const admitted = admission.admit(raw, runs.pendingRuns());
+      const admitted = admission.admit(raw, () => ({
+        closed: controller.signal.aborted,
+        pendingInputs: runs.pendingRuns(),
+        stopped: 'isStopped' in runs && runs.isStopped(),
+      }));
+      if (admitted.kind === 'closed' || controller.signal.aborted) return;
       switch (admitted.kind) {
         case 'rejected': {
           const { code, inputId } = admitted.event;
@@ -319,8 +344,11 @@ export function createAgentConnection(
         case 'acknowledgement':
           runs.acknowledge(admitted.input);
           return;
-        case 'utterance':
-          await runs.enqueue(admitted.input);
+        case 'run':
+          if (admitted.input.type === 'utterance')
+            await runs.enqueue(admitted.input);
+          else if ('enqueueChart' in runs)
+            await runs.enqueueChart(admitted.input);
           return;
         default:
           assertNever(admitted, 'agent input admission');
@@ -368,13 +396,6 @@ function createAgentRoute({
     transcript,
     toolResults: createToolResultStore(),
   });
-}
-
-interface UtteranceRoute {
-  pendingRuns(): number;
-  enqueue(input: AgentUtteranceInput): Promise<void>;
-  acknowledge(input: AgentUiAppliedInput): void;
-  close(): void;
 }
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;

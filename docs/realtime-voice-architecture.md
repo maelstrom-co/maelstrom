@@ -248,15 +248,7 @@ instead and answer from the settled Agent Run state that
 bounded FIFO. A finished run with the `ui_only` disposition finishes after the
 client acknowledged its change, or with no change when the plan changed
 nothing, so its answer carries the screen summary and counts as confirmed.
-A `ui_only` run whose plan changed nothing while an earlier change was never
-acknowledged finishes with `screenUnconfirmed`, because the screen may not
-show what it planned on. It answers with the reply only and stays
-unconfirmed, like the other finished runs below. A `ui_only` run whose change failed or was not acknowledged, its partial
-clarification change included, ends as a failed run (for example with
-`ui_ack_timeout`, which ends only that run), so the answer is a failure with
-the error text and never describes the screen. A finished `ui_only` run that
-still carries a change error, such as a refused `ui_applied` before a valid
-one, answers the same way. Other finished
+A no-op utterance with `screenUnconfirmed` answers with the reply only. A refused Layout answers as failed. A partial application or an acknowledgement timeout answers as unconfirmed, because the write may have run. A run cancelled before execution reports cancellation. Recovery never automatically repeats an uncertain write. Other finished
 runs answer with the reply only and stay unconfirmed, because their UI changes
 can still be applying. An ignored input is answered as not acted on, a lost
 input as unconfirmed and never replayed.
