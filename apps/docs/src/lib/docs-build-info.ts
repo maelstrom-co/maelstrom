@@ -1,8 +1,9 @@
-import client from '../../../../packages/client/package.json';
-import connectors from '../../../../packages/connectors/package.json';
-import engine from '../../../../packages/engine/package.json';
-import protocol from '../../../../packages/protocol/package.json';
-import react from '../../../../packages/react/package.json';
+import client from '@maelstrom-co/client/package.json';
+import connectors from '@maelstrom-co/connectors/package.json';
+import engine from '@maelstrom-co/engine/package.json';
+import protocol from '@maelstrom-co/protocol/package.json';
+import react from '@maelstrom-co/react/package.json';
+
 import { resolveDocsSourceRef } from './docs-source-links';
 
 export const docsSourceRef = resolveDocsSourceRef(process.env);
