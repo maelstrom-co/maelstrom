@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 
-import { judgeFromGrader } from '../../packages/evals/src/core/judge-result.ts';
-import { prepareEvaluationPublication } from '../../packages/evals/src/core/publication.ts';
+import { judgeFromGrader } from '@maelstrom-co/evals/core/judge-result';
+import { prepareEvaluationPublication } from '@maelstrom-co/evals/core/publication';
+
 import { defaultDatasetName, mapLangfuseV3DatasetItem } from './dataset.ts';
 import { importFullPlannerRun } from './full-planner-run.ts';
 import { mapLangfuseV3Publication } from './mapping.ts';

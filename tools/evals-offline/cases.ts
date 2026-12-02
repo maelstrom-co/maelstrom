@@ -15,11 +15,11 @@ import {
   type LoadedCase,
   parseOfflineCase,
   validateLoadedCase,
-} from '../../packages/evals/src/adapters/offline-case.js';
+} from '@maelstrom-co/evals/adapters/offline-case';
 import {
   evalCaseIndexSchema,
   evalFixtureSchema,
-} from '../../packages/evals/src/core/case-schema.js';
+} from '@maelstrom-co/evals/core/case-schema';
 
 /** Explicit file index only; no recursive discovery or imports selected by case contents. */
 export function loadOfflineCases(

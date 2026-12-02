@@ -4,8 +4,9 @@ import {
   type WeatherDelayedActionResponse,
   type WeatherDelayedActionState,
   weatherDelayedActionDataSchema,
-} from '../../packages/evals/src/adapters/legacy-weather-delayed-action.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-weather-delayed-action';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import {
   legacyWeatherDelayedAction,

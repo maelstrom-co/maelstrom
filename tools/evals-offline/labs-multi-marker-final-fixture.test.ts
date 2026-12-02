@@ -5,8 +5,9 @@ import {
   labsMultiMarkerFinalDataSchema,
   labsMultiMarkerFinalExpectationsSchema,
   labsMultiMarkerFinalResponseSchema,
-} from '../../packages/evals/src/adapters/legacy-labs-multi-marker-final.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-labs-multi-marker-final';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import {
   type LabsMultiMarkerFinalTurn,

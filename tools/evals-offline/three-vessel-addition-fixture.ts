@@ -6,8 +6,8 @@ import {
   threeVesselAdditionDataSchema,
   threeVesselAdditionExpectationsSchema,
   threeVesselAdditionInputsSchema,
-} from '../../packages/evals/src/adapters/three-vessel-addition.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/three-vessel-addition';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 /** Copies independent scripted observations through the shared lifecycle; no Engine or handlers execute. */
 export function threeVesselAddition(

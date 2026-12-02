@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 
-import { normalizeJudgeResult } from '../../packages/evals/src/core/judge-result.ts';
-import type { EvaluationPublication } from '../../packages/evals/src/core/publication.js';
+import { normalizeJudgeResult } from '@maelstrom-co/evals/core/judge-result';
+import type { EvaluationPublication } from '@maelstrom-co/evals/core/publication';
+
 import { mapLangfuseV3Publication } from './mapping.ts';
 import type { LangfuseV3Config } from './sink.js';
 

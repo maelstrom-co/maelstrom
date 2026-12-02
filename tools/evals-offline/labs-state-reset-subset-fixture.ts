@@ -8,12 +8,12 @@ import {
   labsStateResetSubsetExpectationsSchema,
   labsStateResetSubsetInputsSchema,
   labsStateResetSubsetObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-labs-state-reset-subset.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-labs-state-reset-subset';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** Two-turn synthetic evidence; no third-turn marker behavior. */
 export type LabsStateResetSubsetTurn = SessionTurn<

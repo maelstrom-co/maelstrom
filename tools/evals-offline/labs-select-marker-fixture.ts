@@ -9,12 +9,12 @@ import {
   labsSelectMarkerExpectationsSchema,
   labsSelectMarkerInputsSchema,
   labsSelectMarkerObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-labs-select-marker.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-labs-select-marker';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** Session evidence; retained layouts do not establish retained marker selection. */
 export type LabsSelectMarkerTurn = SessionTurn<

@@ -4,8 +4,9 @@ import {
   type ConstraintResponse,
   constraintDataSchema,
   constraintResponseSchema,
-} from '../../packages/evals/src/adapters/legacy-response-constraint.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-response-constraint';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import {
   legacyResponseConstraint,

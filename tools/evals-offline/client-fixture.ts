@@ -1,13 +1,10 @@
 import { spyOn } from 'bun:test';
 
-import {
-  type EngineConnector,
-  Orchestrator,
-} from '../../packages/client/src/index.js';
+import { type EngineConnector, Orchestrator } from '@maelstrom-co/client';
 import type {
   EvaluationAdapter,
   Verdict,
-} from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   ActionName,
   defineVessel,
@@ -16,7 +13,7 @@ import {
   ok,
   VariantName,
   VesselId,
-} from '../../packages/protocol/src/index.js';
+} from '@maelstrom-co/protocol';
 
 interface Effect {
   readonly action: string;

@@ -9,12 +9,12 @@ import {
   weatherDelayedActionExpectationsSchema,
   weatherDelayedActionInputsSchema,
   weatherDelayedActionObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-weather-delayed-action.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-weather-delayed-action';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** Complete per-turn evidence, including the state retained after the final turn. */
 export type WeatherDelayedActionTurn = SessionTurn<
