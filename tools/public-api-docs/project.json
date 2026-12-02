@@ -1,0 +1,23 @@
+{
+  "name": "public-api-docs",
+  "tags": ["type:tool"],
+  "projectType": "library",
+  "targets": {
+    "test": {
+      "command": "bun test tools/public-api-docs",
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/packages/client/**/*",
+        "{workspaceRoot}/packages/connectors/**/*",
+        "{workspaceRoot}/packages/protocol/**/*",
+        "{workspaceRoot}/packages/react/**/*",
+        "{workspaceRoot}/apps/docs/package.json",
+        "toolchain"
+      ]
+    },
+    "typecheck": {
+      "command": "tsc -p tools/public-api-docs/tsconfig.json --noEmit"
+    }
+  }
+}
