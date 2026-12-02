@@ -8,5 +8,10 @@
     "tsBuildInfoFile": "dist/tsconfig.lib.tsbuildinfo",
     "types": ["bun"]
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  "nx": {
+    "sync": {
+      "ignoredDependencies": ["@maelstrom-co/scripts"]
+    }
+  }
 }

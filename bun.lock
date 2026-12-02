@@ -570,6 +570,10 @@
         "@tanstack/ai",
       ],
     },
+    "scripts": {
+      "name": "@maelstrom-co/scripts",
+      "version": "0.0.0",
+    },
     "tools/astro-plugin": {
       "name": "@maelstrom-co/astro-plugin",
       "version": "0.0.1",
@@ -1398,6 +1402,8 @@
     "@maelstrom-co/realtime-protocol": ["@maelstrom-co/realtime-protocol@workspace:packages/realtime-protocol"],
 
     "@maelstrom-co/realtime-vad": ["@maelstrom-co/realtime-vad@workspace:packages/realtime-vad"],
+
+    "@maelstrom-co/scripts": ["@maelstrom-co/scripts@workspace:scripts"],
 
     "@maelstrom-co/telemetry": ["@maelstrom-co/telemetry@workspace:packages/telemetry"],
 

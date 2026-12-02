@@ -113,6 +113,7 @@
     "apps/*",
     "infra/*",
     "packages/*",
+    "scripts",
     "tools/*"
   ],
   "nx": {
@@ -121,29 +122,21 @@
       "typecheck": {
         "executor": "nx:run-commands",
         "options": {
-          "parallel": false,
-          "commands": [
-            "tsc -p scripts/tsconfig.json",
-            "tsc -p .github/actions/dco-check/tsconfig.json"
-          ]
+          "command": "tsc -p .github/actions/dco-check/tsconfig.json"
         }
       },
       "test": {
         "executor": "nx:run-commands",
+        "dependsOn": [],
         "metadata": {
-          "description": "Runs the root `scripts/` suite and the `.github/actions/` suites",
+          "description": "Runs the `.github/actions/` suites",
           "//": "The action suite is re-rooted with --cwd, not filtered: bun's test scanner skips dot-directories, so `bun test .github/actions` matches zero files and errors out (\"did not match any test files\", exit 1) instead of running the suite — even with --passWithNoTests=true."
         },
         "options": {
-          "parallel": false,
-          "commands": [
-            "bun test scripts",
-            "bun test --cwd .github/actions"
-          ]
+          "command": "bun test --cwd .github/actions"
         },
         "inputs": [
           "{workspaceRoot}/**/*",
-          "{workspaceRoot}/apps/docs/src/lib/docs-snapshot-target.ts",
           "^default",
           "toolchain"
         ]
@@ -226,7 +219,6 @@
         "cache": true,
         "options": {
           "lintFilePatterns": [
-            "scripts",
             ".github",
             "tools",
             "vitest.config.ts"
@@ -240,7 +232,6 @@
           ]
         },
         "inputs": [
-          "{workspaceRoot}/scripts/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,astro}",
           "{workspaceRoot}/.github/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,astro}",
           "{workspaceRoot}/tools/**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,astro}",
           "!{workspaceRoot}/tools/astro-plugin/**/*",
