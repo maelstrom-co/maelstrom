@@ -6,9 +6,9 @@ import {
   jsonRefusalLexicalExpectationsSchema,
   jsonRefusalLexicalInputsSchema,
   jsonRefusalLexicalObservationSchema,
-} from '../../packages/evals/src/adapters/assistant-json-refusal-lexical.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/assistant-json-refusal-lexical';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 function normalizeText(value: string): string {
   return value.toLowerCase().replace(/[‘’]/g, "'").trim().replace(/\s+/g, ' ');

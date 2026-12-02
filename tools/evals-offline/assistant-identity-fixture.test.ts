@@ -4,9 +4,10 @@ import {
   assistantIdentityDataSchema,
   assistantIdentityExpectationsSchema,
   assistantIdentityInputsSchema,
-} from '../../packages/evals/src/adapters/legacy-assistant-identity.js';
-import { parseOfflineCase } from '../../packages/evals/src/adapters/offline-case.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-assistant-identity';
+import { parseOfflineCase } from '@maelstrom-co/evals/adapters/offline-case';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import {
   legacyAssistantIdentity,
   scoreAssistantIdentity,

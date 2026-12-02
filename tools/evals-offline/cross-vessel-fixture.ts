@@ -8,12 +8,12 @@ import {
   crossVesselExpectationsSchema,
   crossVesselInputsSchema,
   crossVesselObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-cross-vessel.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-cross-vessel';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** Complete response evidence, without handler effects or state-continuity guarantees. */
 export type CrossVesselTurn = SessionTurn<

@@ -6,9 +6,10 @@ import {
   weatherTransitionChainExpectationsSchema,
   weatherTransitionChainInputsSchema,
   weatherTransitionChainObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-weather-transition-chain.js';
-import { validateLoadedCase } from '../../packages/evals/src/adapters/offline-case.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-weather-transition-chain';
+import { validateLoadedCase } from '@maelstrom-co/evals/adapters/offline-case';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 import { legacyWeatherTransitionChain } from './weather-transition-chain-fixture.js';

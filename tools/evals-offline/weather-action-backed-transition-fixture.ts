@@ -9,9 +9,9 @@ import {
   weatherActionBackedExpectationsSchema,
   weatherActionBackedInputsSchema,
   weatherActionBackedObservationSchema,
-} from '../../packages/evals/src/adapters/weather-action-backed-transition.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/weather-action-backed-transition';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 /** Checks complete independent evidence before the shared D39 response predicate. */
 export function scoreWeatherActionBackedTransition(turns: unknown): Verdict {

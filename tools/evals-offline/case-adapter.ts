@@ -1,25 +1,25 @@
-import { jsonRefusalLexicalDataSchema } from '../../packages/evals/src/adapters/assistant-json-refusal-lexical.js';
-import { labsOptionalEnumDataSchema } from '../../packages/evals/src/adapters/labs-state-reset-optional-enum.js';
-import { labsStateResetSyntheticDataSchema } from '../../packages/evals/src/adapters/labs-state-reset-synthetic.js';
-import { assistantIdentityDataSchema } from '../../packages/evals/src/adapters/legacy-assistant-identity.js';
-import { assistantTextDataSchema } from '../../packages/evals/src/adapters/legacy-assistant-text.js';
-import { calendarWeekNavDataSchema } from '../../packages/evals/src/adapters/legacy-calendar-week-nav.js';
-import { crossVesselDataSchema } from '../../packages/evals/src/adapters/legacy-cross-vessel.js';
-import { gridNoOverlapDataSchema } from '../../packages/evals/src/adapters/legacy-grid-no-overlap.js';
-import { historyAssistantInjectionDataSchema } from '../../packages/evals/src/adapters/legacy-history-assistant-injection.js';
-import { labsMultiMarkerFinalDataSchema } from '../../packages/evals/src/adapters/legacy-labs-multi-marker-final.js';
-import { labsSelectMarkerDataSchema } from '../../packages/evals/src/adapters/legacy-labs-select-marker.js';
-import { labsStateResetSubsetDataSchema } from '../../packages/evals/src/adapters/legacy-labs-state-reset-subset.js';
-import { multivesselAddDataSchema } from '../../packages/evals/src/adapters/legacy-multivessel-add-instance.js';
-import { noDualTargetPlanDataSchema } from '../../packages/evals/src/adapters/legacy-no-dual-target-plan.js';
-import { constraintDataSchema } from '../../packages/evals/src/adapters/legacy-response-constraint.js';
-import { targetDisambiguationDataSchema } from '../../packages/evals/src/adapters/legacy-target-disambiguation.js';
-import { tilingAddDataSchema } from '../../packages/evals/src/adapters/legacy-tiling-add-vessel.js';
-import { tilingTreeDataSchema } from '../../packages/evals/src/adapters/legacy-tiling-tree-validity.js';
-import { transitionDataSchema } from '../../packages/evals/src/adapters/legacy-vessel-transition.js';
-import { weatherDelayedActionDataSchema } from '../../packages/evals/src/adapters/legacy-weather-delayed-action.js';
-import { weatherReuseDataSchema } from '../../packages/evals/src/adapters/legacy-weather-reuse.js';
-import { weatherTransitionChainDataSchema } from '../../packages/evals/src/adapters/legacy-weather-transition-chain.js';
+import { jsonRefusalLexicalDataSchema } from '@maelstrom-co/evals/adapters/assistant-json-refusal-lexical';
+import { labsOptionalEnumDataSchema } from '@maelstrom-co/evals/adapters/labs-state-reset-optional-enum';
+import { labsStateResetSyntheticDataSchema } from '@maelstrom-co/evals/adapters/labs-state-reset-synthetic';
+import { assistantIdentityDataSchema } from '@maelstrom-co/evals/adapters/legacy-assistant-identity';
+import { assistantTextDataSchema } from '@maelstrom-co/evals/adapters/legacy-assistant-text';
+import { calendarWeekNavDataSchema } from '@maelstrom-co/evals/adapters/legacy-calendar-week-nav';
+import { crossVesselDataSchema } from '@maelstrom-co/evals/adapters/legacy-cross-vessel';
+import { gridNoOverlapDataSchema } from '@maelstrom-co/evals/adapters/legacy-grid-no-overlap';
+import { historyAssistantInjectionDataSchema } from '@maelstrom-co/evals/adapters/legacy-history-assistant-injection';
+import { labsMultiMarkerFinalDataSchema } from '@maelstrom-co/evals/adapters/legacy-labs-multi-marker-final';
+import { labsSelectMarkerDataSchema } from '@maelstrom-co/evals/adapters/legacy-labs-select-marker';
+import { labsStateResetSubsetDataSchema } from '@maelstrom-co/evals/adapters/legacy-labs-state-reset-subset';
+import { multivesselAddDataSchema } from '@maelstrom-co/evals/adapters/legacy-multivessel-add-instance';
+import { noDualTargetPlanDataSchema } from '@maelstrom-co/evals/adapters/legacy-no-dual-target-plan';
+import { constraintDataSchema } from '@maelstrom-co/evals/adapters/legacy-response-constraint';
+import { targetDisambiguationDataSchema } from '@maelstrom-co/evals/adapters/legacy-target-disambiguation';
+import { tilingAddDataSchema } from '@maelstrom-co/evals/adapters/legacy-tiling-add-vessel';
+import { tilingTreeDataSchema } from '@maelstrom-co/evals/adapters/legacy-tiling-tree-validity';
+import { transitionDataSchema } from '@maelstrom-co/evals/adapters/legacy-vessel-transition';
+import { weatherDelayedActionDataSchema } from '@maelstrom-co/evals/adapters/legacy-weather-delayed-action';
+import { weatherReuseDataSchema } from '@maelstrom-co/evals/adapters/legacy-weather-reuse';
+import { weatherTransitionChainDataSchema } from '@maelstrom-co/evals/adapters/legacy-weather-transition-chain';
 import {
   clientData,
   getScenario,
@@ -28,16 +28,17 @@ import {
   routeData,
   validateLoadedCase,
   weatherData,
-} from '../../packages/evals/src/adapters/offline-case.js';
-import { scriptedCandidateDataSchema } from '../../packages/evals/src/adapters/scripted-candidate.js';
-import { threeVesselAdditionDataSchema } from '../../packages/evals/src/adapters/three-vessel-addition.js';
-import { weatherActionBackedDataSchema } from '../../packages/evals/src/adapters/weather-action-backed-transition.js';
-import { judgeNotRun } from '../../packages/evals/src/core/judge-result.js';
-import { judgeEvidence } from '../../packages/evals/src/core/judge.js';
-import { plannerScenarioFromCase } from '../../packages/evals/src/core/planner-case.js';
-import type { ReplaySource } from '../../packages/evals/src/core/replay.js';
-import type { EvalOptions } from '../../packages/evals/src/core/run.js';
-import type { EvaluationAdapter } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/offline-case';
+import { scriptedCandidateDataSchema } from '@maelstrom-co/evals/adapters/scripted-candidate';
+import { threeVesselAdditionDataSchema } from '@maelstrom-co/evals/adapters/three-vessel-addition';
+import { weatherActionBackedDataSchema } from '@maelstrom-co/evals/adapters/weather-action-backed-transition';
+import { judgeEvidence } from '@maelstrom-co/evals/core/judge';
+import { judgeNotRun } from '@maelstrom-co/evals/core/judge-result';
+import { plannerScenarioFromCase } from '@maelstrom-co/evals/core/planner-case';
+import type { ReplaySource } from '@maelstrom-co/evals/core/replay';
+import type { EvalOptions } from '@maelstrom-co/evals/core/run';
+import type { EvaluationAdapter } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { legacyAssistantIdentity } from './assistant-identity-fixture.js';
 import { assistantJsonRefusalLexical } from './assistant-json-refusal-lexical-fixture.js';
 import { legacyAssistantText } from './assistant-text-fixture.js';

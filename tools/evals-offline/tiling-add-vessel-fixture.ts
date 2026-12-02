@@ -9,12 +9,12 @@ import {
   tilingAddExpectationsSchema,
   tilingAddInputsSchema,
   tilingAddObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-tiling-add-vessel.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-tiling-add-vessel';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** One complete synthetic addition, not client creation or rendering evidence. */
 export type TilingAddTurn = SessionTurn<

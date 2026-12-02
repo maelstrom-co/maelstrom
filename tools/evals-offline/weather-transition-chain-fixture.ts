@@ -10,9 +10,9 @@ import {
   weatherTransitionChainExpectationsSchema,
   weatherTransitionChainInputsSchema,
   weatherTransitionChainObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-weather-transition-chain.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/legacy-weather-transition-chain';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 /** Exact planned navigation and membership continuity, not Engine or handler execution. */
 export function scoreWeatherTransitionChain(
