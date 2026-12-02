@@ -35,6 +35,13 @@ export type AgentRunOutcome = {
   readonly reason: AgentFinishReason;
   /** Cost counters for the run. */
   readonly metrics: Readonly<AgentRunMetrics>;
+  /**
+   * Present and `true` only on a finished `ui_only` run whose plan changed
+   * nothing while the screen was unconfirmed, because an earlier change was
+   * never acknowledged. The reply holds, but the screen is not known to match
+   * it.
+   */
+  readonly screenUnconfirmed?: true;
 };
 
 /**
@@ -482,6 +489,9 @@ export function reduceAgentRuns(
         const outcome: AgentRunOutcome = {
           reason: event.reason,
           metrics: event.metrics,
+          ...(event.ok && event.screenUnconfirmed === true
+            ? { screenUnconfirmed: true }
+            : {}),
         };
         const base = {
           ...baseOf(run),

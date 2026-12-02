@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { TASKLANE_GREETING } from '../lib/demo-greeting-tts';
-import { registerDemoVoice } from '../lib/demo-voice';
 import { diagnosticCapture } from '../lib/diagnostic-capture';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
 import { TASKLANE_VOICE_PROVIDERS } from './voice-providers';
@@ -59,7 +58,7 @@ vi.mock('../shop/maelstrom', () => {
 });
 
 const { TASKLANE_OPENING_INSTRUCTIONS } = await import('./maelstrom');
-const { tasklaneRequestActivity } = await import('./request-activity');
+const { tasklaneRequestReferences } = await import('./request-references');
 const { tasklaneSettleSignal } = await import('./settle-signal');
 const { tasklaneInstanceLifetime } = await import('./instance-lifetime');
 
@@ -75,13 +74,14 @@ describe('Tasklane instance', () => {
       'team-load',
       'triage-inbox',
       'project-pulse',
+      'flexible-table',
     ]);
   });
 
-  it('installs realtime, request activity, the settle signal, Instance lifetime, its own telemetry, then devtools', () => {
+  it('installs realtime, request references, the settle signal, Instance lifetime, its own telemetry, then devtools', () => {
     expect(state.installedExtensions).toEqual([
       state.realtimeExtension,
-      tasklaneRequestActivity,
+      tasklaneRequestReferences,
       tasklaneSettleSignal,
       tasklaneInstanceLifetime,
       state.telemetryOwner.extension,
@@ -97,7 +97,7 @@ describe('Tasklane instance', () => {
     const [options] = state.realtimeOptions;
     expect(options?.providers).toBe(TASKLANE_VOICE_PROVIDERS);
     expect(TASKLANE_VOICE_PROVIDERS).toEqual(['live', 'realtime']);
-    expect(options?.onSession).toBe(registerDemoVoice);
+    expect(options).not.toHaveProperty('onSession');
     expect(options).not.toHaveProperty('greeting');
     expect(options).not.toHaveProperty('generatedOpening');
   });
@@ -112,6 +112,31 @@ describe('Tasklane instance', () => {
     });
     expect(TASKLANE_OPENING_INSTRUCTIONS).toContain('Tasklane');
     expect(TASKLANE_OPENING_INSTRUCTIONS).toContain('Maelstrom');
+    expect(TASKLANE_OPENING_INSTRUCTIONS).toMatch(/^Greet in English,/);
+    expect(TASKLANE_OPENING_INSTRUCTIONS).toContain(
+      "After that, follow the user's language.",
+    );
+    expect(TASKLANE_OPENING_INSTRUCTIONS).not.toMatch(/^In English/);
+  });
+
+  it('keeps the Live opening within the 500-byte limit including the fixed prefix', () => {
+    const livePrefix =
+      "Greet immediately without waiting for the caller, then pause and listen. Follow the application's language and introduction instructions: ";
+    expect(
+      new TextEncoder().encode(livePrefix + TASKLANE_OPENING_INSTRUCTIONS)
+        .length,
+    ).toBeLessThanOrEqual(500);
+  });
+
+  it('offers both data actions and screen changes in the opening and the greeting', () => {
+    expect(TASKLANE_OPENING_INSTRUCTIONS).toBe(
+      "Greet in English, briefly introducing yourself as Tasklane, powered by Maelstrom, and offer to turn the feedback into tasks. Mention that the user can also change the screen, for example by asking to show team load. After that, follow the user's language.",
+    );
+    for (const text of [TASKLANE_OPENING_INSTRUCTIONS, TASKLANE_GREETING]) {
+      expect(text).toContain('feedback into tasks');
+      expect(text).toContain('change the screen');
+      expect(text).toContain('team load');
+    }
   });
 
   it('starts on GPT-Live when the stored choice is LiveKit', () => {

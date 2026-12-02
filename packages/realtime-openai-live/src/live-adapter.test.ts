@@ -1809,3 +1809,181 @@ for (const endVoice of [false, true]) {
       });
   });
 }
+
+test('turnControl starts automatic and switches turn mode both ways mid-session', async () => {
+  const h = await harness({}, { thinkingFallbackMs: 5_000 });
+  expect(h.session.turnMode).toBe('automatic');
+  expect(h.session.turnControl).toBe(h.adapter.turnControl);
+  expect(h.session.turnControl?.setTurnMode).toBeDefined();
+
+  await h.session.turnControl?.startTurn();
+  expect(h.session.state).toBe('connected');
+
+  await h.session.turnControl?.setTurnMode?.('manual');
+  expect(h.session.turnMode).toBe('manual');
+
+  await h.session.turnControl?.startTurn();
+  expect(h.session.state).toBe('listening');
+
+  await h.session.turnControl?.setTurnMode?.('automatic');
+  expect(h.session.turnMode).toBe('automatic');
+  expect(h.session.state).toBe('connected');
+  expect(h.session.turnControl).toBe(h.adapter.turnControl);
+  expect(h.peers).toHaveLength(1);
+
+  await h.session.disconnect();
+  expect(h.adapter.turnControl).toBeUndefined();
+});
+
+test('manualTurns exposes turnControl before manual turn_mode, ends a press without forcing a reply, and falls back from thinking', async () => {
+  const h = await harness({}, { manualTurns: true, thinkingFallbackMs: 50 });
+  expect(h.adapter.turnControl).toBeDefined();
+  expect(h.session.turnMode).toBe('manual');
+  expect(h.session.turnControl).toBe(h.adapter.turnControl);
+
+  const states: string[] = [];
+  h.session.on('state', (state) => states.push(state));
+
+  await h.session.turnControl?.startTurn();
+  expect(h.session.state).toBe('listening');
+
+  await h.session.turnControl?.endTurn();
+  expect(h.session.state).toBe('thinking');
+  // Release does not force a provider reply.
+  expect(h.channel.continues()).toHaveLength(0);
+
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(h.session.state).toBe('connected');
+  expect(states).toEqual(['listening', 'thinking', 'connected']);
+
+  await h.session.disconnect();
+  expect(h.adapter.turnControl).toBeUndefined();
+
+  const turnControlAtManualEvent: boolean[] = [];
+  h.adapter.on((event) => {
+    if (event.type === 'turn_mode' && event.mode === 'manual') {
+      turnControlAtManualEvent.push(h.adapter.turnControl !== undefined);
+    }
+  });
+  await h.connect();
+  expect(turnControlAtManualEvent).toEqual([true]);
+});
+
+test('manualTurns resolves thinking on output transcript and clears turnControl on mid-press disconnect', async () => {
+  const h = await harness({}, { manualTurns: true, thinkingFallbackMs: 5_000 });
+  const micTrack = h.adapter.getAudioStreams().mic?.getAudioTracks()[0];
+
+  await h.session.turnControl?.startTurn();
+  await h.session.turnControl?.endTurn();
+  expect(h.session.state).toBe('thinking');
+
+  h.channel.event('session.output_transcript.delta', {
+    delta: 'Sure',
+    start_ms: 0,
+    end_ms: 100,
+  });
+  expect(h.session.state).toBe('connected');
+
+  await h.session.turnControl?.startTurn();
+  expect(micTrack?.enabled).toBe(true);
+  await h.session.disconnect();
+  expect(micTrack?.enabled).toBe(true);
+  expect(h.adapter.turnControl).toBeUndefined();
+  expect(h.session.turnControl).toBeUndefined();
+});
+
+test('session mute and manual turns gate the microphone independently: a muted press stays closed until unmuted and unmuting after release does not open it', async () => {
+  const h = await harness({}, { manualTurns: true, thinkingFallbackMs: 5_000 });
+  const micTrack = h.adapter.getAudioStreams().mic?.getAudioTracks()[0];
+  expect(micTrack?.enabled).toBe(false);
+
+  await h.session.turnControl?.startTurn();
+  expect(micTrack?.enabled).toBe(true);
+
+  h.session.setInputMuted(true);
+  expect(micTrack?.enabled).toBe(false);
+  expect(h.session.observations.getSnapshot().media.microphone).toBe(
+    'inactive',
+  );
+
+  await h.session.turnControl?.endTurn();
+  h.session.setInputMuted(false);
+  expect(micTrack?.enabled).toBe(false);
+  expect(h.session.observations.getSnapshot().media.microphone).toBe(
+    'inactive',
+  );
+
+  await h.session.turnControl?.startTurn();
+  expect(micTrack?.enabled).toBe(true);
+  await h.session.turnControl?.endTurn();
+
+  h.session.setInputMuted(true);
+  await h.session.turnControl?.startTurn();
+  expect(micTrack?.enabled).toBe(false);
+  h.session.setInputMuted(false);
+  expect(micTrack?.enabled).toBe(true);
+  expect(h.session.observations.getSnapshot().media.microphone).toBe('active');
+
+  await h.session.turnControl?.endTurn();
+  expect(micTrack?.enabled).toBe(false);
+});
+
+test('a connect that fails before the transport starts drops a retained mute request', async () => {
+  const h = await harness();
+  await h.session.disconnect();
+
+  h.adapter.inputControl.setInputEnabled(false);
+  await expect(
+    h.adapter.connect({
+      tools: [],
+      instructions: 'test',
+      getRecoveryContext: () => {
+        throw new Error('recovery unavailable');
+      },
+    }),
+  ).rejects.toThrow('recovery unavailable');
+
+  await h.connect();
+  expect(h.session.inputMuted).toBe(false);
+  const micTracks = h.adapter.getAudioStreams().mic?.getAudioTracks() ?? [];
+  expect(micTracks.length).toBeGreaterThan(0);
+  expect(micTracks.every((track) => track.enabled)).toBe(true);
+});
+
+test('muting via inputControl mid-delegation disables mic tracks while keeping the pending batch and continuation alive', async () => {
+  const pending = deferred<{ userMessage?: string }>();
+  const h = await harness({
+    submitIntent: () => pending.promise,
+  });
+
+  h.channel.begin();
+  h.channel.call('mid-mute');
+  h.channel.done();
+  await tick();
+
+  h.session.setInputMuted(true);
+  expect(h.session.inputMuted).toBe(true);
+  expect(h.session.observations.getSnapshot().media.microphone).toBe(
+    'inactive',
+  );
+  const micTracks = h.adapter.getAudioStreams().mic?.getAudioTracks() ?? [];
+  expect(micTracks.length).toBeGreaterThan(0);
+  expect(micTracks.every((track) => track.enabled === false)).toBe(true);
+  expect(h.channel.readyState).toBe('open');
+  expect(h.peers).toHaveLength(1);
+
+  pending.resolve({ userMessage: 'Updated while muted.' });
+  await tick();
+
+  expect(h.channel.outputs()).toHaveLength(1);
+  expect(JSON.parse(h.channel.outputs()[0]!.item.output)).toMatchObject({
+    ok: true,
+    userMessage: 'Updated while muted.',
+  });
+  expect(h.channel.continues()).toHaveLength(1);
+
+  h.session.setInputMuted(false);
+  expect(h.session.inputMuted).toBe(false);
+  expect(micTracks.every((track) => track.enabled === true)).toBe(true);
+  expect(h.session.observations.getSnapshot().media.microphone).toBe('active');
+});

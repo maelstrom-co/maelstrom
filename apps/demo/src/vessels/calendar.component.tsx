@@ -1,8 +1,6 @@
-import { err, ok } from '@maelstrom-co/protocol';
 import type { TypedVesselProps } from '@maelstrom-co/react';
 
 import { VesselCard } from '../components/vessel-card';
-import { recordChange, recordFailure } from '../lib/action-activity';
 import {
   ACCENT_HEX,
   type AccentToken,
@@ -10,14 +8,15 @@ import {
   VESSEL_ACCENTS,
 } from '../lib/design-tokens';
 import { m } from '../lib/maelstrom';
+import { failureResult, receiptResult } from '../lib/request-receipt';
 import {
   type CalendarEvent,
   calendarActions,
   getCalendarSnapshot,
+  resolveCalendarEvent,
   useCalendarStore,
 } from './calendar.store';
 import type { calendarVessel } from './calendar.vessel';
-import { findByFuzzyTitle } from './find-by-fuzzy-title';
 
 const WEEK_DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
@@ -53,19 +52,22 @@ const DAY_HOURS = [
   '17:00',
 ];
 
-function noMatchError(title: string): Error {
+function noMatchMessage(title: string): string {
   const available = getCalendarSnapshot()
     .events.map((e) => `"${e.title}"`)
     .join(', ');
-  return new Error(`No event matches "${title}". Available: ${available}`);
+  return `No event matches "${title}". Available: ${available}`;
 }
 
-function eventNotFound(action: string, title: string) {
-  recordFailure(`Couldn't find event "${title}"`, {
-    vesselId: 'calendar',
-    action,
-  });
-  return err(noMatchError(title));
+function eventNotFound(title: string) {
+  return failureResult(`Couldn't find event "${title}"`, noMatchMessage(title));
+}
+
+function eventAmbiguous(title: string, message: string) {
+  return failureResult(
+    `Couldn't pick event "${title}": more than one event matches`,
+    message,
+  );
 }
 
 function eventLabel(event: CalendarEvent): string {
@@ -119,34 +121,37 @@ export default function CalendarComponent({
     addEvent: async ({ title, time }) => {
       calendarActions.addEvent(title, time);
       const added = getCalendarSnapshot().events.at(-1);
-      recordChange(
+      return receiptResult(
         `Added event "${added?.title ?? title}" at ${added?.time ?? time}`,
-        { vesselId: 'calendar', action: 'addEvent' },
       );
-      return ok(undefined);
     },
     removeEvent: async ({ title }) => {
-      const match = findByFuzzyTitle(getCalendarSnapshot().events, title);
-      if (!match || !calendarActions.removeEvent(title)) {
-        return eventNotFound('removeEvent', title);
+      const match = resolveCalendarEvent(title);
+      if (match.kind === 'ambiguous') {
+        return eventAmbiguous(title, match.message);
       }
-      recordChange(`Removed event "${match.title}"`, {
-        vesselId: 'calendar',
-        action: 'removeEvent',
-      });
-      return ok(undefined);
+      if (
+        match.kind !== 'found' ||
+        !calendarActions.removeEvent(match.item.id)
+      ) {
+        return eventNotFound(title);
+      }
+      return receiptResult(`Removed event "${match.item.title}"`);
     },
     moveEvent: async ({ title, time }) => {
-      const match = findByFuzzyTitle(getCalendarSnapshot().events, title);
-      if (!match || !calendarActions.moveEvent(title, time)) {
-        return eventNotFound('moveEvent', title);
+      const match = resolveCalendarEvent(title);
+      if (match.kind === 'ambiguous') {
+        return eventAmbiguous(title, match.message);
       }
-      const moved = getCalendarSnapshot().events.find((e) => e.id === match.id);
-      recordChange(`Moved "${match.title}" to ${moved?.time ?? time}`, {
-        vesselId: 'calendar',
-        action: 'moveEvent',
-      });
-      return ok(undefined);
+      if (
+        match.kind !== 'found' ||
+        !calendarActions.moveEvent(match.item.id, time)
+      ) {
+        return eventNotFound(title);
+      }
+      const { item } = match;
+      const moved = getCalendarSnapshot().events.find((e) => e.id === item.id);
+      return receiptResult(`Moved "${item.title}" to ${moved?.time ?? time}`);
     },
   });
 

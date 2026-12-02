@@ -7,6 +7,7 @@ import {
   type ChartRequest,
   type MaelstromResponse,
   type MessageId,
+  type SessionHistoryEntry,
   toError,
 } from '@maelstrom-co/protocol';
 
@@ -75,6 +76,8 @@ export type AgentConversationDependencies = {
   readonly diagnostics: Pick<DiagnosticChannel, 'emit'>;
   /** Reads a monotonic clock in milliseconds to time UI change acknowledgements. */
   readonly now: () => number;
+  /** Receives each history entry the agent pushes, as it now stands. */
+  readonly receiveHistory: (entry: SessionHistoryEntry) => void;
 };
 
 /** How sending one utterance ended. */
@@ -139,6 +142,12 @@ export class AgentConversation {
     const releaseAgentEvents = connector.onEvent((event) => {
       if (this.#attachment?.connector !== connector) return;
       if (isFenced(`${event.type} dropped`)) return;
+      // History mirrors the session's record and says nothing about a live
+      // conversation or run, so it skips loss and staleness tracking.
+      if (event.type === 'history') {
+        this.#dependencies.receiveHistory(event.entry);
+        return;
+      }
       this.#conversationExists = true;
       this.#staleRunWatch.observe(event);
       this.#handleAgentEvent(event, connector, isFenced);
@@ -349,6 +358,7 @@ export class AgentConversation {
       case 'started':
       case 'tool_call':
       case 'tool_result':
+      case 'history':
         return;
     }
   }
@@ -434,6 +444,7 @@ export class AgentConversation {
       changeId: event.changeId,
       chart: settled.chart ?? this.#dependencies.buildChart(),
       actionOutcomes,
+      batchStatus: settled.batch.status,
     };
     this.#staleRunWatch.changeAcknowledged(event.changeId);
     this.#dependencies.diagnostics.emit('client.agent.ui.applied', {

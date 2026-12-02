@@ -2,19 +2,23 @@ import type { VoiceSessionState } from '@maelstrom-co/client';
 import type { MouseEvent, ReactNode } from 'react';
 
 import { EnablePlaybackButton } from '../components/enable-playback-button';
-import { useLivePlaybackBlocked } from '../lib/use-live-playback-blocked';
+import { TurnModeToggle } from '../components/turn-mode-toggle';
 import { prepareBrowserOpenAIVoice } from '../lib/voice-adapter';
 import { isVoiceConnected } from '../lib/voice-session-state';
 import { shopM } from './maelstrom';
 import { ShopCaption } from './shop-caption';
 
-export function voicePillLabel(state: VoiceSessionState): string {
+export function voicePillLabel(
+  state: VoiceSessionState,
+  holdToTalk = false,
+): string {
   switch (state) {
     case 'idle':
       return 'Tap to talk';
     case 'connecting':
       return 'Connecting';
     case 'connected':
+      return holdToTalk ? 'Ready' : 'Listening';
     case 'listening':
       return 'Listening';
     case 'thinking':
@@ -35,8 +39,16 @@ export function ShopVoiceCorner({
   readonly onRequireKey: () => void;
   readonly reply?: ReactNode;
 }) {
-  const { state, provider, session, switching } = shopM.useVoice();
-  const playbackBlocked = useLivePlaybackBlocked(session);
+  const {
+    state,
+    switching,
+    turnMode,
+    turnControl,
+    provider,
+    playbackBlocked,
+    resumePlayback,
+  } = shopM.useVoice();
+  const holdToTalk = turnMode === 'manual' && turnControl !== undefined;
 
   // The orb owns its click handler, so the capture phase runs first: it
   // blocks the click when no key is on hand, and otherwise unlocks browser
@@ -64,10 +76,9 @@ export function ShopVoiceCorner({
       <div className="shop-voice-status">
         {showEnablePlayback ? (
           <EnablePlaybackButton
-            provider={provider}
             state={state}
-            session={session}
             switching={switching}
+            onResume={resumePlayback}
             className="shop-voice-pill shop-voice-playback status-pill"
           />
         ) : (
@@ -77,9 +88,22 @@ export function ShopVoiceCorner({
             role="status"
             aria-label="Voice status"
           >
-            {voicePillLabel(state)}
+            {voicePillLabel(state, holdToTalk)}
           </span>
         )}
+        <shopM.VoiceMuteToggle className="shop-voice-pill status-pill" />
+        {holdToTalk && (
+          <shopM.HoldToTalkControl
+            className="shop-voice-pill shop-voice-control status-pill select-none touch-none"
+            guidanceClassName="min-w-0 text-xs text-amber-300"
+          />
+        )}
+        <TurnModeToggle
+          turnControl={turnControl}
+          turnMode={turnMode}
+          switching={switching}
+          className="shop-voice-pill shop-voice-control status-pill"
+        />
         <span
           className="shop-voice-disclosure"
           data-testid="ai-voice-disclosure"

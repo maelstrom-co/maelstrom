@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { CallId, RunId, type AgentRunMetrics } from '@maelstrom-co/protocol';
+import { CallId, MessageId, RunId, SessionId } from '@maelstrom-co/protocol';
 
 import { BUDGET_CLOSING_MESSAGE } from './agent-run.js';
 import {
@@ -13,20 +13,18 @@ import {
 const firstRun = RunId('run-1');
 const secondRun = RunId('run-2');
 const thirdRun = RunId('run-3');
-const metrics: AgentRunMetrics = {
-  turns: 1,
-  toolCalls: { requested: 0, admitted: 0 },
-  elapsedMs: 10,
-  inputTokens: 5,
-  outputTokens: 3,
-};
 
 describe('createTranscript', () => {
   test('renders two runs in order with run-qualified tool refs and summaries only', () => {
     const transcript = createTranscript();
     const firstCall = toolCallRef(firstRun, CallId('c1'));
 
-    transcript.recordUserInput(firstRun, 'Where is my order?');
+    transcript.recordUserInput(
+      firstRun,
+      inputIdOf(firstRun),
+      'Where is my order?',
+      0,
+    );
     transcript.recordToolCall(firstRun, CallId('c1'), 'latest_order', {
       limit: 1,
     });
@@ -39,13 +37,14 @@ describe('createTranscript', () => {
     transcript.recordMessage(firstRun, 'run-1:t2', 'Your order ');
     transcript.recordMessage(firstRun, 'run-1:t2', 'ships today.');
     transcript.recordEnding(firstRun, {
-      type: 'finished',
       reason: 'completed',
-      reply: 'Your order ships today.',
-      metrics,
-      unreportedUsageCalls: 0,
     });
-    transcript.recordUserInput(secondRun, 'And the one before?');
+    transcript.recordUserInput(
+      secondRun,
+      inputIdOf(secondRun),
+      'And the one before?',
+      0,
+    );
     transcript.recordToolCall(secondRun, CallId('c1'), 'latest_order', {
       skip: 1,
     });
@@ -83,7 +82,7 @@ describe('createTranscript', () => {
 
   test('keeps reply text of separate turns apart', () => {
     const transcript = createTranscript();
-    transcript.recordUserInput(firstRun, 'Hi');
+    transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'Hi', 0);
     transcript.recordMessage(firstRun, 'run-1:t1', 'Checking.');
     transcript.recordMessage(firstRun, 'run-1:t2', 'Done.');
 
@@ -95,15 +94,16 @@ describe('createTranscript', () => {
 
   test('a budget ending shows the closing message and the limit', () => {
     const transcript = createTranscript();
-    transcript.recordUserInput(firstRun, 'Check everything');
+    transcript.recordUserInput(
+      firstRun,
+      inputIdOf(firstRun),
+      'Check everything',
+      0,
+    );
     transcript.recordClosingMessage(firstRun, BUDGET_CLOSING_MESSAGE);
     transcript.recordEnding(firstRun, {
-      type: 'finished',
       reason: 'budget',
-      reply: BUDGET_CLOSING_MESSAGE,
       limit: 'turns',
-      metrics,
-      unreportedUsageCalls: 0,
     });
 
     expect(transcript.renderPriorMessages()).toEqual([
@@ -121,13 +121,9 @@ describe('createTranscript', () => {
   test('a token budget ending notes unknown usage', () => {
     const transcript = createTranscript();
     transcript.recordEnding(firstRun, {
-      type: 'finished',
       reason: 'budget',
-      reply: BUDGET_CLOSING_MESSAGE,
       limit: 'tokens',
       usageUnknown: true,
-      metrics,
-      unreportedUsageCalls: 1,
     });
 
     expect(transcript.renderPriorMessages()).toEqual([
@@ -140,15 +136,17 @@ describe('createTranscript', () => {
 
   test('an error ending marks the partial reply as ended with the error', () => {
     const transcript = createTranscript();
-    transcript.recordUserInput(firstRun, 'Summarize my orders');
+    transcript.recordUserInput(
+      firstRun,
+      inputIdOf(firstRun),
+      'Summarize my orders',
+      0,
+    );
     transcript.recordMessage(firstRun, 'run-1:t1', 'You have three');
     transcript.recordEnding(firstRun, {
-      type: 'finished',
       reason: 'error',
       code: 'provider_error',
       error: 'The model provider failed.',
-      metrics,
-      unreportedUsageCalls: 0,
     });
 
     expect(transcript.renderPriorMessages()).toEqual([
@@ -166,14 +164,9 @@ describe('createTranscript', () => {
   test('a cancelled ending is recorded without its cause', () => {
     const transcript = createTranscript();
     const cause = new Error('internal abort detail');
-    transcript.recordUserInput(firstRun, 'List orders');
-    transcript.recordEnding(firstRun, {
-      type: 'finished',
-      reason: 'cancelled',
-      cause,
-      metrics,
-      unreportedUsageCalls: 0,
-    });
+    transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'List orders', 0);
+    const cancelled = { reason: 'cancelled', cause } as const;
+    transcript.recordEnding(firstRun, cancelled);
 
     const messages = transcript.renderPriorMessages();
 
@@ -186,16 +179,12 @@ describe('createTranscript', () => {
 
   test('a completed ending adds no line', () => {
     const transcript = createTranscript();
-    transcript.recordUserInput(firstRun, 'Hello');
+    transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'Hello', 0);
     transcript.recordMessage(firstRun, 'run-1:t1', 'Hi there.');
     const before = transcript.renderPriorMessages();
 
     transcript.recordEnding(firstRun, {
-      type: 'finished',
       reason: 'completed',
-      reply: 'Hi there.',
-      metrics,
-      unreportedUsageCalls: 0,
     });
 
     expect(transcript.renderPriorMessages()).toEqual(before);
@@ -220,7 +209,12 @@ describe('createTranscript', () => {
     test('renders a screen note as a user-role line tagged with its turn', () => {
       const transcript = createTranscript();
 
-      transcript.recordUserInput(firstRun, 'Show my last order');
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'Show my last order',
+        0,
+      );
       transcript.recordToolCall(firstRun, CallId('c1'), 'latest_order', {});
       transcript.recordScreenNote(
         firstRun,
@@ -384,7 +378,12 @@ describe('createTranscript', () => {
     test('keeps the newest run alone when it exceeds maxChars by itself', () => {
       const transcript = createTranscript({ maxChars: 50 });
       recordRunWithTool(transcript, firstRun, 'short');
-      transcript.recordUserInput(secondRun, 'x'.repeat(200));
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'x'.repeat(200),
+        0,
+      );
       transcript.recordMessage(secondRun, 'run-2:t1', 'y'.repeat(100));
 
       expect(transcript.renderPriorMessages()).toEqual([
@@ -395,8 +394,13 @@ describe('createTranscript', () => {
 
     test('evicts an oversized run as soon as a newer run starts', () => {
       const transcript = createTranscript({ maxChars: 50 });
-      transcript.recordUserInput(firstRun, 'x'.repeat(200));
-      transcript.recordUserInput(secondRun, 'next');
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'x'.repeat(200),
+        0,
+      );
+      transcript.recordUserInput(secondRun, inputIdOf(secondRun), 'next', 0);
 
       expect(transcript.renderPriorMessages()).toEqual([
         { role: 'user', content: 'next' },
@@ -405,8 +409,8 @@ describe('createTranscript', () => {
 
     test('counts reply text appended to an earlier turn toward the bound', () => {
       const transcript = createTranscript({ maxChars: 60 });
-      transcript.recordUserInput(firstRun, 'first');
-      transcript.recordUserInput(secondRun, 'second');
+      transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'first', 0);
+      transcript.recordUserInput(secondRun, inputIdOf(secondRun), 'second', 0);
       transcript.recordMessage(secondRun, 'run-2:t1', 'z'.repeat(30));
       transcript.recordMessage(secondRun, 'run-2:t1', 'z'.repeat(30));
 
@@ -420,7 +424,12 @@ describe('createTranscript', () => {
     test('keeps every tool call of a kept run with its result', () => {
       const transcript = createTranscript({ maxChars: 250 });
       recordRunWithTool(transcript, firstRun, 'a'.repeat(100));
-      transcript.recordUserInput(secondRun, 'two calls');
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'two calls',
+        0,
+      );
       transcript.recordToolCall(secondRun, CallId('c1'), 'latest_order', {});
       transcript.recordToolCall(secondRun, CallId('c2'), 'latest_order', {});
       transcript.recordToolResult(secondRun, CallId('c1'), true, 'one');
@@ -443,20 +452,324 @@ describe('createTranscript', () => {
   });
 });
 
+describe('history records', () => {
+  const sessionId = SessionId('session-1');
+
+  test('a UI change note adds nothing to the prior messages', () => {
+    const transcript = createTranscript();
+    transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'Show it', 0);
+    transcript.recordMessage(firstRun, 'run-1:t1', 'Shown.');
+    const before = transcript.renderPriorMessages();
+
+    transcript.recordUiChange(firstRun, 'run-1:t1', 'applied: "show it"');
+
+    expect(transcript.renderPriorMessages()).toEqual(before);
+    expect(transcript.readHistory(sessionId)).toEqual([
+      {
+        kind: 'turn',
+        id: inputIdOf(firstRun),
+        sessionId,
+        timestamp: 0,
+        userIntent: 'Show it',
+        assistantMessage: 'Shown.',
+        uiChange: 'applied: "show it"',
+      },
+    ]);
+  });
+
+  test('an injected message renders verbatim as assistant content in recording order', () => {
+    const transcript = createTranscript();
+    transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'Hi', 0);
+
+    expect(
+      transcript.recordInjectedMessage({
+        id: MessageId('injected-1'),
+        content: 'Your refund was approved.',
+        timestamp: 3,
+      }),
+    ).toBe('inserted');
+
+    expect(transcript.renderPriorMessages()).toEqual([
+      { role: 'user', content: 'Hi' },
+      { role: 'assistant', content: 'Your refund was approved.' },
+    ]);
+  });
+
+  test('an injected message over the bound is too long and a new id past the remembered cap is refused', () => {
+    const transcript = createTranscript({
+      maxChars: 10,
+      maxRememberedInjectionIds: 1,
+    });
+
+    expect(
+      transcript.recordInjectedMessage({
+        id: MessageId('injected-1'),
+        content: 'x'.repeat(11),
+        timestamp: 0,
+      }),
+    ).toBe('too_long');
+    expect(
+      transcript.recordInjectedMessage({
+        id: MessageId('injected-1'),
+        content: 'x'.repeat(10),
+        timestamp: 0,
+      }),
+    ).toBe('inserted');
+    expect(
+      transcript.recordInjectedMessage({
+        id: MessageId('injected-2'),
+        content: 'y',
+        timestamp: 0,
+      }),
+    ).toBe('capacity_reached');
+    expect(
+      transcript.recordInjectedMessage({
+        id: MessageId('injected-1'),
+        content: 'x'.repeat(10),
+        timestamp: 0,
+      }),
+    ).toBe('deduped');
+    expect(transcript.readHistory(sessionId)).toHaveLength(1);
+  });
+
+  test('eviction removes an injected message as its own group, keeps every run whole, and its id still dedupes', () => {
+    const transcript = createTranscript({ maxChars: 40 });
+    const injection = {
+      id: MessageId('injected-1'),
+      content: 'i'.repeat(10),
+      timestamp: 0,
+    };
+    transcript.recordInjectedMessage(injection);
+    transcript.recordUserInput(
+      firstRun,
+      inputIdOf(firstRun),
+      'a'.repeat(10),
+      0,
+    );
+    transcript.recordMessage(firstRun, 'run-1:t1', 'b'.repeat(10));
+    transcript.recordUserInput(
+      secondRun,
+      inputIdOf(secondRun),
+      'c'.repeat(10),
+      0,
+    );
+
+    transcript.recordMessage(secondRun, 'run-2:t1', 'd'.repeat(5));
+
+    expect(transcript.readHistory(sessionId)).toEqual([
+      {
+        kind: 'turn',
+        id: inputIdOf(firstRun),
+        sessionId,
+        timestamp: 0,
+        userIntent: 'a'.repeat(10),
+        assistantMessage: 'b'.repeat(10),
+      },
+      {
+        kind: 'turn',
+        id: inputIdOf(secondRun),
+        sessionId,
+        timestamp: 0,
+        userIntent: 'c'.repeat(10),
+        assistantMessage: 'd'.repeat(5),
+      },
+    ]);
+
+    transcript.recordMessage(secondRun, 'run-2:t1', 'd'.repeat(10));
+
+    expect(transcript.readHistory(sessionId).map((entry) => entry.id)).toEqual([
+      inputIdOf(secondRun),
+    ]);
+    expect(transcript.recordInjectedMessage(injection)).toBe('deduped');
+    expect(serialized(transcript)).not.toContain('i'.repeat(10));
+  });
+
+  test('the newest injected message is kept even when the newest run fills the bound', () => {
+    const transcript = createTranscript({ maxChars: 20 });
+    transcript.recordUserInput(
+      firstRun,
+      inputIdOf(firstRun),
+      'a'.repeat(20),
+      0,
+    );
+
+    transcript.recordInjectedMessage({
+      id: MessageId('injected-1'),
+      content: 'i'.repeat(10),
+      timestamp: 0,
+    });
+
+    expect(
+      transcript.readHistory(sessionId).map((entry) => entry.kind),
+    ).toEqual(['turn', 'injection']);
+
+    transcript.recordInjectedMessage({
+      id: MessageId('injected-2'),
+      content: 'j'.repeat(10),
+      timestamp: 0,
+    });
+
+    expect(transcript.readHistory(sessionId).map((entry) => entry.id)).toEqual([
+      inputIdOf(firstRun),
+      MessageId('injected-2'),
+    ]);
+    expect(transcript.renderPriorMessages()).toEqual([
+      { role: 'user', content: 'a'.repeat(20) },
+      { role: 'assistant', content: 'j'.repeat(10) },
+    ]);
+  });
+
+  describe('UI change retention', () => {
+    test('UI change text counts toward maxChars and leaves with its run, freeing its characters', () => {
+      const transcript = createTranscript({ maxChars: 30 });
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'a'.repeat(10),
+        0,
+      );
+      transcript.recordUiChange(firstRun, undefined, 'u'.repeat(15));
+      expect(transcript.readHistory(sessionId)).toHaveLength(1);
+
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'b'.repeat(10),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun)]);
+
+      transcript.recordMessage(secondRun, 'run-2:t1', 'd'.repeat(15));
+      transcript.recordUserInput(
+        thirdRun,
+        inputIdOf(thirdRun),
+        'c'.repeat(3),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun), inputIdOf(thirdRun)]);
+    });
+
+    test('a late UI change for an evicted run is discarded, so it never evicts a retained run', () => {
+      const transcript = createTranscript({ maxChars: 60 });
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'a'.repeat(10),
+        0,
+      );
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'b'.repeat(55),
+        0,
+      );
+
+      transcript.recordUiChange(firstRun, undefined, 'z'.repeat(3));
+      transcript.recordUserInput(
+        thirdRun,
+        inputIdOf(thirdRun),
+        'c'.repeat(4),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun), inputIdOf(thirdRun)]);
+    });
+
+    test('a late UI change for an evicted run never shows in history or the prompt', () => {
+      const transcript = createTranscript({ maxChars: 60 });
+      transcript.recordUserInput(
+        firstRun,
+        inputIdOf(firstRun),
+        'a'.repeat(10),
+        0,
+      );
+      transcript.recordUserInput(
+        secondRun,
+        inputIdOf(secondRun),
+        'b'.repeat(55),
+        0,
+      );
+      const history = transcript.readHistory(sessionId);
+      const rendered = transcript.renderPriorMessages();
+      expect(history.map((entry) => entry.id)).toEqual([inputIdOf(secondRun)]);
+
+      transcript.recordUiChange(firstRun, undefined, 'z'.repeat(3));
+
+      expect(transcript.readHistory(sessionId)).toEqual(history);
+      expect(transcript.renderPriorMessages()).toEqual(rendered);
+
+      transcript.recordUiChange(firstRun, undefined, 'y'.repeat(30));
+      transcript.recordUserInput(
+        thirdRun,
+        inputIdOf(thirdRun),
+        'c'.repeat(4),
+        0,
+      );
+
+      expect(
+        transcript.readHistory(sessionId).map((entry) => entry.id),
+      ).toEqual([inputIdOf(secondRun), inputIdOf(thirdRun)]);
+    });
+  });
+
+  test('an injection recorded between two deltas of one turn renders the reply whole before it', () => {
+    const transcript = createTranscript();
+    transcript.recordUserInput(firstRun, inputIdOf(firstRun), 'Hi', 0);
+    transcript.recordMessage(firstRun, 'run-1:t1', 'Looking ');
+    transcript.recordInjectedMessage({
+      id: MessageId('injected-1'),
+      content: 'Your refund was approved.',
+      timestamp: 3,
+    });
+    transcript.recordUiChange(firstRun, 'run-1:t1', 'applied: "x"');
+    transcript.recordMessage(firstRun, 'run-1:t1', 'now.');
+
+    expect(transcript.renderPriorMessages()).toEqual([
+      { role: 'user', content: 'Hi' },
+      {
+        role: 'assistant',
+        content: 'Looking now.\nYour refund was approved.',
+      },
+    ]);
+    expect(transcript.readHistory(sessionId)).toEqual([
+      {
+        kind: 'turn',
+        id: inputIdOf(firstRun),
+        sessionId,
+        timestamp: 0,
+        userIntent: 'Hi',
+        assistantMessage: 'Looking now.',
+        uiChange: 'applied: "x"',
+      },
+      {
+        kind: 'injection',
+        id: MessageId('injected-1'),
+        sessionId,
+        timestamp: 3,
+        content: 'Your refund was approved.',
+      },
+    ]);
+  });
+});
+
 function recordRunWithTool(
   transcript: Transcript,
   runId: RunId,
   text: string,
 ): void {
-  transcript.recordUserInput(runId, text);
+  transcript.recordUserInput(runId, inputIdOf(runId), text, 0);
   transcript.recordToolCall(runId, CallId('c1'), 'latest_order', {});
   transcript.recordToolResult(runId, CallId('c1'), true, 'done');
   transcript.recordEnding(runId, {
-    type: 'finished',
     reason: 'completed',
-    reply: '',
-    metrics,
-    unreportedUsageCalls: 0,
   });
 }
 
@@ -485,4 +798,8 @@ function renderedChars(transcript: Transcript): number {
 
 function serialized(transcript: Transcript): string {
   return JSON.stringify(transcript.renderPriorMessages());
+}
+
+function inputIdOf(runId: RunId): MessageId {
+  return MessageId(`input-of-${runId}`);
 }

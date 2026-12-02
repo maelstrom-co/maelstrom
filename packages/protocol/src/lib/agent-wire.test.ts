@@ -158,6 +158,18 @@ const eventFixtures: {
     ok: true,
     summary: 'Found 2 vessels',
   },
+  history: {
+    type: 'history',
+    version: AGENT_WIRE_VERSION,
+    entry: {
+      kind: 'turn',
+      id: MessageId('msg-1'),
+      sessionId: SessionId('session-1'),
+      timestamp: 1_700_000_000_000,
+      userIntent: 'show calendar',
+      assistantMessage: 'Here is your calendar.',
+    },
+  },
 };
 
 const discriminatorsOf = (schema: {
@@ -231,6 +243,22 @@ describe('AgentInput round-trip', () => {
     expect(roundTrip(AgentInputSchema, legacy)).toEqual(value);
   });
 
+  test('ui_applied carries an optional batch status and rejects one outside applied, failed and unknown', () => {
+    for (const batchStatus of ['applied', 'failed', 'unknown']) {
+      const value = { ...inputFixtures.ui_applied, batchStatus };
+      expect(roundTrip(AgentInputSchema, value)).toEqual(value);
+    }
+    expect(roundTrip(AgentInputSchema, inputFixtures.ui_applied)).toEqual(
+      inputFixtures.ui_applied,
+    );
+    expect(
+      AgentInputSchema.safeParse({
+        ...inputFixtures.ui_applied,
+        batchStatus: 'partial',
+      }).success,
+    ).toBe(false);
+  });
+
   test('rejects an unknown source', () => {
     const value = { ...inputFixtures.utterance, source: 'telepathy' };
     expect(AgentInputSchema.safeParse(value).success).toBe(false);
@@ -243,6 +271,39 @@ describe('AgentEvent round-trip', () => {
       expect(roundTrip(AgentEventSchema, fixture)).toEqual(fixture);
     });
   }
+
+  test('history carries a turn without a reply and an injection', () => {
+    const turn = {
+      ...eventFixtures.history,
+      entry: {
+        kind: 'turn',
+        id: MessageId('msg-2'),
+        sessionId: SessionId('session-1'),
+        timestamp: 1_700_000_000_000,
+        userIntent: 'find my order',
+      },
+    };
+    expect(roundTrip(AgentEventSchema, turn)).toEqual(turn);
+    const injection = {
+      ...eventFixtures.history,
+      entry: {
+        kind: 'injection',
+        id: MessageId('msg-3'),
+        sessionId: SessionId('session-1'),
+        timestamp: 1_700_000_000_000,
+        content: 'Welcome back.',
+      },
+    };
+    expect(roundTrip(AgentEventSchema, injection)).toEqual(injection);
+  });
+
+  test('history rejects a malformed entry', () => {
+    const value = {
+      ...eventFixtures.history,
+      entry: { kind: 'turn', id: MessageId('msg-1') },
+    };
+    expect(AgentEventSchema.safeParse(value).success).toBe(false);
+  });
 
   test('finished round-trips with each of the five reasons', () => {
     const reasons: AgentFinishReason[] = [
@@ -296,6 +357,24 @@ describe('AgentEvent round-trip', () => {
       expect(roundTrip(AgentEventSchema, value)).toEqual(value);
     },
   );
+
+  test('finished round-trips screenUnconfirmed and still decodes without it', () => {
+    const value = { ...eventFixtures.finished, screenUnconfirmed: true };
+    expect(roundTrip(AgentEventSchema, value)).toEqual(value);
+    const decoded = roundTrip(AgentEventSchema, eventFixtures.finished);
+    expect(decoded).toEqual(eventFixtures.finished);
+    expect('screenUnconfirmed' in (decoded as object)).toBe(false);
+  });
+
+  test('finished rejects a screenUnconfirmed flag that is not true', () => {
+    const result = AgentEventSchema.safeParse({
+      ...eventFixtures.finished,
+      screenUnconfirmed: false,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success)
+      expect(result.error.issues[0]?.path).toEqual(['screenUnconfirmed']);
+  });
 
   test('ui_change round-trips a response without userMessage', () => {
     const { userMessage: _omit, ...replyless } = response();

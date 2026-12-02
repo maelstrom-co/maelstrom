@@ -2,10 +2,12 @@ import {
   HEARTBEAT_PING_FRAME,
   HEARTBEAT_PONG_FRAME,
 } from '@maelstrom-co/connectors';
-import { handleEnvelope } from '@maelstrom-co/engine';
+import {
+  handleEnvelope,
+  isAgentConnectionEnvelope,
+} from '@maelstrom-co/engine';
 import {
   decodeClientEnvelope,
-  EngineErrorMessage,
   encodeEnvelope,
   isErr,
   SessionId,
@@ -28,11 +30,20 @@ import {
  *     only surface as an `EngineBuildError` whose message was already
  *     scrubbed of the key that built it.
  *
- * Conversation history shares the engine's fate rather than the socket's:
- * it lives in the engine's in-memory store, so hibernation discards it along
- * with the key, and the rehello handshake restores only the key. A visitor
- * whose session hibernates keeps their connection and their key but resumes
- * with an empty history. That is a deliberate consequence of persisting
+ * Conversation history is held in memory and never survives hibernation.
+ * The first agent input or assistant injection opens the connection's Agent
+ * Session. While it is open, history reads and assistant injections are
+ * answered from that session's transcript, which lives and dies with the
+ * connection's Agent Session. A `hello` only runs on a keyless connection,
+ * such as one woken from hibernation, and starts a fresh Agent Session. A
+ * repeated `hello` on a live keyed connection is rejected as an invalid
+ * envelope and the transcript is kept. An injection the transcript accepts
+ * is also written to the engine's in-memory store, which `chart_request`
+ * still plans from. Before the Agent Session opens, history reads fall back
+ * to the engine's in-memory store. Hibernation discards both along with the
+ * key, and the rehello handshake restores only the key. A visitor whose
+ * session hibernates keeps their connection and their key but resumes with
+ * an empty history. That is a deliberate consequence of persisting
  * nothing — see the migration design doc; giving history durability means
  * writing conversation content to `ctx.storage`, which is a separate
  * decision from key custody and is not made here.
@@ -57,6 +68,8 @@ import * as Result from 'effect/Result';
 
 import {
   type AgentTransport,
+  answerAgentConnectionEnvelope,
+  encodeSessionMismatch,
   openAgentTransport,
 } from '../server/agent-transport';
 import { dispatchFrame, encodeEngineErrorReply } from '../server/dispatch';
@@ -214,21 +227,7 @@ export class SessionDO extends DurableObject<PlaygroundEnv> {
               if (this.#closed.has(ws) || this.#epochs.get(ws) !== epoch)
                 return null;
               const decoded = decodeClientEnvelope(frame);
-              if (
-                !isErr(decoded) &&
-                decoded.value.type === 'client.agent.input'
-              ) {
-                const envelope = decoded.value;
-                const sessionId = connections.markerOf(ws)?.sessionId;
-                if (sessionId !== envelope.sessionId)
-                  return encodeEnvelope(
-                    EngineErrorMessage({
-                      sessionId: envelope.sessionId,
-                      requestId: envelope.id,
-                      code: 'session_mismatch',
-                      error: 'The input belongs to a different session.',
-                    }),
-                  );
+              const agentFor = (sessionId: string) => {
                 let agent = this.#agents.get(ws);
                 if (!agent) {
                   agent = openAgentTransport(
@@ -241,8 +240,37 @@ export class SessionDO extends DurableObject<PlaygroundEnv> {
                   );
                   this.#agents.set(ws, agent);
                 }
-                await agent.connection.send(envelope.input);
+                return agent;
+              };
+              if (
+                !isErr(decoded) &&
+                decoded.value.type === 'client.agent.input'
+              ) {
+                const envelope = decoded.value;
+                const sessionId = connections.markerOf(ws)?.sessionId;
+                if (sessionId !== envelope.sessionId)
+                  return encodeSessionMismatch(envelope);
+                await agentFor(sessionId).connection.send(envelope.input);
                 return null;
+              }
+              if (
+                !isErr(decoded) &&
+                isAgentConnectionEnvelope(decoded.value) &&
+                (this.#agents.has(ws) ||
+                  decoded.value.type !== 'client.history.get')
+              ) {
+                const envelope = decoded.value;
+                const sessionId = connections.markerOf(ws)?.sessionId;
+                if (sessionId !== envelope.sessionId)
+                  return envelope.type === 'assistant_message'
+                    ? null
+                    : encodeSessionMismatch(envelope);
+                return answerAgentConnectionEnvelope(
+                  engine,
+                  agentFor(sessionId).connection,
+                  envelope,
+                  frame,
+                );
               }
               const reply = await handleEnvelope(engine, frame);
               return reply ? encodeEnvelope(reply) : null;

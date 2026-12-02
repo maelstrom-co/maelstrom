@@ -125,7 +125,11 @@ function isChartRequestCandidate(message: unknown): boolean {
  */
 export interface Engine {
   /**
-   * Opens an isolated Agent Session with host-authorized identity. The UI-only route does not use the legacy history store.
+   * Opens an isolated Agent Session with host-authorized identity. The
+   * connection keeps its own in-memory transcript for both routes and serves
+   * the conversation from it through {@link AgentConnection.getHistory} and
+   * {@link AgentConnection.addAssistantMessage}. It neither reads nor writes
+   * the legacy history store behind {@link Engine.getHistory}.
    *
    * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
    */
@@ -490,6 +494,7 @@ export function createEngine(config: EngineConfig): Engine {
     signal?: AbortSignal,
     sessionHistory?: readonly LLMContextMessage[],
     runOwner?: RunOwner,
+    acceptClarification = false,
   ): Promise<Result<Shipped, EngineError>> {
     const { request } = message;
     const diagnosticOwner = runOwner ?? message.id;
@@ -546,6 +551,7 @@ export function createEngine(config: EngineConfig): Engine {
       messageId: message.id,
       logger,
       validatePlan,
+      acceptClarification,
       onValidated: (report) =>
         diagnosticsEmitter.emit(
           message.sessionId,
@@ -650,6 +656,7 @@ export function createEngine(config: EngineConfig): Engine {
         input.signal,
         [],
         input.owner,
+        true,
       );
   }
 }
@@ -756,8 +763,9 @@ function agentChartRequest(
   };
 }
 
-// Validation accepts a missing or blank reply and a clarification only under
-// skipReply, so this is the Engine's ship boundary for them. "No reply" ships
+// Validation accepts a missing or blank reply only under skipReply, and a
+// clarification only under skipReply or for a session Planner call, so this
+// is the Engine's ship boundary for them. "No reply" ships
 // as an absent userMessage, never as '', so a blank one is dropped here.
 // Planner verdicts stay inside the Engine and never ship.
 function shipPlanOutcome(

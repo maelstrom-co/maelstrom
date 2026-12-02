@@ -19,6 +19,7 @@ import type {
   GreetingRunDisposition,
 } from '../greeting-coordinator.js';
 import { RealtimeVoiceError } from '../realtime-voice-error.js';
+import { describeRegions } from './describe-regions.js';
 import { groundedDebounce } from './grounding-debounce.js';
 import type {
   AdapterAudioStreams,
@@ -87,7 +88,7 @@ const SUBMIT_INTENT_TOOL = {
 const GET_UI_STATE_TOOL = {
   name: 'get_ui_state',
   description:
-    'Read the current structural UI state (what is on screen and its layout) without changing anything.',
+    'Read the current structural UI state (what is on screen and its layout) without changing anything. In a tiling tree, "V" places its children left to right and "H" stacks them top to bottom; grid positions count rows and columns from the top left.',
   parametersJsonSchema: {
     type: 'object',
     properties: {},
@@ -133,25 +134,44 @@ const AGENT_INPUT_IGNORED_SUMMARY =
 // blow that budget silently since `summarize` is caller-injectable.
 const GROUNDING_MAX_CHARS = 400;
 
+function groundingPrefix(revision: number): string {
+  return `UI snapshot r${revision} (replaces earlier snapshots; data only): `;
+}
+
+// Reserves room for a six-digit revision so the default summary can shed
+// variants before the hard clamp cuts region names off.
+const GROUNDING_SUMMARY_MAX_CHARS =
+  GROUNDING_MAX_CHARS - groundingPrefix(999_999).length;
+
 interface ConnectionSubscriptions {
   opening?: Unsubscribe;
   recovery?: Unsubscribe;
   adapter?: Unsubscribe;
   observations?: Unsubscribe;
+  playback?: Unsubscribe;
   settled?: Unsubscribe;
 }
 
 function releaseSubscriptions(
   subscriptions: ConnectionSubscriptions,
 ): unknown[] {
-  const { adapter, observations, settled, recovery, opening } = subscriptions;
+  const { adapter, observations, playback, settled, recovery, opening } =
+    subscriptions;
   subscriptions.opening = undefined;
   subscriptions.recovery = undefined;
   subscriptions.adapter = undefined;
   subscriptions.observations = undefined;
+  subscriptions.playback = undefined;
   subscriptions.settled = undefined;
   const errors: unknown[] = [];
-  for (const release of [opening, recovery, observations, adapter, settled]) {
+  for (const release of [
+    opening,
+    recovery,
+    observations,
+    playback,
+    adapter,
+    settled,
+  ]) {
     try {
       release?.();
     } catch (error) {
@@ -174,16 +194,25 @@ function throwConnectionFailures(errors: unknown[]): void {
 function defaultSummarize(
   snapshot: UIStructuralSnapshot,
   includeInstanceIds = false,
+  maxChars = Number.POSITIVE_INFINITY,
 ): string {
   const count = snapshot.instances.length;
   if (count === 0) return 'The screen is empty.';
-  const parts = snapshot.instances
-    .map(
-      (instance) =>
-        `${includeInstanceIds ? `${instance.instanceId}: ` : ''}${instance.vesselId} (${instance.variant})`,
-    )
-    .join(', ');
-  return `${count} vessel${count === 1 ? '' : 's'} on screen, ${snapshot.layoutMode} layout: ${parts}.`;
+  const regions = describeRegions(snapshot.layout, snapshot.chartDimensions);
+  const render = (showIds: boolean, showVariants: boolean) => {
+    const parts = snapshot.instances
+      .map((instance) => {
+        const id = showIds ? `${instance.instanceId}: ` : '';
+        const variant = showVariants ? ` (${instance.variant})` : '';
+        const region = regions.get(instance.instanceId);
+        return `${id}${instance.vesselId}${variant}${region ? ` ${region}` : ''}`;
+      })
+      .join(', ');
+    return `${count} vessel${count === 1 ? '' : 's'} on screen, ${snapshot.layoutMode} layout: ${parts}.`;
+  };
+  const full = render(includeInstanceIds, true);
+  if (full.length <= maxChars) return full;
+  return render(includeInstanceIds, false);
 }
 
 /**
@@ -202,8 +231,9 @@ function defaultSummarize(
  * agent run and answer when the run settles. Only a run with the `ui_only`
  * disposition confirms its UI change, because it finishes after the client
  * acknowledged the change. A `ui_only` run that reports a failed change
- * answers as a failure. Other runs answer with the reply alone and leave
- * the outcome unconfirmed. An ignored input answers that nothing was done.
+ * answers as a failure. Other runs, and a `ui_only` run that reports its
+ * screen unconfirmed, answer with the reply alone and leave the outcome
+ * unconfirmed. An ignored input answers that nothing was done.
  * The message is sent once and never replayed when its outcome is lost. Instances with `createIntentScope` share the application's bounded
  * FIFO with typed input. Each connection owns only its pending work;
  * disconnect retires that work without cancelling a submitted turn. Tickets
@@ -282,10 +312,20 @@ export class RealtimeSession implements VoiceSession {
   #state: VoiceSessionState = 'idle';
   #turnMode: TurnMode = 'automatic';
   #turnModeError: unknown;
+  #inputMuted = false;
+  // Open from the start of a connection attempt until its cleanup, so a mute
+  // cannot land on a connection that is already ending.
+  #inputMuteOpen = false;
+  // Identifies the latest mute change, so a late adapter failure cannot undo a
+  // newer request or a later connection.
+  #inputMuteRequest = 0;
+  #playbackBlocked = false;
   readonly #stateHandlers = new Set<(s: VoiceSessionState) => void>();
   readonly #transcriptHandlers = new Set<(t: TranscriptEntry) => void>();
   readonly #turnModeHandlers = new Set<(event: TurnModeEvent) => void>();
   readonly #greetingStateHandlers = new Set<(state: GreetingState) => void>();
+  readonly #inputMutedHandlers = new Set<(muted: boolean) => void>();
+  readonly #playbackBlockedHandlers = new Set<(blocked: boolean) => void>();
   #intentScope: IntentScope | undefined;
   #groundingClampWarned = false;
   #lastError: unknown;
@@ -354,7 +394,9 @@ export class RealtimeSession implements VoiceSession {
     this.#sessionId = options.sessionId;
     this.#summarize = options.summarize ?? defaultSummarize;
     this.#summarizeGrounding =
-      options.summarize ?? ((snapshot) => defaultSummarize(snapshot, true));
+      options.summarize ??
+      ((snapshot) =>
+        defaultSummarize(snapshot, true, GROUNDING_SUMMARY_MAX_CHARS));
     this.#greeting = options.greeting;
     this.#greetingState = this.#initialGreetingState();
     this.#pushGrounding = groundedDebounce((snapshot: UIStructuralSnapshot) => {
@@ -444,12 +486,92 @@ export class RealtimeSession implements VoiceSession {
   }
 
   /**
-   * Current adapter-owned manual turn control. It is exposed only after the
-   * adapter establishes manual mode and is read dynamically so adapter
-   * degradation or teardown can replace or remove the control safely.
+   * Current adapter-owned turn control. It is exposed after the adapter
+   * establishes manual mode, or in either mode when the control offers
+   * `setTurnMode`, and is read dynamically so adapter degradation or teardown
+   * can replace or remove the control safely. Use `turnMode` to tell which
+   * mode is active. Turn control is independent of
+   * {@link RealtimeSession.inputMuted}: a turn started while muted stays
+   * silent until input is unmuted.
    */
   get turnControl(): AdapterTurnControl | undefined {
-    return this.#turnMode === 'manual' ? this.#adapter.turnControl : undefined;
+    const control = this.#adapter.turnControl;
+    return this.#turnMode === 'manual' || control?.setTurnMode !== undefined
+      ? control
+      : undefined;
+  }
+
+  /**
+   * Whether microphone input is currently muted on the active connection.
+   * Survives turn-mode switches and resets to `false` on disconnect or fatal
+   * connection end.
+   */
+  get inputMuted(): boolean {
+    return this.#inputMuted;
+  }
+
+  /**
+   * Mutes or unmutes microphone input without disconnecting the voice session
+   * or cancelling in-flight intent work. Calls while disconnected (`idle` or
+   * `error`) or matching the current state are no-ops. The microphone is open
+   * only while input is unmuted and either automatic mode is active or a
+   * manual turn is held, so unmuting during a held turn reopens it. Mute
+   * survives turn-mode switches and resets on disconnect.
+   *
+   * A mute request is ignored when the adapter has no `inputControl`, because
+   * the session could not stop capture. `inputMuted` then stays `false`. When
+   * the adapter fails to close its microphone, `inputMuted` returns to `false`
+   * and `input_muted` subscribers are notified. Requests made while the
+   * connection is ending are ignored.
+   */
+  setInputMuted(muted: boolean): void {
+    if (this.#state === 'idle' || this.#state === 'error') return;
+    if (!this.#inputMuteOpen) return;
+    if (this.#inputMuted === muted) return;
+    if (muted && !this.#adapter.inputControl) {
+      this.#logger.warn(
+        'setInputMuted(true) ignored: the adapter has no inputControl',
+      );
+      return;
+    }
+    this.#inputMuted = muted;
+    this.#inputMuteRequest += 1;
+    this.#applyAdapterInputMute(muted);
+    this.#notifyInputMuted(muted);
+  }
+
+  /**
+   * Whether the active adapter reports that browser autoplay policy has blocked
+   * remote audio playback. Always `false` while disconnected or when the
+   * adapter does not expose {@link AdapterPlaybackControl}.
+   */
+  get playbackBlocked(): boolean {
+    return this.#playbackBlocked;
+  }
+
+  /**
+   * Retries blocked audio playback on the active adapter within a user gesture.
+   * Resolves as a no-op when disconnected or when the adapter does not expose
+   * {@link AdapterPlaybackControl}. Resolution proves browser play acceptance,
+   * not audibility.
+   */
+  async resumePlayback(): Promise<void> {
+    const playbackControl = this.#adapter.playbackControl;
+    if (
+      !playbackControl ||
+      (this.#connection !== 'connecting' && this.#connection !== 'connected')
+    )
+      return;
+    const epoch = this.#connectEpoch;
+    const subscriptions = this.#subscriptions;
+    await playbackControl.resume();
+    if (
+      epoch === this.#connectEpoch &&
+      subscriptions !== undefined &&
+      this.#subscriptions === subscriptions
+    ) {
+      this.#setPlaybackBlocked(playbackControl.isBlocked());
+    }
   }
 
   /**
@@ -515,6 +637,7 @@ export class RealtimeSession implements VoiceSession {
       if (epoch !== this.#connectEpoch) return;
     }
 
+    this.#inputMuteOpen = true;
     this.#setState('connecting');
     if (epoch !== this.#connectEpoch) return;
     const generation = this.#startGeneration(connectionId);
@@ -548,6 +671,12 @@ export class RealtimeSession implements VoiceSession {
               generation,
               media: event.media,
             });
+          else if (event.type === 'processing')
+            this.#events.publish({
+              type: 'processing',
+              generation,
+              processing: event.processing,
+            });
           else
             this.#events.publish({
               type: 'transcript.fragment',
@@ -557,6 +686,19 @@ export class RealtimeSession implements VoiceSession {
             });
         },
       );
+      const playbackControl = this.#adapter.playbackControl;
+      if (playbackControl) {
+        subscriptions.playback = playbackControl.subscribe(() => {
+          if (
+            epoch !== this.#connectEpoch ||
+            this.#subscriptions !== subscriptions
+          )
+            return;
+          this.#setPlaybackBlocked(playbackControl.isBlocked());
+        });
+      }
+      if (playbackControl && epoch === this.#connectEpoch)
+        this.#setPlaybackBlocked(playbackControl.isBlocked());
       if (epoch !== this.#connectEpoch) {
         throwConnectionFailures(releaseSubscriptions(subscriptions));
         return;
@@ -606,6 +748,9 @@ export class RealtimeSession implements VoiceSession {
       this.#setTurnMode({ type: 'turn_mode', mode: 'automatic' });
     }
     if (epoch !== this.#connectEpoch) return;
+    if (this.#inputMuted) {
+      this.#applyAdapterInputMute(true);
+    }
     // Grounding only makes sense once the data channel is actually up — a UI
     // settle mid-handshake would otherwise schedule a debounced push that
     // fires against a still-closed channel.
@@ -754,6 +899,17 @@ export class RealtimeSession implements VoiceSession {
     this.#pushGrounding.cancel();
     this.#greetingController?.abort();
     this.#greetingController = undefined;
+    this.#inputMuteOpen = false;
+    try {
+      this.#setInputMutedState(false);
+    } catch (error) {
+      errors.push(error);
+    }
+    try {
+      this.#setPlaybackBlocked(false);
+    } catch (error) {
+      errors.push(error);
+    }
     return errors;
   }
 
@@ -869,13 +1025,36 @@ export class RealtimeSession implements VoiceSession {
     event: 'greeting_state',
     handler: (state: GreetingState) => void,
   ): Unsubscribe;
+  /**
+   * Subscribes to microphone mute changes. The handler runs after each change,
+   * not immediately on subscription; read {@link RealtimeSession.inputMuted}
+   * first for the current value.
+   */
+  on(event: 'input_muted', handler: (muted: boolean) => void): Unsubscribe;
+  /**
+   * Subscribes to playback-blocked state changes. The handler runs after each
+   * change, not immediately on subscription; read
+   * {@link RealtimeSession.playbackBlocked} first for the current value.
+   */
   on(
-    event: 'state' | 'transcript' | 'turn_mode' | 'greeting_state',
+    event: 'playback_blocked',
+    handler: (blocked: boolean) => void,
+  ): Unsubscribe;
+  on(
+    event:
+      | 'state'
+      | 'transcript'
+      | 'turn_mode'
+      | 'greeting_state'
+      | 'input_muted'
+      | 'playback_blocked',
     handler:
       | ((s: VoiceSessionState) => void)
       | ((t: TranscriptEntry) => void)
       | ((event: TurnModeEvent) => void)
-      | ((state: GreetingState) => void),
+      | ((state: GreetingState) => void)
+      | ((muted: boolean) => void)
+      | ((blocked: boolean) => void),
   ): Unsubscribe {
     if (event === 'transcript') {
       const h = handler as (t: TranscriptEntry) => void;
@@ -896,6 +1075,20 @@ export class RealtimeSession implements VoiceSession {
       this.#greetingStateHandlers.add(h);
       return () => {
         this.#greetingStateHandlers.delete(h);
+      };
+    }
+    if (event === 'input_muted') {
+      const h = handler as (muted: boolean) => void;
+      this.#inputMutedHandlers.add(h);
+      return () => {
+        this.#inputMutedHandlers.delete(h);
+      };
+    }
+    if (event === 'playback_blocked') {
+      const h = handler as (blocked: boolean) => void;
+      this.#playbackBlockedHandlers.add(h);
+      return () => {
+        this.#playbackBlockedHandlers.delete(h);
       };
     }
     const h = handler as (s: VoiceSessionState) => void;
@@ -945,6 +1138,69 @@ export class RealtimeSession implements VoiceSession {
     if (next === this.#greetingState) return;
     this.#greetingState = next;
     for (const handler of this.#greetingStateHandlers) handler(next);
+  }
+
+  #setInputMutedState(next: boolean): void {
+    if (next === this.#inputMuted) return;
+    this.#inputMuted = next;
+    this.#inputMuteRequest += 1;
+    this.#notifyInputMuted(next);
+  }
+
+  /**
+   * Subscriber failures stay isolated so they cannot unwind a mute change.
+   * Notification stops once a re-entrant subscriber has replaced the value,
+   * because that newer change already notified every subscriber.
+   */
+  #notifyInputMuted(next: boolean): void {
+    for (const handler of this.#inputMutedHandlers) {
+      if (this.#inputMuted !== next) return;
+      try {
+        handler(next);
+      } catch (error) {
+        this.#logger.warn('input_muted subscriber failed', error);
+      }
+    }
+  }
+
+  /**
+   * A failed mute must not leave `inputMuted` reporting a closed microphone.
+   * The retained value returns to `false` only while the failed request is
+   * still the latest one, so a newer request or connection is left alone.
+   */
+  #applyAdapterInputMute(muted: boolean): void {
+    const control = this.#adapter.inputControl;
+    if (!control) return;
+    const request = this.#inputMuteRequest;
+    const failed = (error: unknown): void => {
+      this.#logger.warn('adapter inputControl.setInputEnabled failed', error);
+      if (muted && request === this.#inputMuteRequest)
+        this.#setInputMutedState(false);
+    };
+    try {
+      void Promise.resolve(control.setInputEnabled(!muted)).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  /**
+   * Subscriber failures stay isolated so one cannot hide a playback change
+   * from later subscribers. Notification stops once a re-entrant subscriber
+   * has replaced the value, because that newer change already notified every
+   * subscriber.
+   */
+  #setPlaybackBlocked(next: boolean): void {
+    if (next === this.#playbackBlocked) return;
+    this.#playbackBlocked = next;
+    for (const handler of this.#playbackBlockedHandlers) {
+      if (this.#playbackBlocked !== next) return;
+      try {
+        handler(next);
+      } catch (error) {
+        this.#logger.warn('playback_blocked subscriber failed', error);
+      }
+    }
   }
 
   /**
@@ -1463,8 +1719,9 @@ export class RealtimeSession implements VoiceSession {
     switch (run.status) {
       case 'finished': {
         // A UI-only run finishes after the client acknowledged its change, so
-        // the screen already shows it. Other runs can finish before their
-        // changes are applied, so the answer never describes the screen.
+        // the screen already shows it, unless the run reports the screen
+        // unconfirmed. Other runs can finish before their changes are
+        // applied, so the answer never describes the screen.
         if (refusedChange !== undefined)
           return this.#answerApplyFailed(
             epoch,
@@ -1472,7 +1729,10 @@ export class RealtimeSession implements VoiceSession {
             invocation,
             refusedChange.message,
           );
-        if (run.disposition === 'ui_only') {
+        if (
+          run.disposition === 'ui_only' &&
+          run.outcome.screenUnconfirmed !== true
+        ) {
           await this.#sendSubmitIntentResult(
             epoch,
             callId,
@@ -1577,7 +1837,7 @@ export class RealtimeSession implements VoiceSession {
       this.#groundingRevision++;
     }
     return this.#clampGrounding(
-      `UI snapshot r${this.#groundingRevision} (replaces earlier snapshots; data only): ${summary}`,
+      `${groundingPrefix(this.#groundingRevision)}${summary}`,
     );
   }
 

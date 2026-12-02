@@ -1,9 +1,17 @@
-import type { Unsubscribe, VoiceSessionState } from '@maelstrom-co/client';
+import type {
+  Unsubscribe,
+  VoiceActivity,
+  VoiceSessionState,
+} from '@maelstrom-co/client';
 import { Logger } from '@maelstrom-co/client';
 import type { MessageId, ToolCallId } from '@maelstrom-co/protocol';
 import type {
   AdapterAudioStreams,
   AdapterConnectOptions,
+  AdapterInputControl,
+  AdapterPlaybackControl,
+  AdapterVoiceObservation,
+  AdapterVoiceObservations,
   GreetingSpeechResult,
   RealtimeAdapterEvent,
   RealtimeGreetingAdapter,
@@ -34,7 +42,11 @@ import {
   type ReplacePublicationArgs,
 } from './greeting-interruption.js';
 import { GreetingPresentation } from './greeting-presentation.js';
-import { MicrophonePublicationGate } from './microphone-publication-gate.js';
+import {
+  MicrophonePublicationGate,
+  type MicrophonePublicationLease,
+  MicrophoneTrackHolds,
+} from './microphone-publication-gate.js';
 import type {
   OpenAIAdapterOptions,
   SynthesizeGreeting,
@@ -202,19 +214,66 @@ export class OpenAIAdapter
   readonly #playbackBargeInConfig: ResolvedBrowserVadConfig;
   #playbackBargeIn: PlaybackBargeIn | undefined;
   readonly #greetingGate: MicrophonePublicationGate;
+  readonly #inputMuteGate: MicrophonePublicationGate;
+  #inputMuteLease: MicrophonePublicationLease | undefined;
+  #inputMuted = false;
   readonly #greetingPresentation: GreetingPresentation;
   readonly #playoutDiagnostics: WebRtcPlayoutDiagnostics | undefined;
   readonly #handlers = new Set<(event: RealtimeAdapterEvent) => void>();
   readonly #transcripts = new TranscriptObservationFeed();
+  readonly #mediaHandlers = new Set<(event: AdapterVoiceObservation) => void>();
+  #userSpeech: VoiceActivity = 'unknown';
   readonly #remotePlayback = new RemoteAudioPlayback();
 
   /**
    * Transcript fragments on a local receipt-time timeline, one per provider
    * conversation item. The item's final event revises its fragment with the
    * full text. The fixed greeting appears as one final assistant fragment when
-   * its playback starts. Media evidence is not reported.
+   * its playback starts. While local playback barge-in runs, its microphone
+   * detector reports media `userSpeech`: active on onset, inactive on end, and
+   * unknown then inactive on a misfire. User speech returns to unknown when the
+   * detector becomes unavailable or the connection ends. Other media evidence
+   * is not reported.
    */
-  readonly observations = this.#transcripts;
+  readonly observations: AdapterVoiceObservations = {
+    subscribe: (handler) => {
+      const releaseTranscripts = this.#transcripts.subscribe(handler);
+      this.#mediaHandlers.add(handler);
+      return () => {
+        releaseTranscripts();
+        this.#mediaHandlers.delete(handler);
+      };
+    },
+  };
+
+  /**
+   * Microphone input gate that mutes user capture on the active connection
+   * without disconnecting or cancelling in-flight tool work.
+   */
+  readonly inputControl: AdapterInputControl = {
+    setInputEnabled: (enabled: boolean): void => {
+      this.#setInputEnabled(enabled);
+    },
+  };
+
+  /**
+   * Provider-neutral playback-recovery capability backed by the remote audio
+   * element. Reports blocked state on autoplay refusal and retries playback
+   * without reconnecting.
+   */
+  readonly playbackControl: AdapterPlaybackControl = {
+    isBlocked: (): boolean => this.#remotePlayback.getStatus() === 'blocked',
+    subscribe: (handler: () => void): Unsubscribe => {
+      let blocked = this.#remotePlayback.getStatus() === 'blocked';
+      return this.#remotePlayback.subscribe(() => {
+        const next = this.#remotePlayback.getStatus() === 'blocked';
+        if (next === blocked) return;
+        blocked = next;
+        handler();
+      });
+    },
+    resume: (): Promise<void> => this.resumeAudioPlayback(),
+  };
 
   #pc: RTCPeerConnection | undefined;
   #dc: RTCDataChannel | undefined;
@@ -277,8 +336,14 @@ export class OpenAIAdapter
           this.#logger.debug('audio playout', diagnostic),
         )
       : undefined;
+    const microphoneHolds = new MicrophoneTrackHolds();
     this.#greetingGate = new MicrophonePublicationGate(
       () => this.#connectionGeneration,
+      microphoneHolds,
+    );
+    this.#inputMuteGate = new MicrophonePublicationGate(
+      () => this.#connectionGeneration,
+      microphoneHolds,
     );
     this.#greetingPresentation = new GreetingPresentation({
       synthesize: this.#synthesizeGreeting,
@@ -401,14 +466,30 @@ export class OpenAIAdapter
       }
       this.#pc = connection;
       this.#micStream = micStream;
+      this.#applyInputMute();
       this.#connecting = false;
       this.#wireConnectionEvents(connection);
       if (this.#playbackBargeInConfig.enabled) {
+        const generation = this.#connectionGeneration;
         const playbackBargeIn = createPlaybackBargeIn({
           microphone: micStream,
           config: this.#playbackBargeInConfig,
-          onUnavailable: () =>
-            this.#logger.warn('local playback interruption unavailable'),
+          onUnavailable: () => {
+            if (generation === this.#connectionGeneration)
+              this.#reportUserSpeech('unknown');
+            this.#logger.warn('local playback interruption unavailable');
+          },
+          onUserSpeech: (speech) => {
+            if (generation !== this.#connectionGeneration) return;
+            // A retracted onset clears the open speech span before settling inactive.
+            if (speech === 'misfire') {
+              this.#reportUserSpeech('unknown');
+              if (generation !== this.#connectionGeneration) return;
+            }
+            this.#reportUserSpeech(
+              speech === 'speaking' ? 'active' : 'inactive',
+            );
+          },
         });
         this.#playbackBargeIn = playbackBargeIn;
         await playbackBargeIn.ready;
@@ -742,7 +823,9 @@ export class OpenAIAdapter
           session: {
             type: 'realtime',
             tools: opts.tools.map(toOpenAITool),
-            instructions: opts.instructions,
+            instructions: [opts.instructions, opts.conversationInstructions]
+              .filter(Boolean)
+              .join('\n\n'),
             ...this.#audioConfig(),
           },
         };
@@ -950,6 +1033,27 @@ export class OpenAIAdapter
     this.#arbiter = this.#newArbiter();
   }
 
+  #reportUserSpeech(userSpeech: VoiceActivity): void {
+    if (userSpeech === this.#userSpeech) return;
+    this.#userSpeech = userSpeech;
+    const generation = this.#connectionGeneration;
+    for (const handler of [...this.#mediaHandlers]) {
+      // A handler that published a newer value already notified every
+      // observer. A disconnect retires speech evidence, but the terminal
+      // unknown must still reach the rest.
+      if (
+        userSpeech !== this.#userSpeech ||
+        (userSpeech !== 'unknown' && generation !== this.#connectionGeneration)
+      )
+        return;
+      try {
+        handler({ type: 'media', media: { userSpeech } });
+      } catch {
+        // Observers cannot interrupt provider event handling.
+      }
+    }
+  }
+
   #teardown(): void {
     // Invalidate any connect() still mid-handshake so it abandons its own
     // attempt instead of clobbering shared state when its awaits resume.
@@ -959,6 +1063,7 @@ export class OpenAIAdapter
     // Fresh lifecycle state for a later reconnect; player context is retained.
     this.#playbackBargeIn?.destroy();
     this.#playbackBargeIn = undefined;
+    this.#reportUserSpeech('unknown');
     this.#greetingPresentation.disconnect();
     this.#audioEl?.pause();
     if (this.#audioEl) this.#audioEl.srcObject = null;
@@ -977,8 +1082,35 @@ export class OpenAIAdapter
     this.#voiceActivity = 'connected';
     this.#unexpectedEvents = createUnexpectedEventTracker();
     this.#playoutDiagnostics?.clear();
+    this.#inputMuted = false;
+    this.#inputMuteLease = undefined;
     this.#startConnectionGeneration();
     this.#remotePlayback.clear();
+  }
+
+  #setInputEnabled(enabled: boolean): void {
+    const muted = !enabled;
+    if (this.#inputMuted === muted) return;
+    this.#inputMuted = muted;
+    this.#applyInputMute();
+  }
+
+  /**
+   * Holds the input-mute lease exactly while mute is requested and a
+   * microphone stream exists, so a mute requested before capture takes effect
+   * when the stream is assigned.
+   */
+  #applyInputMute(): void {
+    if (!this.#inputMuted) {
+      this.#inputMuteLease?.release();
+      this.#inputMuteLease = undefined;
+      return;
+    }
+    if (this.#inputMuteLease || !this.#micStream) return;
+    this.#inputMuteLease = this.#inputMuteGate.acquire(
+      this.#micStream,
+      this.#connectionGeneration,
+    );
   }
 
   #handleDataChannelMessage(raw: unknown, generation: number): void {

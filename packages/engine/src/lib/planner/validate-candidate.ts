@@ -47,6 +47,12 @@ export interface CandidateValidatorInput {
   readonly messageId: MessageId;
   readonly logger: Logger;
   readonly validatePlan?: PlanValidator;
+  /**
+   * Accepts a needs-clarification result for a request without
+   * `skipReply: true`. Only a caller that ships the clarification itself
+   * sets it.
+   */
+  readonly acceptClarification?: boolean;
   /** Called with every report the validator returns, cached ones included. */
   readonly onValidated?: (
     report: Result<FullValidatedPlannerOutput, EngineError>,
@@ -164,12 +170,19 @@ function describeType(type: unknown): string {
 }
 
 // Stages can validate a clarification through ctx.validate, so this check
-// rejects one for a request without skipReply before any stage acts on it.
+// rejects one for a request without skipReply, unless the caller accepts a
+// clarification, before any stage acts on it.
 function processNeedsClarification(
-  { request, enumSnapshot, messageId, logger }: CandidateValidatorInput,
+  {
+    request,
+    enumSnapshot,
+    messageId,
+    logger,
+    acceptClarification,
+  }: CandidateValidatorInput,
   output: NeedsClarification,
 ): Result<FullValidatedNeedsClarification, EngineError> {
-  if (request.skipReply !== true) {
+  if (request.skipReply !== true && acceptClarification !== true) {
     const failure = validationError(
       'planner returned a needs-clarification result, which requires a request with skipReply: true',
       'planner',

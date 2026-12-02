@@ -1643,6 +1643,8 @@ function createSession(overrides: SessionOverrides = {}) {
     diagnostics: { run: observe, session: () => undefined },
     recordScreenNote: (runId, turnId, text) =>
       transcript.recordScreenNote(runId, turnId, text),
+    recordUiChange: (runId, turnId, text) =>
+      transcript.recordUiChange(runId, turnId, text),
     logger,
     scheduleTimeout: time.clock.scheduleTimeout,
     acknowledgementTimeoutMs: ACKNOWLEDGEMENT_TIMEOUT_MS,
@@ -1662,6 +1664,7 @@ function createSession(overrides: SessionOverrides = {}) {
     observe,
     logger,
     clock: time.clock.now,
+    wallClock: () => 0,
     scheduleTimeout: time.clock.scheduleTimeout,
     screenChanges,
     transcript,

@@ -1,10 +1,12 @@
 import type {
   AdapterAudioStreams,
   AdapterDiagnosticSource,
+  AdapterPlaybackControl,
   AdapterVoiceObservation,
   AdapterVoiceObservations,
   RealtimeAdapterEvent,
   RealtimeTransportAdapter,
+  TurnMode,
 } from '@maelstrom-co/realtime';
 import {
   type LiveCommand,
@@ -29,6 +31,9 @@ import {
 
 import { type LiveContextKind, LiveDiagnostics } from './live-diagnostics.js';
 
+const SESSION_PAUSED_EVENT = 'session.paused';
+const SESSION_RESUMED_EVENT = 'session.resumed';
+
 /** Browser transport configuration. Factories must return exclusively owned resources. */
 export interface LiveTransportOptions {
   /** Host-owned SDP exchange, usually an authenticated application route. */
@@ -49,8 +54,20 @@ export interface LiveTransportOptions {
    * Speech end plus 200ms of incoming quiet restores exact prior track values;
    * misfires restore immediately. A reply with no quiet gap can be clipped.
    * Unavailable detection falls back to provider-only behavior. preRollMs is unused.
+   * While detection runs, its speech boundaries are reported as media
+   * `userSpeech` observations: active on onset, inactive on end, and unknown
+   * then inactive on a misfire so no completed speech span is recorded.
    */
   readonly playbackBargeIn?: false | true | BrowserVadOptions;
+  /**
+   * Turn mode each connection starts in, default false (automatic). When true,
+   * microphone tracks are muted at connect, `turn_mode` is emitted as `manual`,
+   * and callers unmute and mute with {@link OpenAILiveTransport.startTurn} and
+   * {@link OpenAILiveTransport.endTurn}. {@link OpenAILiveTransport.setTurnMode}
+   * switches mode on a live connection. Prior track `enabled` values are
+   * restored on close.
+   */
+  readonly manualTurns?: boolean;
 }
 
 /**
@@ -122,9 +139,13 @@ type Run = {
   answered: boolean;
   connected: boolean;
   closing: boolean;
+  manualTurns: boolean;
+  turnActive: boolean;
+  inputMuted: boolean;
   peer?: RTCPeerConnection;
   channel?: RTCDataChannel;
   mic?: MediaStream;
+  micEnabledPrior: Map<MediaStreamTrack, boolean>;
   playback?: MediaStream;
   audio?: HTMLAudioElement;
   bargeIn?: PlaybackBargeIn;
@@ -145,6 +166,9 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
   /** Optional projected native evidence; subscribing never starts media or transport work. */
   readonly diagnostics: AdapterDiagnosticSource = this.diagnosticFeed;
   private run?: Run;
+  // A mute requested while no run exists. The next run starts with it, so the
+  // microphone never opens between track attachment and the caller's reapply.
+  private pendingInputMuted = false;
   private generation = 0;
   private snapshot: LiveTransportSnapshot = {
     generation: 0,
@@ -163,6 +187,7 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
   private readonly handshakeMs: number;
   private readonly closeMs: number;
   private readonly bargeInConfig: ResolvedBrowserVadConfig;
+  private readonly manualTurns: boolean;
 
   /** Optional continuous evidence channel; transcript fragments never imply final turns. */
   readonly observations: AdapterVoiceObservations = {
@@ -174,11 +199,27 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
     },
   };
 
+  /** Provider-neutral playback-recovery capability backed by transport playback state. */
+  readonly playbackControl: AdapterPlaybackControl = {
+    isBlocked: (): boolean => this.snapshot.playback === 'blocked',
+    subscribe: (handler: () => void): (() => void) => {
+      let blocked = this.snapshot.playback === 'blocked';
+      return this.subscribe(() => {
+        const next = this.snapshot.playback === 'blocked';
+        if (next === blocked) return;
+        blocked = next;
+        handler();
+      });
+    },
+    resume: (): Promise<void> => this.activateAudio(),
+  };
+
   /** Creates an inert transport. No media or billed session starts until connect. */
   constructor(private readonly options: LiveTransportOptions) {
     this.bargeInConfig = resolveBrowserVadConfig(
       options.playbackBargeIn ?? false,
     );
+    this.manualTurns = options.manualTurns ?? false;
     this.handshakeMs = options.handshakeTimeoutMs ?? 45_000;
     this.closeMs = options.closeTimeoutMs ?? 15_000;
     if (
@@ -238,9 +279,14 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
       answered: false,
       connected: false,
       closing: false,
+      manualTurns: this.manualTurns,
+      turnActive: false,
+      micEnabledPrior: new Map(),
+      inputMuted: this.pendingInputMuted,
       releases: [],
     };
     this.run = run;
+    this.pendingInputMuted = false;
     this.snapshot = {
       generation: run.id,
       state: 'connecting',
@@ -271,6 +317,54 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
         new LiveTransportError('output_unavailable', { fatal: false }),
       );
     return this.play(run);
+  }
+
+  /** Opens the microphone for a manual turn unless input is muted, in which case it opens when input is re-enabled during the turn. No-op unless connected in manual turn mode. */
+  startTurn(): void {
+    const run = this.run;
+    if (!run?.manualTurns || !run.connected || run.closing) return;
+    run.turnActive = true;
+    this.applyMicrophoneGate(run);
+  }
+
+  /** Closes the microphone to end a manual turn. No-op unless connected in manual turn mode. */
+  endTurn(): void {
+    const run = this.run;
+    if (!run?.manualTurns || !run.connected || run.closing) return;
+    run.turnActive = false;
+    this.applyMicrophoneGate(run);
+  }
+
+  /**
+   * Switches the established connection between manual and automatic turns
+   * without reconnecting, then emits `turn_mode`. Manual mode closes the
+   * microphone until the next {@link OpenAILiveTransport.startTurn}, and
+   * automatic mode reopens it unless input is muted. No-op while
+   * disconnected, closing, or already in the requested mode. The next
+   * connection starts in the configured mode.
+   */
+  setTurnMode(mode: TurnMode): void {
+    const run = this.run;
+    const manualTurns = mode === 'manual';
+    if (!run?.connected || run.closing || run.manualTurns === manualTurns)
+      return;
+    run.manualTurns = manualTurns;
+    run.turnActive = false;
+    this.applyMicrophoneGate(run);
+    if (this.current(run) && !run.closing && run.manualTurns === manualTurns)
+      this.emit({ type: 'turn_mode', mode });
+  }
+
+  /** Mutes or unmutes local microphone tracks without affecting connection, delegation, or playback. In manual turn mode, enabling input opens the microphone only while a turn is active. A request made while no connection exists applies to the next `connect()` and is dropped by `disconnect()`. */
+  setInputEnabled(enabled: boolean): void {
+    const run = this.run;
+    if (!run) {
+      this.pendingInputMuted = !enabled;
+      return;
+    }
+    if (run.closing) return;
+    run.inputMuted = !enabled;
+    this.applyMicrophoneGate(run);
   }
 
   /** Submits one command only to the supplied generation. There is no queue, retry, or success acknowledgment. */
@@ -309,11 +403,15 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
   /** Stops participation promptly, then drains session.closed for a bounded interval. Never waits for host tool work. */
   disconnect(): Promise<void> {
     const run = this.run;
-    if (!run) return Promise.resolve();
+    if (!run) {
+      this.pendingInputMuted = false;
+      return Promise.resolve();
+    }
     if (run.closing) return run.ended.promise;
     run.closing = true;
     run.bargeIn?.destroy();
     clearTimeout(run.disconnectedTimer);
+    this.restoreMicrophoneEnabled(run);
     stop(run.mic);
     attempt(() => run.audio?.pause());
     this.media({
@@ -481,19 +579,32 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
         microphone: run.mic,
         config: this.bargeInConfig,
         onUnavailable: () => {
-          if (this.current(run) && !run.closing)
-            this.emit({
-              type: 'error',
-              error: new LiveTransportError('playback_barge_in_unavailable', {
-                fatal: false,
-              }),
-            });
+          if (!this.current(run) || run.closing) return;
+          this.media({ userSpeech: 'unknown' });
+          this.emit({
+            type: 'error',
+            error: new LiveTransportError('playback_barge_in_unavailable', {
+              fatal: false,
+            }),
+          });
+        },
+        onUserSpeech: (speech) => {
+          if (!this.current(run) || run.closing) return;
+          // A retracted onset clears the open speech span before settling inactive.
+          if (speech === 'misfire') {
+            this.media({ userSpeech: 'unknown' });
+            if (!this.current(run) || run.closing) return;
+          }
+          this.media({
+            userSpeech: speech === 'speaking' ? 'active' : 'inactive',
+          });
         },
       });
       if (run.playback) run.bargeIn.attach(run.playback);
       await this.wait(run, run.bargeIn.ready);
       this.assert(run);
     }
+    if (run.manualTurns || run.inputMuted) this.applyMicrophoneGate(run);
     for (const track of run.mic.getAudioTracks()) {
       peer.addTrack(track, run.mic);
       this.listen(run, track, 'ended', () => {
@@ -501,10 +612,7 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
           this.fail(run, new LiveTransportError('microphone_ended'));
       });
       const observe = () => {
-        if (this.current(run) && !run.closing)
-          this.media({
-            microphone: track.enabled && !track.muted ? 'active' : 'inactive',
-          });
+        if (this.current(run) && !run.closing) this.observeMicrophone(run);
       };
       this.listen(run, track, 'mute', observe);
       this.listen(run, track, 'unmute', observe);
@@ -566,7 +674,10 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
     if (!this.current(run) || run.closing) return;
     this.emit({ type: 'state', state: 'connected' });
     if (!this.current(run) || run.closing) return;
-    this.emit({ type: 'turn_mode', mode: 'automatic' });
+    this.emit({
+      type: 'turn_mode',
+      mode: run.manualTurns ? 'manual' : 'automatic',
+    });
     if (this.current(run) && !run.closing) run.ready.resolve();
   }
   private receive(run: Run, event: LiveServerEvent): void {
@@ -654,6 +765,15 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
           endMs: event.end_ms,
         },
       });
+    } else if (
+      !run.closing &&
+      (event.type === SESSION_PAUSED_EVENT ||
+        event.type === SESSION_RESUMED_EVENT)
+    ) {
+      this.mediaEvent({
+        type: 'processing',
+        processing: event.type === SESSION_PAUSED_EVENT ? 'standby' : 'active',
+      });
     }
     if (this.current(run)) this.publishNative(run, event);
   }
@@ -697,6 +817,7 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
     clearTimeout(run.disconnectedTimer);
     for (const release of run.releases) attempt(release);
     run.bargeIn?.destroy();
+    this.restoreMicrophoneEnabled(run);
     stop(run.mic);
     stop(run.playback);
     attempt(() => run.audio?.pause());
@@ -766,7 +887,10 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
       if (
         generation !== this.generation ||
         run !== this.run ||
-        closing !== run?.closing
+        closing !== run?.closing ||
+        (event.type === 'turn_mode' &&
+          run !== undefined &&
+          run.manualTurns !== (event.mode === 'manual'))
       )
         break;
       try {
@@ -775,6 +899,36 @@ export class OpenAILiveTransport implements RealtimeTransportAdapter<LiveSession
         this.callbackFailure(generation, run, closing);
       }
     }
+  }
+  private observeMicrophone(run: Run): void {
+    const active = run.mic
+      ?.getAudioTracks()
+      .some((track) => track.enabled && !track.muted);
+    this.media({ microphone: active ? 'active' : 'inactive' });
+  }
+  // A user mute wins over an active manual turn, and manual mode keeps the
+  // microphone closed outside a turn even when input is not muted.
+  private applyMicrophoneGate(run: Run): void {
+    const tracks = run.mic?.getAudioTracks() ?? [];
+    const enabled = !run.inputMuted && (!run.manualTurns || run.turnActive);
+    for (const track of tracks) {
+      if (!run.micEnabledPrior.has(track))
+        run.micEnabledPrior.set(track, track.enabled);
+      track.enabled = enabled;
+    }
+    if (tracks.length > 0 && this.current(run) && !run.closing)
+      this.observeMicrophone(run);
+  }
+  // A muted microphone stays closed through teardown until its tracks stop.
+  private restoreMicrophoneEnabled(run: Run): void {
+    if (!run.inputMuted) {
+      for (const [track, prior] of run.micEnabledPrior) {
+        attempt(() => {
+          track.enabled = prior;
+        });
+      }
+    }
+    run.micEnabledPrior.clear();
   }
   private media(
     media: Extract<AdapterVoiceObservation, { type: 'media' }>['media'],

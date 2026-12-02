@@ -149,6 +149,15 @@ export type {
   IntentSubmission,
 } from './lib/orchestrator/intent-scheduler.types.js';
 export type {
+  RequestActionOutcome,
+  RequestActionTarget,
+  RequestOutcome,
+  RequestOutcomesState,
+  RequestOutcomeStatus,
+  RequestOutcomeView,
+} from './lib/orchestrator/request-outcome.types.js';
+export { REQUEST_OUTCOME_RETENTION } from './lib/orchestrator/request-outcome.types.js';
+export type {
   AgentRunAccepted,
   AgentRunBase,
   AgentRunChange,
@@ -171,6 +180,10 @@ export type {
   SettledAgentRun,
 } from './lib/orchestrator/agent-run-state.js';
 export { isSettled } from './lib/orchestrator/agent-run-state.js';
+export type {
+  AgentHistorySnapshot,
+  AgentHistoryStatus,
+} from './lib/orchestrator/agent-history-tracker.js';
 export type {
   AgentConversationEvents,
   AgentInputAcceptedEvent,
@@ -212,6 +225,13 @@ export type { UpdateCoordinatorEvents } from './lib/update-coordination/update-c
 export { UpdateCoordinator } from './lib/update-coordination/update-coordinator.js';
 export type { UpdateCoordinatorOptions } from './lib/update-coordination/update-coordinator.types.js';
 // Utilities
+export {
+  createReferenceResolver,
+  DEFAULT_MAX_REFERENCE_CHOICES,
+  type ReferenceResolution,
+  type ReferenceResolver,
+  type ReferenceResolverOptions,
+} from './lib/reference-resolver.js';
 export { Logger } from './lib/utils/logger.js';
 export type { EventMap, EventSubscriber } from './lib/utils/typed-emitter.js';
 export { TypedEmitter } from './lib/utils/typed-emitter.js';
@@ -250,6 +270,7 @@ export type {
   VoiceMediaObservation,
   VoiceObservationSnapshot,
   VoiceObservationSource,
+  VoiceProcessingState,
 } from './lib/voice-session/voice-observations.js';
 export type {
   GroundingUpdate,

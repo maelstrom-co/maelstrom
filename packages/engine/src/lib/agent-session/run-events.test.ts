@@ -140,6 +140,53 @@ test('a cancelled run keeps its reason and never reports negative elapsed time',
   ).toBe(true);
 });
 
+test('a completed run on an unconfirmed screen keeps its reply and reports screenUnconfirmed on the event and the metadata', () => {
+  const ending = buildRunEnding(
+    run,
+    30.4,
+    'Already there.',
+    undefined,
+    undefined,
+    true,
+  );
+  expect(ending.events.at(-1)).toEqual({
+    type: 'finished',
+    version: AGENT_WIRE_VERSION,
+    runId: run.runId,
+    ok: true,
+    reason: 'completed',
+    reply: 'Already there.',
+    screenUnconfirmed: true,
+    metrics,
+  });
+  expect(ending.metadata).toEqual({
+    reason: 'completed',
+    outcome: 'succeeded',
+    ...metricsMetadata,
+    durationMs: 20,
+    screenUnconfirmed: true,
+  });
+  expect(
+    ending.events.every((event) => AgentEventSchema.safeParse(event).success),
+  ).toBe(true);
+});
+
+test('a failed run never reports screenUnconfirmed', () => {
+  const ending = buildRunEnding(
+    run,
+    30.4,
+    undefined,
+    {
+      code: 'ui_apply_failed',
+      error: 'The UI change could not be fully applied.',
+    },
+    undefined,
+    true,
+  );
+  expect(ending.events.at(-1)).not.toHaveProperty('screenUnconfirmed');
+  expect(ending.metadata).not.toHaveProperty('screenUnconfirmed');
+});
+
 test('a completed run without a reply sends no message and finishes without a reply', () => {
   const ending = buildRunEnding(run, 30.4, undefined);
   expect(ending.events).toEqual([

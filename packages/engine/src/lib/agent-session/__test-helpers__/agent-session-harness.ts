@@ -127,6 +127,7 @@ export interface AgentSessionOverrides {
   readonly budgets?: AgentConfig['budgets'];
   readonly planner?: ClarifyingPlanner;
   readonly acknowledgementTimeoutMs?: number;
+  readonly wallClock?: () => number;
 }
 
 /**
@@ -170,6 +171,9 @@ export function openAgentSession(overrides: AgentSessionOverrides = {}) {
     token: TOKEN_SENTINEL,
     clock: time.clock.now,
     scheduleTimeout: time.clock.scheduleTimeout,
+    ...(overrides.wallClock === undefined
+      ? {}
+      : { wallClock: overrides.wallClock }),
     ...(overrides.acknowledgementTimeoutMs === undefined
       ? {}
       : { acknowledgementTimeoutMs: overrides.acknowledgementTimeoutMs }),

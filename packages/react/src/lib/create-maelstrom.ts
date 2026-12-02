@@ -19,9 +19,14 @@ import { createRegisterVessel } from './register-vessel.js';
 import { createUpdateVessel } from './update-vessel.js';
 import { createUseActions } from './use-actions.js';
 import { createUseAgentEvent } from './use-agent-event.js';
+import { createUseAgentHistory } from './use-agent-history.js';
 import { createUseAgentRun } from './use-agent-run.js';
 import { createUseInstance } from './use-instance.js';
 import { createUseMaelstrom } from './use-maelstrom.js';
+import {
+  createUseLatestRequestOutcome,
+  createUseRequestOutcome,
+} from './use-request-outcome.js';
 import { createUseVessel } from './use-vessel.js';
 import type { AnyVesselEntry } from './vessel-entry-types.js';
 import { warnOnce } from './warn-once.js';
@@ -84,7 +89,10 @@ export function createMaelstrom<const T extends readonly AnyVesselEntry[]>(
     useActions: createUseActions<T>(contextPair),
     useInstance: createUseInstance(contextPair),
     useAgentRun: createUseAgentRun(contextPair),
+    useAgentHistory: createUseAgentHistory(contextPair),
     useAgentEvent: createUseAgentEvent(contextPair),
+    useRequestOutcome: createUseRequestOutcome(contextPair),
+    useLatestRequestOutcome: createUseLatestRequestOutcome(contextPair),
     registerVessel: createRegisterVessel(contextPair),
     updateVessel: createUpdateVessel<T>(contextPair),
   };

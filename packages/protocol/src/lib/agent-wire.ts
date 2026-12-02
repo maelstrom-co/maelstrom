@@ -12,6 +12,10 @@ import { MaelstromResponseSchema } from './maelstrom-response-schema.ts';
 import { type MessageId, MessageIdSchema } from './message.ts';
 import { type ChartRequest, ChartRequestSchema } from './request.ts';
 import type { MaelstromResponse } from './response.ts';
+import {
+  type SessionHistoryEntry,
+  SessionHistoryEntrySchema,
+} from './session-history-entry.ts';
 
 /**
  * Version of the agent wire contract that every {@link AgentInput} and
@@ -201,6 +205,7 @@ export const AgentUiAppliedInputSchema = z.object({
   changeId: ChangeIdSchema,
   chart: chartSnapshotSchema(),
   actionOutcomes: z.array(AgentActionOutcomeSchema),
+  batchStatus: z.enum(['applied', 'failed', 'unknown']).optional(),
 });
 
 /**
@@ -222,6 +227,14 @@ export interface AgentUiAppliedInput {
    * describes Action i of the Execution Plan.
    */
   actionOutcomes: AgentActionOutcome[];
+  /**
+   * How the change went as a whole. `failed` means the browser refused the
+   * Layout before any Action ran. `unknown` means it may have applied part
+   * of the change, such as an Action that ran before a later one failed.
+   * Clients that omit it leave the Engine to read `actionOutcomes`, where a
+   * failed Action makes the change `unknown`.
+   */
+  batchStatus?: 'applied' | 'failed' | 'unknown';
 }
 
 /**
@@ -382,7 +395,9 @@ export interface AgentUiChangeEvent {
  * text for clients that do not assemble `message` deltas, or the closing
  * message on a budget ending. It is absent when the run failed, was cancelled
  * or ended without text. `error` and `code`
- * carry the cause when the run did not end as intended.
+ * carry the cause when the run did not end as intended. `screenUnconfirmed`
+ * marks a successful `ui_only` run whose screen is not known to match its
+ * reply.
  */
 export const AgentFinishedEventSchema = z
   .object({
@@ -395,6 +410,7 @@ export const AgentFinishedEventSchema = z
     metrics: AgentRunMetricsSchema,
     error: z.string().optional(),
     code: z.string().optional(),
+    screenUnconfirmed: z.literal(true).optional(),
   })
   .refine(
     (e) => e.ok === (e.reason === 'completed' || e.reason === 'waiting'),
@@ -437,19 +453,26 @@ export interface AgentFinishedEvent {
    * meaning as on the `error` event.
    */
   code?: string;
+  /**
+   * Present and `true` only on a successful `ui_only` run whose plan changed
+   * nothing while the screen was unconfirmed, because an earlier change was
+   * never acknowledged. The reply holds, but the screen is not known to match
+   * it. Its absence confirms the screen only on a `ui_only` run.
+   */
+  screenUnconfirmed?: true;
 }
 
 /**
  * A failure the Engine detects after the frame decoded that is not the run's
- * own ending, such as an unknown `ui_applied` or a failed loop-driven UI
- * change. `inputId`
+ * own ending, such as an unknown `ui_applied` or a failed UI change. `inputId`
  * names the offending input and `changeId` the UI change a failed
- * `ui_applied` refers to. `runId` names the run whose loop-driven UI change
- * failed. A frame that does not decode is reported by the `engine.error` frame
- * instead, never by this event. Failures of the run itself are reported by
- * `finished` with reason `error`, while a failed loop-driven UI change is
- * reported here. `error` and `code` have the same meaning as on the
- * `engine.error` frame.
+ * `ui_applied` refers to. `runId` and `changeId` name the run and the UI
+ * change whose planning failed or whose acknowledgement timed out, on both
+ * `ui_only` and agent runs. A frame that does not decode is reported by the
+ * `engine.error` frame instead, never by this event. The run's own ending is
+ * reported by `finished`: a `ui_only` run whose change failed sends this event
+ * and then `finished` with reason `error`. `error` and `code` have the same
+ * meaning as on the `engine.error` frame.
  */
 export const AgentErrorEventSchema = z.object({
   type: z.literal('error'),
@@ -463,8 +486,8 @@ export const AgentErrorEventSchema = z.object({
 
 /**
  * A failure the Engine detects after the frame decoded that is not the run's
- * own ending, such as an unknown `ui_applied` or a failed loop-driven UI
- * change.
+ * own ending, such as an unknown `ui_applied` or a failed UI change of a
+ * `ui_only` or agent run.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
@@ -477,14 +500,16 @@ export interface AgentErrorEvent {
   inputId?: MessageId;
   /**
    * The UI change the failure belongs to: the change a failed `ui_applied`
-   * refers to, or a loop-driven change whose planning failed or whose
-   * acknowledgement timed out.
+   * refers to, or a change of a `ui_only` or agent run whose planning failed
+   * or whose acknowledgement timed out.
    */
   changeId?: ChangeId;
   /**
-   * The run whose loop-driven UI change failed. The event can arrive after that
-   * run's `finished`, and its `changeId` may name a change that no `ui_change`
-   * carried, because a change is named before it is planned.
+   * The run whose UI change failed, on a `ui_only` or agent run. On a
+   * `ui_only` run the event precedes that run's `finished`. On an agent run it
+   * can arrive after that run's `finished`. Its `changeId` may name a change
+   * that no `ui_change` carried, because a change is named before it is
+   * planned.
    */
   runId?: RunId;
   /** Human-readable failure description. */
@@ -613,6 +638,37 @@ export interface AgentToolResultEvent {
 }
 
 /**
+ * Wire-format Zod schema for {@link AgentHistoryEvent}.
+ *
+ * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+ */
+export const AgentHistoryEventSchema = z.object({
+  type: z.literal('history'),
+  version: z.literal(AGENT_WIRE_VERSION),
+  entry: SessionHistoryEntrySchema,
+});
+
+/**
+ * The current projection of one session history entry, sent whenever the
+ * conversation records something that entry shows: the user input that
+ * starts a run, streamed reply text, a closing message, a UI change line or
+ * an injected assistant message. A run that is still going sends its turn
+ * as it stands, so the turn grows with each event. The entry replaces any
+ * earlier entry with the same `kind` and `id`. A turn and an injected message
+ * can carry the same `id` and are distinct entries.
+ *
+ * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+ */
+export interface AgentHistoryEvent {
+  /** Member discriminator. */
+  type: 'history';
+  /** Agent wire version, always {@link AGENT_WIRE_VERSION}. */
+  version: typeof AGENT_WIRE_VERSION;
+  /** The entry as the Engine projects it now. */
+  entry: SessionHistoryEntry;
+}
+
+/**
  * Every event the Engine may send on the agent event stream, discriminated on
  * `type`. Each member carries `version` equal to {@link AGENT_WIRE_VERSION}.
  *
@@ -628,6 +684,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   AgentStartedEventSchema,
   AgentToolCallEventSchema,
   AgentToolResultEventSchema,
+  AgentHistoryEventSchema,
 ]);
 
 /**
@@ -644,7 +701,8 @@ export type AgentEvent =
   | AgentErrorEvent
   | AgentStartedEvent
   | AgentToolCallEvent
-  | AgentToolResultEvent;
+  | AgentToolResultEvent
+  | AgentHistoryEvent;
 
 // The reused schemas infer mutable arrays, so values typed with the read-only
 // `ChartRequest` / `MaelstromResponse` interfaces would not be assignable.
@@ -777,6 +835,14 @@ const _toolResultEventBwd: AgentToolResultEvent extends _InferredAgentToolResult
   ? true
   : false = true;
 
+type _InferredAgentHistoryEvent = z.infer<typeof AgentHistoryEventSchema>;
+const _historyEventFwd: _InferredAgentHistoryEvent extends AgentHistoryEvent
+  ? true
+  : false = true;
+const _historyEventBwd: AgentHistoryEvent extends _InferredAgentHistoryEvent
+  ? true
+  : false = true;
+
 type _InferredAgentEvent = z.infer<typeof AgentEventSchema>;
 const _eventFwd: _InferredAgentEvent extends AgentEvent ? true : false = true;
 const _eventBwd: AgentEvent extends _InferredAgentEvent ? true : false = true;
@@ -810,6 +876,8 @@ void [
   _toolCallEventBwd,
   _toolResultEventFwd,
   _toolResultEventBwd,
+  _historyEventFwd,
+  _historyEventBwd,
   _eventFwd,
   _eventBwd,
 ];

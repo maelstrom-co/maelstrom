@@ -4,8 +4,11 @@ import {
   AgentInputMessage,
   decodeServerEnvelope,
   encodeEnvelope,
+  InstanceId,
   MessageId,
   SessionId,
+  VariantName,
+  VesselId,
 } from '@maelstrom-co/protocol';
 import type { AnyTextAdapter } from '@tanstack/ai';
 import { fakeText } from '@tanstack/ai/testing';
@@ -28,6 +31,11 @@ vi.mock('@tanstack/ai-openai', () => ({
 
 import { type PlaygroundEnv, SessionDO } from './session-do';
 
+const notes = {
+  instanceId: InstanceId('notes-main'),
+  vesselId: VesselId('notes'),
+  variant: VariantName('main'),
+};
 const chart = {
   type: 'chart_request' as const,
   context: {
@@ -36,8 +44,32 @@ const chart = {
     layoutMode: 'tiling' as const,
   },
   instances: [],
-  vessels: [],
+  vessels: [
+    {
+      id: notes.vesselId,
+      name: 'Notes',
+      description: 'A notes list',
+      defaultVariant: notes.variant,
+      variants: {
+        [notes.variant]: {
+          description: 'All notes',
+          props: {},
+          minSize: { width: 2, height: 2 },
+          actions: [],
+        },
+      },
+    },
+  ],
   layout: { type: 'tiling' as const, tree: [], instances: [] },
+};
+const notesLayout = {
+  tree: [`ID:${notes.instanceId}` as const],
+  instances: [notes],
+};
+const shownChart = {
+  ...chart,
+  instances: [notes],
+  layout: { type: 'tiling' as const, ...notesLayout },
 };
 const frame = (
   input: Parameters<typeof AgentInputMessage>[0]['input'],
@@ -47,7 +79,7 @@ const utterance = () => ({
   type: 'utterance' as const,
   version: AGENT_WIRE_VERSION,
   inputId: MessageId('hosted-input'),
-  text: 'Keep the Chart empty',
+  text: 'Show the notes',
   source: 'text' as const,
   chart,
 });
@@ -93,11 +125,18 @@ const hello = JSON.stringify({
   apiKey: 'sk-0123456789012345678901234567890123456789',
 });
 const response = JSON.stringify({
-  userMessage: 'The Chart is empty.',
+  userMessage: 'Here are the notes.',
   rationale: '',
   executionPlan: [],
-  layout: { tree: [], instances: [] },
+  layout: notesLayout,
 });
+async function untilChange(socket: Socket) {
+  return vi.waitFor(() => {
+    const change = socket.events().find((event) => event.type === 'ui_change');
+    if (!change) throw new Error('Missing UI change');
+    return change;
+  });
+}
 function host(sockets: Socket[]) {
   return new SessionDO(
     {
@@ -117,28 +156,33 @@ it('the hosted socket streams a real Planner response and waits for its own ackn
   const object = host([socket]);
   try {
     await object.webSocketMessage(ws, hello);
-    await object.webSocketMessage(ws, frame(utterance()));
+    let settled = false;
+    const sent = object.webSocketMessage(ws, frame(utterance())).then(() => {
+      settled = true;
+    });
+    const change = await untilChange(socket);
     expect(socket.events().map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
     ]);
-    const change = socket.events().find((event) => event.type === 'ui_change');
-    if (!change) throw new Error('Missing UI change');
+    expect(settled).toBe(false);
     await object.webSocketMessage(
       ws,
       frame({
         type: 'ui_applied',
         version: AGENT_WIRE_VERSION,
         changeId: change.changeId,
-        chart,
+        chart: shownChart,
         actionOutcomes: [],
       }),
     );
+    await sent;
     expect(socket.events().at(-1)).toMatchObject({
       type: 'finished',
       ok: true,
-      reply: 'The Chart is empty.',
+      reply: 'Here are the notes.',
     });
     expect(adapter.state.callCount).toBe(1);
   } finally {
@@ -167,16 +211,15 @@ it('a hosted socket cannot submit another session or acknowledge another connect
       code: 'session_mismatch',
     });
     expect(adapter.state.callCount).toBe(0);
-    await object.webSocketMessage(aw, frame(utterance()));
-    const change = a.events().find((event) => event.type === 'ui_change');
-    if (!change) throw new Error('Missing UI change');
+    const sent = object.webSocketMessage(aw, frame(utterance()));
+    const change = await untilChange(a);
     await object.webSocketMessage(
       bw,
       frame({
         type: 'ui_applied',
         version: AGENT_WIRE_VERSION,
         changeId: change.changeId,
-        chart,
+        chart: shownChart,
         actionOutcomes: [],
       }),
     );
@@ -191,10 +234,11 @@ it('a hosted socket cannot submit another session or acknowledge another connect
         type: 'ui_applied',
         version: AGENT_WIRE_VERSION,
         changeId: change.changeId,
-        chart,
+        chart: shownChart,
         actionOutcomes: [],
       }),
     );
+    await sent;
     expect(a.events().at(-1)).toMatchObject({ type: 'finished', ok: true });
   } finally {
     await object.webSocketClose(aw);
@@ -228,6 +272,7 @@ it.each(['webSocketClose', 'webSocketError'] as const)(
     expect(socket.events().map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
     ]);
     await object.webSocketMessage(
       ws,
@@ -251,19 +296,19 @@ it('a hibernated socket reauthenticates before replaying its buffered agent inpu
       type: 'playground.rehello',
     });
     expect(adapter.state.callCount).toBe(0);
-    await object.webSocketMessage(ws, hello);
-    const change = socket.events().find((event) => event.type === 'ui_change');
-    if (!change) throw new Error('Missing UI change');
+    const reauthenticated = object.webSocketMessage(ws, hello);
+    const change = await untilChange(socket);
     await object.webSocketMessage(
       ws,
       frame({
         type: 'ui_applied',
         version: AGENT_WIRE_VERSION,
         changeId: change.changeId,
-        chart,
+        chart: shownChart,
         actionOutcomes: [],
       }),
     );
+    await reauthenticated;
     expect(socket.events().at(-1)).toMatchObject({
       type: 'finished',
       ok: true,

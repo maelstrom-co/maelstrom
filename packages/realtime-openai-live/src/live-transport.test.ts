@@ -77,7 +77,7 @@ class Peer extends EventTarget {
   offerGate?: Promise<void>;
   localGate?: Promise<void>;
   answerGate?: Promise<void>;
-  addTrack() {}
+  addTrack(_track?: Track) {}
   createDataChannel() {
     return this.channel;
   }
@@ -107,6 +107,7 @@ function harness(
     handshake?: number;
     close?: number;
     playbackBargeIn?: boolean;
+    manualTurns?: boolean;
   } = {},
 ) {
   const peer = new Peer();
@@ -125,6 +126,7 @@ function harness(
   const transport = new OpenAILiveTransport({
     handshakeTimeoutMs: options.handshake ?? 1000,
     playbackBargeIn: options.playbackBargeIn,
+    manualTurns: options.manualTurns,
     closeTimeoutMs: options.close ?? 5,
     createPeer: () => peer as unknown as RTCPeerConnection,
     createAudio: () => audio as unknown as HTMLAudioElement,
@@ -1084,22 +1086,554 @@ describe('continuous evidence and finalization', () => {
 });
 
 test('local Live barge-in gates received audio without sending unsupported cancellation or mutating capture', async () => {
-  const originalContext = globalThis.AudioContext;
+  const vad = installLocalVad();
+  let probeStopped = 0;
+  const h = harness({ playbackBargeIn: true });
+  try {
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+    const output = new Track();
+    Object.assign(output, {
+      clone: () => ({
+        enabled: true,
+        stop: () => {
+          probeStopped++;
+        },
+      }),
+    });
+    h.peer.dispatchEvent(Object.assign(new Event('track'), { track: output }));
+    expect(vad.stream).toBe(h.transport.getAudioStreams().mic);
+    await vad.callbacks.onSpeechStart();
+    expect(output.enabled).toBe(false);
+    expect(h.mic.enabled).toBe(true);
+    expect(h.peer.channel.sent).toEqual([]);
+    await vad.callbacks.onVADMisfire();
+    expect(output.enabled).toBe(true);
+    await vad.callbacks.onSpeechStart();
+    h.peer.channel.event('session.output_transcript.delta', {
+      delta: 'old tail',
+      start_ms: 0,
+      end_ms: 100,
+    });
+    await vad.callbacks.onSpeechEnd();
+    expect(output.enabled).toBe(false);
+    await h.transport.disconnect();
+    expect(probeStopped).toBe(1);
+    expect(output.enabled).toBe(true);
+    await vad.callbacks.onSpeechStart();
+    expect(output.enabled).toBe(true);
+  } finally {
+    await h.transport.disconnect();
+    vad.restore();
+  }
+});
+
+describe('manualTurns', () => {
+  test('mutes mic at connect, emits manual turn_mode, toggles on press/release, and restores on close', async () => {
+    const h = harness({ manualTurns: true });
+    const events: string[] = [];
+    const micStates: Array<string | undefined> = [];
+    const trackEnabledAtAdd: boolean[] = [];
+    h.peer.addTrack = (track?: Track) => {
+      if (track) trackEnabledAtAdd.push(track.enabled);
+    };
+    h.transport.on((event) => {
+      if (event.type === 'turn_mode') events.push(`turn_mode:${event.mode}`);
+      if (event.type === 'state') events.push(`state:${event.state}`);
+    });
+    h.transport.observations.subscribe((obs) => {
+      if (obs.type === 'media' && obs.media.microphone !== undefined)
+        micStates.push(obs.media.microphone);
+    });
+
+    // Calls while disconnected are no-ops.
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(true);
+
+    const ready = h.start();
+    await tick();
+    expect(trackEnabledAtAdd).toEqual([false]);
+    expect(h.mic.enabled).toBe(false);
+    h.started();
+    await ready;
+
+    expect(events).toContain('turn_mode:manual');
+    expect(events).not.toContain('turn_mode:automatic');
+    expect(h.mic.enabled).toBe(false);
+    expect(micStates.at(-1)).toBe('inactive');
+
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(true);
+    expect(micStates.at(-1)).toBe('active');
+
+    h.transport.endTurn();
+    expect(h.mic.enabled).toBe(false);
+    expect(micStates.at(-1)).toBe('inactive');
+
+    // Graceful close restores the track's prior enabled value (true).
+    const closing = h.transport.disconnect();
+    expect(h.mic.enabled).toBe(true);
+    await closing;
+    expect(h.mic.enabled).toBe(true);
+  });
+
+  test('restores prior mic enabled state when closed abruptly mid-press', async () => {
+    const h = harness({ manualTurns: true });
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(true);
+
+    // Mid-press abrupt provider close still restores prior enabled state.
+    h.peer.channel.event('session.closed', {
+      reason: 'normal',
+      usage: { seconds: 1 },
+      session: { id: 'live_opaque' },
+    });
+    expect(h.mic.enabled).toBe(true);
+    expect(h.mic.stopped).toBe(1);
+  });
+
+  test('automatic mode leaves mic enabled, emits automatic turn_mode, and ignores turn methods', async () => {
+    const h = harness();
+    const modes: string[] = [];
+    h.transport.on((event) => {
+      if (event.type === 'turn_mode') modes.push(event.mode);
+    });
+
+    const ready = h.start();
+    await tick();
+    expect(h.mic.enabled).toBe(true);
+    h.started();
+    await ready;
+
+    expect(modes).toEqual(['automatic']);
+    h.transport.endTurn();
+    expect(h.mic.enabled).toBe(true);
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(true);
+  });
+
+  test('setTurnMode switches both ways mid-session without reconnecting', async () => {
+    const h = harness();
+    const modes: string[] = [];
+    h.transport.on((event) => {
+      if (event.type === 'turn_mode') modes.push(event.mode);
+    });
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+
+    h.transport.setTurnMode('manual');
+    expect(modes).toEqual(['automatic', 'manual']);
+    expect(h.mic.enabled).toBe(false);
+
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(true);
+
+    h.transport.setTurnMode('automatic');
+    expect(modes).toEqual(['automatic', 'manual', 'automatic']);
+    expect(h.mic.enabled).toBe(true);
+    h.transport.endTurn();
+    expect(h.mic.enabled).toBe(true);
+
+    h.transport.setTurnMode('automatic');
+    expect(modes).toEqual(['automatic', 'manual', 'automatic']);
+
+    h.transport.setTurnMode('manual');
+    expect(h.mic.enabled).toBe(false);
+    expect(modes.at(-1)).toBe('manual');
+    expect(h.mic.stopped).toBe(0);
+  });
+
+  test('setTurnMode does not emit a mode that a nested switch replaced', async () => {
+    const h = harness();
+    const modes: string[] = [];
+    h.transport.on((event) => {
+      if (event.type === 'turn_mode') modes.push(event.mode);
+    });
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+
+    let nested = false;
+    h.transport.observations.subscribe((event) => {
+      if (event.type !== 'media' || nested) return;
+      nested = true;
+      h.transport.setTurnMode('automatic');
+    });
+    h.transport.setTurnMode('manual');
+
+    expect(nested).toBe(true);
+    expect(modes).toEqual(['automatic', 'automatic']);
+    expect(h.mic.enabled).toBe(true);
+  });
+
+  test('setTurnMode stops dispatching a mode that a subscriber replaced', async () => {
+    const h = harness();
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+
+    const seen: string[] = [];
+    h.transport.on((event) => {
+      if (event.type !== 'turn_mode') return;
+      if (event.mode === 'manual') h.transport.setTurnMode('automatic');
+    });
+    h.transport.on((event) => {
+      if (event.type === 'turn_mode') seen.push(event.mode);
+    });
+    h.transport.setTurnMode('manual');
+
+    expect(seen).toEqual(['automatic']);
+    expect(h.mic.enabled).toBe(true);
+  });
+
+  test('setTurnMode is a no-op while disconnected and each connection starts in the configured mode', async () => {
+    const h = harness();
+    const modes: string[] = [];
+    h.transport.on((event) => {
+      if (event.type === 'turn_mode') modes.push(event.mode);
+    });
+    h.transport.setTurnMode('manual');
+    expect(modes).toEqual([]);
+    expect(h.mic.enabled).toBe(true);
+
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+    expect(modes).toEqual(['automatic']);
+    expect(h.mic.enabled).toBe(true);
+  });
+});
+
+describe('manualTurns with input mute', () => {
+  async function connected(options: { manualTurns?: boolean } = {}) {
+    const h = harness({ manualTurns: true, ...options });
+    const micStates: Array<string | undefined> = [];
+    h.transport.observations.subscribe((obs) => {
+      if (obs.type === 'media' && obs.media.microphone !== undefined)
+        micStates.push(obs.media.microphone);
+    });
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+    return { ...h, micStates };
+  }
+
+  test('mute and unmute inside a press reopens the microphone', async () => {
+    const h = await connected();
+
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(true);
+    h.transport.setInputEnabled(false);
+    expect(h.mic.enabled).toBe(false);
+    h.transport.setInputEnabled(true);
+    expect(h.mic.enabled).toBe(true);
+    expect(h.micStates.at(-1)).toBe('active');
+  });
+
+  test('a mute set while connecting holds through track setup and a turn start', async () => {
+    const h = harness({ manualTurns: true });
+    const trackEnabledAtAdd: boolean[] = [];
+    h.peer.addTrack = (track?: Track) => {
+      if (track) trackEnabledAtAdd.push(track.enabled);
+    };
+    const ready = h.start();
+    h.transport.setInputEnabled(false);
+    await tick();
+    expect(trackEnabledAtAdd).toEqual([false]);
+    h.started();
+    await ready;
+
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(false);
+    h.transport.endTurn();
+    h.transport.setInputEnabled(true);
+    expect(h.mic.enabled).toBe(false);
+  });
+
+  test('mute still wins after switching turn mode either way', async () => {
+    const h = await connected({ manualTurns: true });
+    h.transport.setInputEnabled(false);
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(false);
+
+    h.transport.setTurnMode('automatic');
+    expect(h.mic.enabled).toBe(false);
+    h.transport.setInputEnabled(true);
+    expect(h.mic.enabled).toBe(true);
+
+    h.transport.setInputEnabled(false);
+    h.transport.setTurnMode('manual');
+    h.transport.startTurn();
+    expect(h.mic.enabled).toBe(false);
+    h.transport.setInputEnabled(true);
+    expect(h.mic.enabled).toBe(true);
+  });
+
+  for (const manualTurns of [true, false]) {
+    test(`a muted microphone stays closed while a graceful close drains (manualTurns: ${manualTurns})`, async () => {
+      const h = await connected({ manualTurns });
+      if (manualTurns) h.transport.startTurn();
+      expect(h.mic.enabled).toBe(true);
+
+      h.transport.setInputEnabled(false);
+      expect(h.mic.enabled).toBe(false);
+
+      const closing = h.transport.disconnect();
+      expect(h.mic.enabled).toBe(false);
+      await closing;
+      expect(h.mic.enabled).toBe(false);
+      expect(h.mic.stopped).toBeGreaterThan(0);
+    });
+  }
+});
+
+test('session.paused and session.resumed emit processing observations without dropping native events', async () => {
+  const h = harness();
+  const observations: AdapterVoiceObservation[] = [];
+  const nativeTypes: string[] = [];
+  h.transport.observations.subscribe((event) => observations.push(event));
+  h.transport.onServerEvent((event) => nativeTypes.push(event.type));
+  const ready = h.start();
+  await tick();
+  h.started();
+  await ready;
+
+  h.peer.channel.event('session.paused');
+  h.peer.channel.event('session.resumed');
+
+  expect(observations.filter((event) => event.type === 'processing')).toEqual([
+    { type: 'processing', processing: 'standby' },
+    { type: 'processing', processing: 'active' },
+  ]);
+  expect(nativeTypes).toEqual([
+    'session.started',
+    'session.paused',
+    'session.resumed',
+  ]);
+
+  const closing = h.transport.disconnect();
+  h.peer.channel.event('session.paused');
+  h.peer.channel.event('session.resumed');
+  await closing;
+
+  expect(observations.filter((event) => event.type === 'processing')).toEqual([
+    { type: 'processing', processing: 'standby' },
+    { type: 'processing', processing: 'active' },
+  ]);
+});
+
+test('a mute requested before connect keeps the microphone closed from track attachment onward', async () => {
+  const h = harness();
+  const trackEnabledAtAdd: boolean[] = [];
+  h.peer.addTrack = (track?: Track) => {
+    if (track) trackEnabledAtAdd.push(track.enabled);
+  };
+
+  h.transport.setInputEnabled(false);
+  const ready = h.start();
+  await tick();
+  expect(trackEnabledAtAdd).toEqual([false]);
+  h.started();
+  await ready;
+  expect(h.mic.enabled).toBe(false);
+
+  h.transport.setInputEnabled(true);
+  expect(h.mic.enabled).toBe(true);
+});
+
+test('disconnect without a connection drops a mute requested before connect', async () => {
+  const h = harness();
+  const trackEnabledAtAdd: boolean[] = [];
+  h.peer.addTrack = (track?: Track) => {
+    if (track) trackEnabledAtAdd.push(track.enabled);
+  };
+
+  h.transport.setInputEnabled(false);
+  await h.transport.disconnect();
+  const ready = h.start();
+  await tick();
+  h.started();
+  await ready;
+
+  expect(trackEnabledAtAdd).toEqual([true]);
+  expect(h.mic.enabled).toBe(true);
+});
+
+test('playbackControl maps blocked playback, notifies only on blocked transitions, and resumes via activateAudio', async () => {
   const originalStream = globalThis.MediaStream;
-  let callbacks!: {
+  Object.assign(globalThis, { MediaStream: Stream });
+  const h = harness();
+  try {
+    const notifications: boolean[] = [];
+    const unsubscribe = h.transport.playbackControl.subscribe(() => {
+      notifications.push(h.transport.playbackControl.isBlocked());
+    });
+    expect(h.transport.playbackControl.isBlocked()).toBe(false);
+
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+    expect(h.transport.playbackControl.isBlocked()).toBe(false);
+    expect(notifications).toEqual([]);
+
+    h.rejectPlayback(true);
+    h.peer.dispatchEvent(
+      Object.assign(new Event('track'), { track: new Track() }),
+    );
+    await tick();
+    expect(h.transport.getSnapshot().playback).toBe('blocked');
+    expect(h.transport.playbackControl.isBlocked()).toBe(true);
+    expect(notifications).toEqual([true]);
+
+    // Unrelated metadata updates do not re-emit playbackControl notifications.
+    h.peer.channel.event('session.usage.updated', {
+      usage: { seconds: 5 },
+    });
+    expect(notifications).toEqual([true]);
+
+    h.rejectPlayback(false);
+    await h.transport.playbackControl.resume();
+    expect(h.transport.getSnapshot().playback).toBe('accepted');
+    expect(h.transport.playbackControl.isBlocked()).toBe(false);
+    expect(notifications).toEqual([true, false]);
+
+    // Disconnect clears blocked state and notifies subscribers.
+    h.rejectPlayback(true);
+    await expect(h.transport.playbackControl.resume()).rejects.toThrow();
+    expect(h.transport.playbackControl.isBlocked()).toBe(true);
+    await h.transport.disconnect();
+    expect(h.transport.playbackControl.isBlocked()).toBe(false);
+    expect(notifications).toEqual([true, false, true, false]);
+    unsubscribe();
+  } finally {
+    await h.transport.disconnect();
+    Object.assign(globalThis, { MediaStream: originalStream });
+  }
+});
+
+test('local Live barge-in reports browser VAD user speech as media observations', async () => {
+  const vad = installLocalVad();
+  const h = harness({ playbackBargeIn: true });
+  const speech: unknown[] = [];
+  h.transport.observations.subscribe((event) => {
+    if (event.type === 'media' && 'userSpeech' in event.media)
+      speech.push(event.media.userSpeech);
+  });
+  try {
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+    await vad.callbacks.onSpeechStart();
+    await vad.callbacks.onSpeechEnd();
+    await vad.callbacks.onSpeechStart();
+    await vad.callbacks.onVADMisfire();
+    expect(speech).toEqual([
+      'active',
+      'inactive',
+      'active',
+      'unknown',
+      'inactive',
+    ]);
+    await h.transport.disconnect();
+    await vad.callbacks.onSpeechStart();
+    expect(speech.filter((value) => value !== 'unknown')).toEqual([
+      'active',
+      'inactive',
+      'active',
+      'inactive',
+    ]);
+  } finally {
+    await h.transport.disconnect();
+    vad.restore();
+  }
+});
+
+test('local Live barge-in does not settle a misfire after an observer disconnects', async () => {
+  const vad = installLocalVad();
+  const h = harness({ playbackBargeIn: true });
+  const speech: unknown[] = [];
+  let disconnecting: Promise<void> | undefined;
+  h.transport.observations.subscribe((event) => {
+    if (event.type !== 'media' || !('userSpeech' in event.media)) return;
+    speech.push(event.media.userSpeech);
+    if (event.media.userSpeech === 'unknown' && speech.length === 2)
+      disconnecting = h.transport.disconnect();
+  });
+  try {
+    const ready = h.start();
+    await tick();
+    h.started();
+    await ready;
+    await vad.callbacks.onSpeechStart();
+    await vad.callbacks.onVADMisfire();
+    await disconnecting;
+    expect(speech.at(-1)).toBe('unknown');
+    expect(speech.filter((value) => value !== 'unknown')).toEqual(['active']);
+  } finally {
+    await h.transport.disconnect();
+    vad.restore();
+  }
+});
+
+test('without barge-in the transport reports no browser user speech', async () => {
+  const h = harness();
+  const speech: unknown[] = [];
+  h.transport.observations.subscribe((event) => {
+    if (event.type === 'media' && 'userSpeech' in event.media)
+      speech.push(event.media.userSpeech);
+  });
+  const ready = h.start();
+  await tick();
+  h.started();
+  await ready;
+  h.peer.channel.event('session.input_transcript.delta', {
+    delta: 'hello',
+    start_ms: 0,
+    end_ms: 100,
+  });
+  await tick();
+  expect(speech).toEqual([]);
+  await h.transport.disconnect();
+  expect(speech.filter((value) => value !== 'unknown')).toEqual([]);
+});
+
+interface LocalVad {
+  readonly callbacks: {
     onSpeechStart(): Promise<void>;
     onSpeechEnd(): Promise<void>;
     onVADMisfire(): Promise<void>;
   };
-  let vadStream: MediaStream | undefined;
-  let probeStopped = 0;
+  readonly stream: MediaStream | undefined;
+  restore(): void;
+}
+
+function installLocalVad(): LocalVad {
+  const originalContext = globalThis.AudioContext;
+  const originalStream = globalThis.MediaStream;
+  let callbacks: LocalVad['callbacks'] | undefined;
+  let stream: MediaStream | undefined;
   mock.module('@ricky0123/vad-web', () => ({
     MicVAD: {
       new: async (
-        options: typeof callbacks & { getStream(): Promise<MediaStream> },
+        options: LocalVad['callbacks'] & { getStream(): Promise<MediaStream> },
       ) => {
         callbacks = options;
-        vadStream = await options.getStream();
+        stream = await options.getStream();
         return {
           start: async () => {},
           pause: async () => {},
@@ -1129,47 +1663,19 @@ test('local Live barge-in gates received audio without sending unsupported cance
       }
     },
   });
-  const h = harness({ playbackBargeIn: true });
-  try {
-    const ready = h.start();
-    await tick();
-    h.started();
-    await ready;
-    const output = new Track();
-    Object.assign(output, {
-      clone: () => ({
-        enabled: true,
-        stop: () => {
-          probeStopped++;
-        },
-      }),
-    });
-    h.peer.dispatchEvent(Object.assign(new Event('track'), { track: output }));
-    expect(vadStream).toBe(h.transport.getAudioStreams().mic);
-    await callbacks.onSpeechStart();
-    expect(output.enabled).toBe(false);
-    expect(h.mic.enabled).toBe(true);
-    expect(h.peer.channel.sent).toEqual([]);
-    await callbacks.onVADMisfire();
-    expect(output.enabled).toBe(true);
-    await callbacks.onSpeechStart();
-    h.peer.channel.event('session.output_transcript.delta', {
-      delta: 'old tail',
-      start_ms: 0,
-      end_ms: 100,
-    });
-    await callbacks.onSpeechEnd();
-    expect(output.enabled).toBe(false);
-    await h.transport.disconnect();
-    expect(probeStopped).toBe(1);
-    expect(output.enabled).toBe(true);
-    await callbacks.onSpeechStart();
-    expect(output.enabled).toBe(true);
-  } finally {
-    await h.transport.disconnect();
-    Object.assign(globalThis, {
-      AudioContext: originalContext,
-      MediaStream: originalStream,
-    });
-  }
-});
+  return {
+    get callbacks() {
+      if (!callbacks) throw new Error('MicVAD was not created');
+      return callbacks;
+    },
+    get stream() {
+      return stream;
+    },
+    restore() {
+      Object.assign(globalThis, {
+        AudioContext: originalContext,
+        MediaStream: originalStream,
+      });
+    },
+  };
+}

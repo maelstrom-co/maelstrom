@@ -1,6 +1,9 @@
+import { createReferenceResolver } from '@maelstrom-co/client';
 import { sanitizeControlChars } from '@maelstrom-co/protocol';
 import { useSyncExternalStore } from 'react';
 
+import { browserCalendarContext } from '../../lib/calendar-context';
+import { parseFeedbackQuote } from './feedback-quote';
 import { FEEDBACK_CHARACTER_LIMIT } from './feedback.store';
 import {
   describeTeamChoices,
@@ -32,6 +35,7 @@ export const TASK_STATUS_NAMES: Readonly<Record<TaskStatus, string>> = {
 export const SOURCE_FEEDBACK_LIMIT = FEEDBACK_CHARACTER_LIMIT;
 
 export const NO_PARENT = 'none';
+export const NO_DUE_DATE = 'none';
 
 export interface ProjectTask {
   readonly id: string;
@@ -41,6 +45,12 @@ export interface ProjectTask {
   readonly assigneeId: TeamMemberId | null;
   readonly urgency: TaskUrgency;
   readonly status: TaskStatus;
+  /** ISO calendar date (YYYY-MM-DD) when the task was created. */
+  readonly createdAt: string;
+  /** ISO calendar date (YYYY-MM-DD) when the task is due, or null. */
+  readonly dueDate: string | null;
+  readonly estimate: number;
+  readonly spent: number;
   /** The feedback quote the task was created from, or null. */
   readonly sourceFeedback: string | null;
 }
@@ -51,7 +61,7 @@ export interface ProjectTasksState {
   /** Chris's own ordered list of task ids, separate from each task's urgency. */
   readonly myPriorities: readonly string[];
   /**
-   * The feedback quotes of removed tasks as `normalizeFeedbackQuote` keys,
+   * The feedback quotes of removed tasks as `feedbackSourceKey` keys,
    * each kept once, so a quote can tell dropped from never covered.
    */
   readonly removedSourceFeedback: readonly string[];
@@ -67,7 +77,8 @@ export type TaskFailure =
         | 'parent_not_found'
         | 'unknown_assignee'
         | 'unknown_urgency'
-        | 'unknown_status';
+        | 'unknown_status'
+        | 'invalid_due_date';
       readonly query: string;
     }
   | {
@@ -158,6 +169,8 @@ export interface CreateTaskInput {
   readonly parent?: string;
   readonly assignee?: string;
   readonly urgency?: string;
+  readonly estimate?: number;
+  readonly spent?: number;
   /** The feedback quote the task comes from. */
   readonly source?: string;
 }
@@ -178,6 +191,10 @@ const INITIAL_STATE: ProjectTasksState = {
       assigneeId: 'alex',
       urgency: 'normal',
       status: 'todo',
+      createdAt: '2026-04-06',
+      dueDate: '2026-04-17',
+      estimate: 2,
+      spent: 1,
       sourceFeedback: null,
     },
     {
@@ -188,6 +205,10 @@ const INITIAL_STATE: ProjectTasksState = {
       assigneeId: 'sam',
       urgency: 'normal',
       status: 'todo',
+      createdAt: '2026-04-08',
+      dueDate: null,
+      estimate: 4,
+      spent: 3,
       sourceFeedback: null,
     },
   ],
@@ -199,6 +220,8 @@ const INITIAL_STATE: ProjectTasksState = {
 const TASK_ID = /^(TL-\d+)\b/i;
 const PUBLISHED_LABEL = /^TL-\d+ .+ \([^()]+\)$/i;
 const NO_PARENT_WORDS = new Set([NO_PARENT, '', 'no parent', 'top level']);
+const NO_DUE_DATE_WORDS = new Set([NO_DUE_DATE, '', 'no due date', 'clear']);
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MAX_LISTED_TASKS = 30;
 const PUBLISHED_TITLE_LIMIT = 60;
 // The engine replaces the same characters sanitizeControlChars does, and the
@@ -267,11 +290,21 @@ export function resolveTaskReference(
     return { kind: 'found', task };
   }
 
-  const wanted = normalizeTitle(query);
-  const exact = tasks.filter((task) => normalizeTitle(task.title) === wanted);
-  if (exact.length > 0) return matchFrom(exact);
-
-  return matchFrom(findByFuzzyTitle(wanted, tasks));
+  const match = createReferenceResolver({
+    items: tasks,
+    id: (task) => task.id,
+    title: (task) => task.title,
+    label: (task) => taskReferenceLabel(task),
+    maxChoices: MAX_LISTED_TASKS,
+  }).resolve(query);
+  if (match.kind === 'found') return { kind: 'found', task: match.item };
+  if (match.kind === 'ambiguous') {
+    return {
+      kind: 'ambiguous',
+      candidates: match.candidates.map((task) => task.id),
+    };
+  }
+  return { kind: 'not_found' };
 }
 
 /**
@@ -322,6 +355,14 @@ export function normalizeFeedbackQuote(text: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+/**
+ * The key that matches a feedback quote to task sources: the quoted text
+ * without a trailing attribution, normalized like {@link normalizeFeedbackQuote}.
+ */
+export function feedbackSourceKey(text: string): string {
+  return normalizeFeedbackQuote(parseFeedbackQuote(text).quote);
 }
 
 /** Parents before their children, depth-first, in creation order. */
@@ -425,6 +466,10 @@ export const projectTaskActions = {
       assigneeId,
       urgency,
       status: 'todo',
+      createdAt: browserCalendarContext().localDate,
+      dueDate: null,
+      estimate: input.estimate ?? 0,
+      spent: input.spent ?? 0,
       sourceFeedback: cleanSourceFeedback(input.source),
     };
     setState({
@@ -500,6 +545,15 @@ export const projectTaskActions = {
     return replaceTask(found.task, { status: resolved });
   },
 
+  setDueDate(reference: string, dueDate: string | null): TaskChange {
+    const found = lookup(reference, 'task');
+    if (!found.ok) return found;
+    const resolved = resolveDueDate(dueDate);
+    if (resolved === undefined)
+      return { ok: false, reason: 'invalid_due_date', query: dueDate ?? '' };
+    return replaceTask(found.task, { dueDate: resolved });
+  },
+
   /**
    * Puts a task in Chris's priorities at a 1-based position, or at the end.
    * A task already in the list moves to the position.
@@ -568,7 +622,7 @@ export const projectTaskActions = {
     const source =
       task.sourceFeedback === null
         ? null
-        : normalizeFeedbackQuote(task.sourceFeedback);
+        : feedbackSourceKey(task.sourceFeedback);
     setState({
       ...state,
       tasks,
@@ -610,6 +664,8 @@ export function describeTaskFailure(failure: TaskFailure): string {
       return `${failure.task.id} ${failure.task.title} is not in your priorities.`;
     case 'stale_reference':
       return `"${failure.query}" is out of date. ${failure.task.id} is now "${taskReferenceLabel(failure.task)}". Use the current reference.`;
+    case 'invalid_due_date':
+      return `Due date must be an ISO date (YYYY-MM-DD) or "${NO_DUE_DATE}", got "${failure.query}".`;
   }
 }
 
@@ -680,33 +736,6 @@ function cleanSourceFeedback(source: string | undefined): string | null {
     : clean;
 }
 
-function matchFrom(tasks: readonly ProjectTask[]): TaskReferenceMatch {
-  if (tasks.length === 0) return { kind: 'not_found' };
-  if (tasks.length > 1)
-    return { kind: 'ambiguous', candidates: tasks.map((task) => task.id) };
-  return { kind: 'found', task: tasks[0] as ProjectTask };
-}
-
-function findByFuzzyTitle(
-  wanted: string,
-  tasks: readonly ProjectTask[],
-): ProjectTask[] {
-  if (!wanted) return [];
-  return tasks.filter((task) => {
-    const title = normalizeTitle(task.title);
-    if (!title) return false;
-    return title.includes(wanted) || wanted.includes(title);
-  });
-}
-
-function normalizeTitle(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/["'“”‘’.,!?:]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function isNoParent(reference: string): boolean {
   return NO_PARENT_WORDS.has(reference.trim().toLowerCase());
 }
@@ -719,6 +748,35 @@ function resolveUrgency(urgency: string): TaskUrgency | undefined {
 function resolveStatus(status: string): TaskStatus | undefined {
   const wanted = status.trim().toLowerCase();
   return isTaskStatus(wanted) ? wanted : undefined;
+}
+
+function resolveDueDate(dueDate: string | null): string | null | undefined {
+  if (dueDate === null) return null;
+  const trimmed = dueDate.trim();
+  if (NO_DUE_DATE_WORDS.has(trimmed.toLowerCase())) return null;
+  return parseIsoDate(trimmed);
+}
+
+/**
+ * Returns the value when it is a real ISO calendar date (YYYY-MM-DD), so an
+ * impossible date such as 2026-02-30 is rejected.
+ */
+export function parseIsoDate(value: string): string | undefined {
+  const match = ISO_DATE.exec(value);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day
+  ) {
+    return undefined;
+  }
+  return value;
 }
 
 function listTasks(): string {

@@ -8,6 +8,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -70,8 +71,8 @@ const TeamLoadComponent = (await import('./team-load.component')).default;
 const TriageInboxComponent = (await import('./triage-inbox.component')).default;
 const ProjectPulseComponent = (await import('./project-pulse.component'))
   .default;
-const { __resetTasklaneActivityForTests, getLatestReceipt } =
-  await import('../tasklane-activity');
+const { __resetClickReceiptsForTests, getClickReceipt } =
+  await import('../../lib/click-receipt');
 const {
   __resetBoardFilterStoreForTests,
   boardFilterActions,
@@ -89,7 +90,7 @@ beforeEach(() => {
   __resetFeedbackStoreForTests();
   __resetTaskDetailStoreForTests();
   __resetBoardFilterStoreForTests();
-  __resetTasklaneActivityForTests();
+  __resetClickReceiptsForTests();
 });
 
 afterEach(cleanup);
@@ -108,6 +109,53 @@ describe('Feedback Vessel', () => {
     expect(sourceFeedbackVessel.description).toContain(
       'pass that quote as source',
     );
+  });
+
+  it('renders author and date captions for seeded quotes and omits captions when pasted feedback has none', async () => {
+    render(<SourceFeedbackComponent {...props('source-feedback')} />);
+
+    const figures = screen.getAllByRole('figure');
+    expect(figures).toHaveLength(5);
+    expect(
+      figures.map((item) => [
+        item.querySelector('blockquote')?.textContent ?? '',
+        item.querySelector('.tasklane-feedback-attribution')?.textContent ?? '',
+      ]),
+    ).toEqual([
+      [
+        '"Asking for more room and watching the panels rearrange feels like a real layout tool."',
+        'Maya Chen · 2026-11-02',
+      ],
+      [
+        '"I like that I can shape the screen around how I work."',
+        'Jonas Lind · 2026-11-03',
+      ],
+      [
+        '"Can I also click and edit things inside the panels, or only ask for changes?"',
+        'Priya Patel · 2026-11-04',
+      ],
+      [
+        '"Could a task panel sync with the tracker my team already uses?"',
+        'Tomas Novak · 2026-11-05',
+      ],
+      [
+        '"The weather panel under the map takes up far too much space. I wanted a small one-line version and could not get one."',
+        'Hannah Brooks · 2026-11-06',
+      ],
+    ]);
+
+    await invoke('source-feedback', 'replaceFeedback', {
+      text: '"Plain pasted quote without an author."',
+    });
+
+    const pasted = screen.getByRole('figure');
+    expect(pasted.querySelector('blockquote')?.textContent).toBe(
+      '"Plain pasted quote without an author."',
+    );
+    expect(pasted.querySelector('.tasklane-feedback-attribution')).toBeNull();
+    expect(
+      pasted.querySelector('.tasklane-feedback-coverage')?.textContent,
+    ).toBe('○ no task');
   });
 
   it('shows each quote as an item with the tasks that cover it', () => {
@@ -293,6 +341,39 @@ describe('Tasks Vessel by hand', () => {
       status: 'done',
     });
     expect(getProjectTasksSnapshot().tasks[0]?.status).toBe('done');
+  });
+
+  it('renders created and due dates in the board view and sends setDueDate from the date input', async () => {
+    const vesselProps = props('project-tasks');
+    render(<ProjectTasksComponent {...vesselProps} />);
+
+    const readme = taskRow('Update demo README');
+    expect(readme.textContent).toContain('Created 2026-04-06');
+    expect(readme.textContent).toContain('Due 2026-04-17');
+
+    const video = taskRow('Record launch video');
+    expect(video.textContent).toContain('Created 2026-04-08');
+    expect(video.textContent).not.toContain('Due ');
+
+    await act(async () => {
+      fireEvent.change(
+        within(video).getByLabelText('Due date for Record launch video'),
+        { target: { value: '2026-05-01' } },
+      );
+    });
+    expect(vesselProps.executeAction).toHaveBeenCalledWith('setDueDate', {
+      task: 'TL-2',
+      dueDate: '2026-05-01',
+    });
+    expect(getProjectTasksSnapshot().tasks[1]?.dueDate).toBe('2026-05-01');
+    expect(taskRow('Record launch video').textContent).toContain(
+      'Due 2026-05-01',
+    );
+    await waitFor(() =>
+      expect(getClickReceipt()?.part?.text).toBe(
+        '✓ Set "Record launch video" due 2026-05-01',
+      ),
+    );
   });
 
   it('nests a task under a parent and offers no parent that would make a cycle', async () => {
@@ -546,13 +627,16 @@ describe('Tasks board assignee filter', () => {
     });
     expect(result?.ok).toBe(false);
     expect(result?.error?.message).toBe(
-      'No team member matches "robin". Use chris (Chris, me), alex (Alex), sam (Sam), or everyone to clear the filter.',
+      'Couldn\'t find a team member called "robin"\nNo team member matches "robin". Use chris (Chris, me), alex (Alex), sam (Sam), or everyone to clear the filter.',
     );
   });
 });
 
 describe('Tasks board columns variant', () => {
   it('declares a wide columns variant next to the board', () => {
+    expect(projectTasksVessel.description).toContain('created date');
+    expect(projectTasksVessel.description).toContain('due date');
+    expect(projectTasksVessel.description).toContain('setDueDate');
     expect(Object.keys(projectTasksVessel.variants)).toEqual([
       'board',
       'columns',
@@ -621,6 +705,18 @@ describe('Tasks board columns variant', () => {
     expect(
       screen.getByRole('status', { name: 'Board filter' }).textContent,
     ).toContain("Showing Sam's tasks");
+  });
+
+  it('renders created and due dates on column cards', async () => {
+    render(
+      <ProjectTasksComponent
+        {...props('project-tasks', 'tasks-columns', 'columns')}
+      />,
+    );
+    expect(columnCard('TL-1').textContent).toContain('Created 2026-04-06');
+    expect(columnCard('TL-1').textContent).toContain('Due 2026-04-17');
+    expect(columnCard('TL-2').textContent).toContain('Created 2026-04-08');
+    expect(columnCard('TL-2').textContent).not.toContain('Due ');
   });
 });
 
@@ -864,7 +960,11 @@ describe('Triage inbox Vessel', () => {
       assignee: 'sam',
     });
     expect(getProjectTasksSnapshot().tasks.at(-1)?.assigneeId).toBe('sam');
-    expect(getLatestReceipt()?.text).toBe('✓ Assigned "Unowned child" to Sam');
+    await waitFor(() =>
+      expect(getClickReceipt()?.part?.text).toBe(
+        '✓ Assigned "Unowned child" to Sam',
+      ),
+    );
     expect(triageRows().map((row) => row.id)).toEqual(['TL-2']);
   });
 
@@ -1266,7 +1366,10 @@ function feedbackItems(): [string, string][] {
     const key =
       FEEDBACK_ITEM_KEYS.find((candidate) => quote.includes(candidate)) ??
       quote;
-    return [key, item.querySelector('figcaption')?.textContent ?? ''];
+    return [
+      key,
+      item.querySelector('.tasklane-feedback-coverage')?.textContent ?? '',
+    ];
   });
 }
 

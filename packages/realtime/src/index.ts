@@ -37,6 +37,8 @@ export type {
   AdapterDiagnosticResponse,
   AdapterDiagnosticSource,
   AdapterGeneratedOpening,
+  AdapterInputControl,
+  AdapterPlaybackControl,
   AdapterTransportSnapshot,
   AdapterTurnControl,
   AdapterVoiceObservation,
@@ -71,6 +73,7 @@ export { RealtimeSessionMemory } from './lib/realtime-session/realtime-session-m
 export type {
   MediaEvent,
   OpeningClaimedEvent,
+  ProcessingEvent,
   SessionEvent,
   SessionEventHandler,
   SessionEventSource,

@@ -24,6 +24,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FakeRealtimeSession } from '../lib/__tests__/fake-realtime-session';
 import { createMockConnector } from '../lib/__tests__/mock-connector';
+import { __resetClickReceiptsForTests } from '../lib/click-receipt';
 import {
   clearPlaygroundKey,
   setPlaygroundKey,
@@ -43,7 +44,7 @@ import {
   __resetTaskDetailStoreForTests,
   getTaskDetailSnapshot,
 } from './stores/task-detail.store';
-import { __resetTasklaneActivityForTests } from './tasklane-activity';
+import { TASKLANE_INTENT_EXAMPLES } from './tasklane-intent-form';
 
 vi.mock('@maelstrom-co/realtime', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@maelstrom-co/realtime')>()),
@@ -372,6 +373,110 @@ describe('Tasklane journey from feedback to my priorities', () => {
     await expectReceipt('? Not confirmed: assign a task', 10_000);
     expect(getProjectTasksSnapshot().tasks[0]?.assigneeId).toBe('alex');
   }, 20_000);
+
+  it('updates a task due date through setDueDate and rejects a malformed date with a readable receipt', async () => {
+    const updateVesselSpy = vi.spyOn(tasklaneM, 'updateVessel');
+    setPlaygroundKey('sk-tasklane-due-date-1234567890');
+    const { TasklanePage } = await import('./tasklane-page');
+    render(<TasklanePage />);
+    await screen.findByRole('status', {
+      name: 'Connection status: connected',
+    });
+
+    engine.plans.set('Set TL-2 due next Friday', () =>
+      plan([
+        'setDueDate',
+        { task: label('Record launch video'), dueDate: '2026-04-24' },
+      ]),
+    );
+    await ask('Set TL-2 due next Friday');
+    await expectReceipt('✓ Set "Record launch video" due 2026-04-24');
+    expect(task('Record launch video').dueDate).toBe('2026-04-24');
+    expect(taskRow('Record launch video').textContent).toContain(
+      'Due 2026-04-24',
+    );
+    await waitFor(() =>
+      expect(acceptedDescription(updateVesselSpy, 'project-tasks')).toContain(
+        'TL-2 "Record launch video": top level, assignee Sam, urgency normal, status todo, not in priorities, created 2026-04-08, due 2026-04-24',
+      ),
+    );
+
+    engine.plans.set('Set TL-2 due sometime soon', () =>
+      plan([
+        'setDueDate',
+        { task: label('Record launch video'), dueDate: 'next Friday' },
+      ]),
+    );
+    await ask('Set TL-2 due sometime soon');
+    await expectReceipt('✗ Couldn\'t set the due date to "next Friday"');
+    expect(receipt().getAttribute('data-tone')).toBe('problem');
+    expect(task('Record launch video').dueDate).toBe('2026-04-24');
+  });
+});
+
+describe('Tasklane request outcomes', () => {
+  const INTENT = "Mark all of Sam's to-do tasks done";
+
+  it.each([
+    ['typed', (intent: string) => ask(intent)],
+    ['voice', (intent: string) => askByVoice(intent)],
+  ] as const)(
+    'shows the setStatus note after a %s request',
+    async (_path, submit) => {
+      setPlaygroundKey('sk-tasklane-outcome-1234567890');
+      const { TasklanePage } = await import('./tasklane-page');
+      render(<TasklanePage />);
+      await screen.findByRole('status', {
+        name: 'Connection status: connected',
+      });
+
+      engine.plans.set(INTENT, () =>
+        plan(
+          ...getProjectTasksSnapshot()
+            .tasks.filter(
+              (candidate) =>
+                candidate.assigneeId === 'sam' && candidate.status === 'todo',
+            )
+            .map(
+              (candidate) =>
+                [
+                  'setStatus',
+                  { task: taskReferenceLabel(candidate), status: 'done' },
+                ] as const,
+            ),
+        ),
+      );
+      await submit(INTENT);
+
+      await expectReceipt('✓ Marked "Record launch video" as done');
+      expect(task('Record launch video').status).toBe('done');
+    },
+  );
+
+  it('shows its own receipt for a manual click after a request', async () => {
+    setPlaygroundKey('sk-tasklane-manual-1234567890');
+    const { TasklanePage } = await import('./tasklane-page');
+    render(<TasklanePage />);
+    await screen.findByRole('status', {
+      name: 'Connection status: connected',
+    });
+
+    engine.plans.set('Turn this feedback into tasks.', () =>
+      plan(['createTask', { title: 'Only one' }]),
+    );
+    await ask('Turn this feedback into tasks.');
+    await expectReceipt('✓ Created "Only one"');
+
+    await act(async () => {
+      fireEvent.change(
+        screen.getAllByRole('combobox', {
+          name: 'Status for Update demo README',
+        })[0] as HTMLElement,
+        { target: { value: 'done' } },
+      );
+    });
+    await expectReceipt('✓ Marked "Update demo README" as done');
+  });
 });
 
 describe('Tasklane summons Vessels the start screen leaves out', () => {
@@ -478,6 +583,82 @@ describe('Tasklane summons Vessels the start screen leaves out', () => {
   });
 });
 
+describe('Tasklane example chips', () => {
+  it('shows every example as a visible chip on first load, including view and layout examples', async () => {
+    setPlaygroundKey('sk-tasklane-chips-visible-1234567890');
+    const { TasklanePage } = await import('./tasklane-page');
+    const { container } = render(<TasklanePage />);
+    await screen.findByRole('status', {
+      name: 'Connection status: connected',
+    });
+
+    const chips = within(
+      screen.getByRole('list', { name: 'Example requests' }),
+    ).getAllByRole('button');
+    expect(chips.map((chip) => chip.textContent)).toEqual([
+      ...TASKLANE_INTENT_EXAMPLES,
+    ]);
+    expect(TASKLANE_INTENT_EXAMPLES).toEqual(
+      expect.arrayContaining([
+        'Show the task columns',
+        'Show the triage inbox next to the tasks',
+        'Show team load',
+        'Make the feedback panel bigger',
+      ]),
+    );
+    expect(container.querySelector('datalist')).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('sends the same intent from a chip click as from the typed form', async () => {
+    setPlaygroundKey('sk-tasklane-chip-submit-1234567890');
+    const { TasklanePage } = await import('./tasklane-page');
+    render(<TasklanePage />);
+    await screen.findByRole('status', {
+      name: 'Connection status: connected',
+    });
+
+    engine.layouts.set(
+      'Show team load',
+      layoutBesideBoard('V', TEAM_LOAD, 'team-load', 'bars'),
+    );
+    const draft = screen.getByLabelText<HTMLInputElement>('Ask Tasklane');
+    const draftBeforeChip = draft.value;
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Show team load' }));
+    });
+    await screen.findByRole('list', { name: 'Team load' }, { timeout: 3000 });
+    expect(draft.value).toBe(draftBeforeChip);
+
+    await ask('Show team load');
+    await waitFor(() =>
+      expect(
+        userIntents().filter((intent) => intent === 'Show team load'),
+      ).toHaveLength(2),
+    );
+  });
+
+  it('keeps a chip clicked without a key as the draft and asks for the key', async () => {
+    const { TasklanePage } = await import('./tasklane-page');
+    render(<TasklanePage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show team load' }));
+
+    expect(
+      (screen.getByLabelText('Ask Tasklane') as HTMLInputElement).value,
+    ).toBe('Show team load');
+    expect(engine.requests).toEqual([]);
+  });
+});
+
+function userIntents(): string[] {
+  return engine.requests.flatMap((message) =>
+    message.request.context.updateReasons.flatMap((reason) =>
+      reason.type === 'user_intent' ? [reason.intent] : [],
+    ),
+  );
+}
+
 function cannedResponse(message: ChartRequestMessage): MaelstromResponse {
   const intent = message.request.context.updateReasons.find(
     (reason) => reason.type === 'user_intent',
@@ -576,6 +757,26 @@ async function ask(intent: string): Promise<void> {
   });
 }
 
+async function askByVoice(intent: string): Promise<void> {
+  const session = FakeRealtimeSession.instances.at(-1);
+  const instance = (
+    session?.options as
+      | {
+          instance?: {
+            createIntentScope?: () => {
+              enqueueIntent: (text: string) => unknown;
+            };
+          };
+        }
+      | undefined
+  )?.instance;
+  const scope = instance?.createIntentScope?.();
+  if (!scope) throw new Error('the realtime session has no intent scope');
+  await act(async () => {
+    scope.enqueueIntent(intent);
+  });
+}
+
 async function expectReceipt(text: string, timeout = 3000): Promise<void> {
   await waitFor(() => expect(receipt().textContent).toBe(text), { timeout });
   expect(receipt().getAttribute('title')).toBe(text);
@@ -662,5 +863,5 @@ function resetTasklane(): void {
   __resetFeedbackStoreForTests();
   __resetProjectTasksStoreForTests();
   __resetTaskDetailStoreForTests();
-  __resetTasklaneActivityForTests();
+  __resetClickReceiptsForTests();
 }

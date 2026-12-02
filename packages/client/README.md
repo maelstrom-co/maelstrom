@@ -18,7 +18,7 @@ Or: `npm install` / `pnpm add` / `yarn add @maelstrom-co/client @maelstrom-co/pr
 
 - **Orchestrator** — applies layout then executes actions, in two modes — see [Core Concepts](https://docs.maelstrom-ai.co/getting-started/core-concepts/) for the full pipeline
   - Request and reply: `processIntent` sends one intent and resolves with the engine response. It throws `RequestInFlightError` while another request is in flight.
-  - Agent conversation: `sendMessage` sends what the user typed or said to the engine agent and returns an input id with a `result` promise. It never reports busy and never throws. The Orchestrator applies the UI changes the agent plans and tracks each input's Agent Run in `orchestrator.agent.store`.
+  - Agent conversation: `sendMessage` sends what the user typed or said to the engine agent and returns an input id with a `result` promise. It never reports busy and never throws. The Orchestrator applies the UI changes the agent plans and tracks each input's Agent Run in `orchestrator.agent.runs`.
 - **Vessel registry** — registers vessel definitions so the engine knows what components are available
 - **Chart Manager** — tracks grid dimensions and applies engine layout directives as CSS positioning
 - **Connectors** — transport-agnostic contract:
@@ -70,12 +70,21 @@ if (run.status === 'finished') console.log(run.reply);
 
 `sendMessage` returns at once. The agent answers over time, and the Orchestrator applies each UI change it plans, Layout first, then Actions. `result` settles exactly once and never rejects, with the input's Agent Run state at that moment. Its `status` is `finished`, `ignored` (the agent treated the input as noise), `failed`, `lost` (the outcome is unknown, so do not resend automatically) or `not_submitted` (the message never left the client, for example because the Orchestrator is not connected).
 
-`orchestrator.agent.store` is a TanStack Store with the state of the latest 20 inputs, oldest first, and the latest one as `run`. Open runs are `pending` (sent, not accepted yet), `working` and `streaming`. Fields belong to their status: `outcome` only on `finished`, `error` only on `failed` and `not_submitted`, `lostReason` only on `lost`, and `runId`, `disposition` and `ack` once the agent accepted the input. `isSettled(run)` tells settled runs from open ones.
+`orchestrator.agent.runs` is a TanStack Store with the state of the latest 20 inputs, oldest first, and the latest one as `run`. Open runs are `pending` (sent, not accepted yet), `working` and `streaming`. Fields belong to their status: `outcome` only on `finished`, `error` only on `failed` and `not_submitted`, `lostReason` only on `lost`, and `runId`, `disposition` and `ack` once the agent accepted the input. `isSettled(run)` tells settled runs from open ones.
 
 ```ts
-const subscription = orchestrator.agent.store.subscribe(() => {
-  const { run } = orchestrator.agent.store.state;
+const subscription = orchestrator.agent.runs.subscribe(() => {
+  const { run } = orchestrator.agent.runs.state;
   if (run?.status === 'streaming') console.log(run.reply);
+});
+```
+
+`orchestrator.agent.history` is a TanStack Store with the session's conversation in the shape `getHistory` returns, plus a load `status` (`idle`, `loading`, `ready` or `error`). It reads the history once the Orchestrator is connected and the store has a subscriber, reads it again on every reconnect and clears it when the connector is replaced. Between reads the engine pushes each turn as its transcript grows, so a turn shows the user's input when the Agent Run starts and the reply as it streams.
+
+```ts
+const subscription = orchestrator.agent.history.subscribe(() => {
+  const { entries } = orchestrator.agent.history.state;
+  renderConversation(entries);
 });
 ```
 

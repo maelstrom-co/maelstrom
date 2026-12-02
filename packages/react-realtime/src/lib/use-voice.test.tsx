@@ -1,7 +1,16 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  jest,
+  mock,
+} from 'bun:test';
 
 import type {
   TranscriptEntry,
+  VoiceCaption,
   VoiceObservationSnapshot,
   VoiceSessionState,
 } from '@maelstrom-co/client';
@@ -24,6 +33,7 @@ import { RealtimeSessionMemory } from '@maelstrom-co/realtime';
 import { act, cleanup, render } from '@testing-library/react';
 import { type ReactNode, StrictMode } from 'react';
 
+import { FakeInputMute } from './__tests__/fake-input-mute.js';
 import { createMockConnector } from './__tests__/mock-connector.js';
 import type {
   CreateAdapterContext,
@@ -31,6 +41,7 @@ import type {
   UseVoiceObservationsResult,
   UseVoiceResult,
 } from './maelstrom-realtime.js';
+import type { UseVoiceCaptionsResult } from './voice-captions.js';
 
 let sessionConnectGate: Promise<void> | undefined;
 let sessionDisconnectGate: Promise<void> | undefined;
@@ -93,6 +104,9 @@ class FakeRealtimeSession {
   turnModeError: unknown;
   turnControl: AdapterTurnControl | undefined;
   greetingState: GreetingState;
+  readonly #inputMute = new FakeInputMute();
+  playbackBlocked = false;
+  resumePlaybackCalls = 0;
   connectCalls = 0;
   disconnectCalls = 0;
   readonly options: {
@@ -105,6 +119,7 @@ class FakeRealtimeSession {
   readonly #greetingStateHandlers = new Set<
     (state: FakeRealtimeSession['greetingState']) => void
   >();
+  readonly #playbackBlockedHandlers = new Set<(blocked: boolean) => void>();
 
   constructor(options: {
     instance: RealtimeInstance;
@@ -138,18 +153,40 @@ class FakeRealtimeSession {
     if (coordinator?.skip()) this.emitGreetingState('skipped');
   }
 
+  get inputMuted(): boolean {
+    return this.#inputMute.muted;
+  }
+
+  setInputMuted(muted: boolean): void {
+    this.#inputMute.set(this.state, muted);
+  }
+
   async disconnect(): Promise<void> {
     this.disconnectCalls += 1;
     if (sessionDisconnectGate) await sessionDisconnectGate;
     this.turnControl = undefined;
+    this.#inputMute.clear();
+    this.emitPlaybackBlocked(false);
     this.emitState('idle');
   }
 
+  async resumePlayback(): Promise<void> {
+    this.resumePlaybackCalls += 1;
+  }
+
   on(
-    event: 'state' | 'transcript' | 'turn_mode' | 'greeting_state',
+    event:
+      | 'state'
+      | 'transcript'
+      | 'turn_mode'
+      | 'greeting_state'
+      | 'input_muted'
+      | 'playback_blocked',
     handler: ((state: VoiceSessionState) => void) &
       ((entry: TranscriptEntry) => void) &
-      ((event: TurnModeEvent) => void),
+      ((event: TurnModeEvent) => void) &
+      ((muted: boolean) => void) &
+      ((blocked: boolean) => void),
   ): () => void {
     const handlers =
       event === 'state'
@@ -158,7 +195,11 @@ class FakeRealtimeSession {
           ? this.#transcriptHandlers
           : event === 'turn_mode'
             ? this.#turnModeHandlers
-            : this.#greetingStateHandlers;
+            : event === 'input_muted'
+              ? this.#inputMute.handlers
+              : event === 'playback_blocked'
+                ? this.#playbackBlockedHandlers
+                : this.#greetingStateHandlers;
     handlers.add(handler as never);
     return () => handlers.delete(handler as never);
   }
@@ -206,6 +247,12 @@ class FakeRealtimeSession {
       )?.markTerminal();
     }
     for (const handler of this.#greetingStateHandlers) handler(state);
+  }
+
+  emitPlaybackBlocked(blocked: boolean): void {
+    if (this.playbackBlocked === blocked) return;
+    this.playbackBlocked = blocked;
+    for (const handler of this.#playbackBlockedHandlers) handler(blocked);
   }
 }
 
@@ -1622,5 +1669,257 @@ describe('maelstromRealtime() provider switching', () => {
       must(voice).switchProvider('livekit' as Provider),
     ).rejects.toBeInstanceOf(RangeError);
     expect(FakeRealtimeSession.instances).toHaveLength(1);
+  });
+
+  it('exposes playbackBlocked and resumePlayback and ignores stale sessions after provider switch', async () => {
+    const { m, connector } = switchingSetup();
+    let voice: UseVoiceResult<Provider> | undefined;
+    function Voice() {
+      voice = m.useVoice();
+      return null;
+    }
+    await act(async () => {
+      render(
+        <m.Provider connector={connector}>
+          <Voice />
+        </m.Provider>,
+      );
+    });
+    const first = must(FakeRealtimeSession.instances[0]);
+    expect(must(voice).playbackBlocked).toBe(false);
+
+    await act(async () => {
+      first.emitPlaybackBlocked(true);
+    });
+    expect(must(voice).playbackBlocked).toBe(true);
+
+    await act(async () => {
+      await must(voice).resumePlayback();
+    });
+    expect(first.resumePlaybackCalls).toBe(1);
+
+    await act(async () => {
+      await must(voice).switchProvider('realtime');
+    });
+    const second = must(FakeRealtimeSession.instances[1]);
+    expect(must(voice).playbackBlocked).toBe(false);
+
+    // Late updates from the replaced session cannot affect the active hook state.
+    await act(async () => {
+      first.emitPlaybackBlocked(true);
+    });
+    expect(must(voice).playbackBlocked).toBe(false);
+
+    await act(async () => {
+      second.emitPlaybackBlocked(true);
+    });
+    expect(must(voice).playbackBlocked).toBe(true);
+    await act(async () => {
+      await must(voice).resumePlayback();
+    });
+    expect(second.resumePlaybackCalls).toBe(1);
+    expect(first.resumePlaybackCalls).toBe(1);
+  });
+});
+
+describe('maelstromRealtime() useVoiceCaptions', () => {
+  const FADE_DELAY_MS = 3000;
+
+  function caption(overrides: Partial<VoiceCaption> = {}): VoiceCaption {
+    return {
+      id: 'user-1',
+      role: 'user',
+      speakerId: 'user',
+      fragmentIds: ['f1'],
+      text: 'Show my tasks',
+      startMs: 0,
+      endMs: 100,
+      final: false,
+      ...overrides,
+    };
+  }
+
+  async function renderCaptions() {
+    const { m, connector } = setup();
+    let latest: UseVoiceCaptionsResult | undefined;
+    function Captions() {
+      latest = m.useVoiceCaptions({ fadeDelayMs: FADE_DELAY_MS });
+      return null;
+    }
+    await act(async () => {
+      render(
+        <m.Provider connector={connector}>
+          <Captions />
+        </m.Provider>,
+      );
+    });
+    const session = must(FakeRealtimeSession.instances[0]);
+    return { session, captions: () => must(latest) };
+  }
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('fades a non-final caption after the delay with no new fragment', async () => {
+    jest.useFakeTimers();
+    const { session, captions } = await renderCaptions();
+    await act(async () => {
+      session.emitState('listening');
+      session.emitObservation({ generation: 1, captions: [caption()] });
+    });
+    expect(captions().user).toEqual({ text: 'Show my tasks', faded: false });
+
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS - 1);
+    });
+    expect(captions().user?.faded).toBe(false);
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(captions().user).toEqual({ text: 'Show my tasks', faded: true });
+  });
+
+  it('un-fades on a new fragment and restarts the delay', async () => {
+    jest.useFakeTimers();
+    const { session, captions } = await renderCaptions();
+    await act(async () => {
+      session.emitState('listening');
+      session.emitObservation({ generation: 1, captions: [caption()] });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS);
+    });
+    expect(captions().user?.faded).toBe(true);
+
+    await act(async () => {
+      session.emitObservation({
+        generation: 1,
+        captions: [
+          caption({
+            text: 'Show my tasks for today',
+            fragmentIds: ['f1', 'f2'],
+          }),
+        ],
+      });
+    });
+    expect(captions().user).toEqual({
+      text: 'Show my tasks for today',
+      faded: false,
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS);
+    });
+    expect(captions().user?.faded).toBe(true);
+  });
+
+  it('restarts the delay when a revised caption returns to earlier text', async () => {
+    jest.useFakeTimers();
+    const { session, captions } = await renderCaptions();
+    await act(async () => {
+      session.emitState('listening');
+      session.emitObservation({ generation: 1, captions: [caption()] });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS);
+    });
+    expect(captions().user?.faded).toBe(true);
+
+    await act(async () => {
+      session.emitObservation({
+        generation: 1,
+        captions: [caption({ text: 'Show my tasks for' })],
+      });
+    });
+    expect(captions().user?.faded).toBe(false);
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS - 1);
+    });
+
+    await act(async () => {
+      session.emitObservation({ generation: 1, captions: [caption()] });
+    });
+    expect(captions().user).toEqual({ text: 'Show my tasks', faded: false });
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS - 1);
+    });
+    expect(captions().user?.faded).toBe(false);
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(captions().user).toEqual({ text: 'Show my tasks', faded: true });
+  });
+
+  it('keeps a faded caption faded when only the other role changes', async () => {
+    jest.useFakeTimers();
+    const { session, captions } = await renderCaptions();
+    const assistant = caption({
+      id: 'assistant-1',
+      role: 'assistant',
+      speakerId: 'assistant',
+      text: 'Here they are',
+    });
+    await act(async () => {
+      session.emitState('listening');
+      session.emitObservation({
+        generation: 1,
+        captions: [caption(), assistant],
+      });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS);
+    });
+    await act(async () => {
+      session.emitObservation({
+        generation: 1,
+        captions: [caption(), { ...assistant, text: 'Here they are, sorted' }],
+      });
+    });
+    expect(captions().user?.faded).toBe(true);
+    expect(captions().assistant).toEqual({
+      text: 'Here they are, sorted',
+      faded: false,
+    });
+  });
+
+  it('clears the caption on a new connection', async () => {
+    jest.useFakeTimers();
+    const { session, captions } = await renderCaptions();
+    await act(async () => {
+      session.emitState('listening');
+      session.emitObservation({ generation: 1, captions: [caption()] });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(FADE_DELAY_MS);
+    });
+    expect(captions().user?.faded).toBe(true);
+
+    await act(async () => {
+      session.emitObservation({ generation: 2, captions: [] });
+    });
+    expect(captions().user).toBeUndefined();
+
+    await act(async () => {
+      session.emitObservation({ generation: 2, captions: [caption()] });
+    });
+    expect(captions().user).toEqual({ text: 'Show my tasks', faded: false });
+  });
+
+  it('returns no captions while voice is idle or in error', async () => {
+    const { session, captions } = await renderCaptions();
+    await act(async () => {
+      session.emitObservation({ generation: 1, captions: [caption()] });
+    });
+    expect(captions()).toEqual({ user: undefined, assistant: undefined });
+
+    await act(async () => {
+      session.emitState('listening');
+    });
+    expect(captions().user?.text).toBe('Show my tasks');
+
+    await act(async () => {
+      session.emitFatalError(new Error('provider failed'));
+    });
+    expect(captions()).toEqual({ user: undefined, assistant: undefined });
   });
 });

@@ -74,6 +74,7 @@ const TASK_PARAMETER_ACTIONS = [
   'assignTask',
   'setUrgency',
   'setStatus',
+  'setDueDate',
   'addToMyPriorities',
   'removeFromMyPriorities',
   'removeTask',
@@ -170,17 +171,20 @@ describe('projectTasksDefinition', () => {
       source: 'Make the panels editable by hand.',
     });
     projectTaskActions.setStatus('TL-3', 'doing');
+    projectTaskActions.setDueDate('TL-3', '2026-04-24');
     projectTaskActions.addToMyPriorities('TL-3');
+    const createdTask = getProjectTasksSnapshot().tasks[2];
+    if (!createdTask) throw new Error('expected TL-3');
     const { description } = projectTasksDefinition(getProjectTasksSnapshot());
 
     expect(description.startsWith(projectTasksVessel.description)).toBe(true);
     const summary = description.slice(projectTasksVessel.description.length);
     expect(summary).toContain(TASK_SUMMARY_HEADING);
     expect(summary).toContain(
-      'TL-1 "Update demo README": top level, assignee Alex, urgency normal, status todo, not in priorities, description "Refresh the setup steps for the demo app."',
+      'TL-1 "Update demo README": top level, assignee Alex, urgency normal, status todo, not in priorities, created 2026-04-06, due 2026-04-17, description "Refresh the setup steps for the demo app."',
     );
     expect(summary).toContain(
-      'TL-3 "Write demo copy": parent TL-1, assignee Chris, urgency high, status doing, priority #1, description "Explain the host app", from feedback "Make the panels editable by hand."',
+      `TL-3 "Write demo copy": parent TL-1, assignee Chris, urgency high, status doing, priority #1, created ${createdTask.createdAt}, due 2026-04-24, description "Explain the host app", from feedback "Make the panels editable by hand."`,
     );
   });
 
@@ -306,6 +310,16 @@ describe('sourceFeedbackDefinition', () => {
     );
   });
 
+  it('publishes attribution guidance and the seeded author and date text to the Planner', () => {
+    const { description } = sourceFeedbackDefinition(getFeedbackSnapshot());
+    expect(description).toContain('author and date');
+    expect(description).toContain('Maya Chen, 2026-11-02');
+    expect(description).toContain('Jonas Lind, 2026-11-03');
+    expect(description).toContain('Priya Patel, 2026-11-04');
+    expect(description).toContain('Tomas Novak, 2026-11-05');
+    expect(description).toContain('Hannah Brooks, 2026-11-06');
+  });
+
   it('is bounded by the store limit', () => {
     feedbackActions.replaceFeedback('z'.repeat(FEEDBACK_CHARACTER_LIMIT + 500));
     const { description } = sourceFeedbackDefinition(getFeedbackSnapshot());
@@ -321,6 +335,7 @@ describe('TasklaneOptionSync', () => {
   it('republishes both definitions on mount and after a store change', () => {
     render(<TasklaneOptionSync />);
     expect(publishedIds()).toEqual([
+      'flexible-table',
       'my-priorities',
       'project-tasks',
       'source-feedback',
@@ -333,6 +348,7 @@ describe('TasklaneOptionSync', () => {
       projectTaskActions.assignTask('TL-1', 'sam');
     });
     expect(publishedIds()).toEqual([
+      'flexible-table',
       'my-priorities',
       'project-tasks',
       'task-detail',

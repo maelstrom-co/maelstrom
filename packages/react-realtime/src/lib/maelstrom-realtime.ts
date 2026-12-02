@@ -1,5 +1,6 @@
 import type {
   AgentMessageSubmission,
+  IntentScope,
   Orchestrator,
   TranscriptEntry,
   VoiceObservationSnapshot,
@@ -31,12 +32,25 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import {
+  createHoldToTalkControl,
+  type HoldToTalkControlProps,
+} from './hold-to-talk-control.js';
 import { createRealtimeInstance } from './realtime-instance.js';
 import {
   type SharedRealtimeSessionBuild,
   SharedRealtimeSessionRegistry,
   type SharedRealtimeSessionView,
 } from './shared-realtime-session.js';
+import {
+  createUseVoiceCaptions,
+  type UseVoiceCaptionsOptions,
+  type UseVoiceCaptionsResult,
+} from './voice-captions.js';
+import {
+  createVoiceMuteToggle,
+  type VoiceMuteToggleProps,
+} from './voice-mute-toggle.js';
 import { createVoiceOrb, type VoiceOrbProps } from './voice-orb.js';
 
 /**
@@ -162,6 +176,15 @@ export interface MaelstromRealtimeBaseOptions<Provider = undefined> {
   readonly onEvent?: (event: SidechannelEvent) => void;
   /** Enables verbose tracing in the underlying session. */
   readonly debug?: boolean;
+  /**
+   * Creates a fresh connection-owned scope backed by the owning Orchestrator's
+   * intent scheduler. Called lazily on connect, including reconnects and after
+   * provider replacement; defaults to `orchestrator.createIntentScope()`.
+   * Wrappers must preserve the original submission tickets and results, and
+   * forward retirement only to their own scope so pending work retires without
+   * interrupting active work. Unused when `sendAgentMessage` is set.
+   */
+  readonly createIntentScope?: (orchestrator: Orchestrator) => IntentScope;
   /**
    * Sends each voice `submit_intent` intent to the agent instead of the intent
    * scheduler, normally by returning `orchestrator.sendMessage(text, {
@@ -293,9 +316,11 @@ export interface UseVoiceResult<Provider = undefined> {
    */
   readonly switchProvider: (provider: Provider) => Promise<void>;
   /**
-   * Adapter-owned manual controls, available only after the session establishes
-   * manual mode. Automatic mode and lifecycle teardown never expose controls,
-   * even while the last manual mode and its diagnostic remain retained.
+   * Adapter-owned turn controls, available after the session establishes
+   * manual mode, or in either mode when the adapter can switch modes on this
+   * connection (`setTurnMode` is then present). Read `turnMode` for the active
+   * mode. Lifecycle teardown removes the controls, even while the last mode
+   * and its diagnostic remain retained.
    */
   readonly turnControl?: AdapterTurnControl;
   /** Current provider-neutral turn-boundary mode retained by the session. */
@@ -328,18 +353,55 @@ export interface UseVoiceResult<Provider = undefined> {
    * shared by every hook consumer, and never disconnects voice.
    */
   readonly skipGreeting: () => void;
+  /** Whether microphone input is currently muted on the active session. */
+  readonly inputMuted: boolean;
+  /**
+   * Mutes or unmutes microphone input on the shared session without
+   * disconnecting voice or cancelling in-flight intent work. Resets on
+   * disconnect. A mute request is ignored, and `inputMuted` stays `false`,
+   * when the provider adapter cannot gate its microphone.
+   */
+  readonly setInputMuted: (muted: boolean) => void;
+  /**
+   * Whether the active adapter reports that browser autoplay policy has blocked
+   * remote audio playback. Always `false` while disconnected or when the
+   * adapter does not support playback-blocked reporting.
+   */
+  readonly playbackBlocked: boolean;
+  /**
+   * Retries blocked audio playback on the shared session within a user gesture.
+   * Resolves as a no-op when disconnected or unsupported.
+   */
+  readonly resumePlayback: () => Promise<void>;
 }
 
 type RealtimeExtension<Provider> = MaelstromExtension<{
   useVoice: () => UseVoiceResult<Provider>;
   /** Reads continuous observations and retains the shared session without connecting the provider. */
   useVoiceObservations: () => UseVoiceObservationsResult;
+  /**
+   * Latest user and assistant captions from the shared observation store, each
+   * with a display fade. Returns no captions while voice is idle or in error.
+   * Reading captions does not connect the provider.
+   *
+   * @example
+   * ```tsx
+   * const { user } = realtime.useVoiceCaptions({ fadeDelayMs: 3000 });
+   * return user ? <p data-faded={user.faded}>{user.text}</p> : null;
+   * ```
+   */
+  useVoiceCaptions: (
+    options: UseVoiceCaptionsOptions,
+  ) => UseVoiceCaptionsResult;
   VoiceOrb: (props: VoiceOrbProps) => ReactElement;
+  /** Manual hold-to-talk button bound to the shared session's `turnMode` and `turnControl`. */
+  HoldToTalkControl: (props: HoldToTalkControlProps) => ReactElement | null;
+  VoiceMuteToggle: (props: VoiceMuteToggleProps) => ReactElement | null;
 }>;
 
 /**
  * Creates one React extension that adds a shared realtime session, `useVoice`,
- * `useVoiceObservations`, and `VoiceOrb`. Both hooks retain the same session
+ * `useVoiceObservations`, `useVoiceCaptions`, `VoiceOrb`, and `HoldToTalkControl`. Both hooks retain the same session
  * per Orchestrator until the last consumer unmounts. Reading or subscribing
  * through `useVoiceObservations` does not connect the provider.
  * Provider adapters own turn detection and publish their mode
@@ -458,6 +520,12 @@ export function maelstromRealtime<
       const [turnPolicy, setTurnPolicy] = useState(() =>
         readTurnPolicy(session),
       );
+      const [inputMuted, setInputMutedState] = useState<boolean>(
+        session.inputMuted,
+      );
+      const [playbackBlocked, setPlaybackBlocked] = useState<boolean>(
+        session.playbackBlocked,
+      );
 
       useEffect(() => {
         const unsubscribe = session.on('state', (next) => {
@@ -477,10 +545,24 @@ export function maelstromRealtime<
       }, [session]);
 
       useEffect(() => {
+        const unsubscribe = session.on('input_muted', (muted) => {
+          setInputMutedState(muted);
+        });
+        setInputMutedState(session.inputMuted);
+        return unsubscribe;
+      }, [session]);
+
+      useEffect(() => {
         const unsubscribe = session.on('turn_mode', () => {
           setTurnPolicy(readTurnPolicy(session));
         });
         setTurnPolicy(readTurnPolicy(session));
+        return unsubscribe;
+      }, [session]);
+
+      useEffect(() => {
+        const unsubscribe = session.on('playback_blocked', setPlaybackBlocked);
+        setPlaybackBlocked(session.playbackBlocked);
         return unsubscribe;
       }, [session]);
 
@@ -513,6 +595,14 @@ export function maelstromRealtime<
         () => sessions.skipGreeting(orchestrator),
         [orchestrator],
       );
+      const setInputMuted = useCallback(
+        (muted: boolean) => sessions.setInputMuted(orchestrator, muted),
+        [orchestrator],
+      );
+      const resumePlayback = useCallback(
+        () => sessions.resumePlayback(orchestrator),
+        [orchestrator],
+      );
       const switchProvider = useCallback(
         (next: Provider): Promise<void> => {
           if (providers && !providers.includes(next))
@@ -540,13 +630,20 @@ export function maelstromRealtime<
         connect,
         disconnect,
         skipGreeting,
+        inputMuted,
+        setInputMuted,
+        playbackBlocked,
+        resumePlayback,
       };
     };
 
     return {
       useVoice,
       useVoiceObservations,
+      useVoiceCaptions: createUseVoiceCaptions(useVoice, useVoiceObservations),
       VoiceOrb: createVoiceOrb(useVoice),
+      HoldToTalkControl: createHoldToTalkControl(useVoice),
+      VoiceMuteToggle: createVoiceMuteToggle(useVoice),
     };
   };
 }

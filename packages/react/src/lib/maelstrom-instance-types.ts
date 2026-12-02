@@ -1,4 +1,9 @@
-import type { AgentConversationEvents } from '@maelstrom-co/client';
+import type {
+  AgentConversationEvents,
+  AgentHistorySnapshot,
+  IntentSubmission,
+  RequestOutcome,
+} from '@maelstrom-co/client';
 import type { VesselDefinition } from '@maelstrom-co/protocol';
 import type { ComponentType } from 'react';
 
@@ -35,7 +40,10 @@ export type ReservedInstanceKeys =
   | 'useActions'
   | 'useInstance'
   | 'useAgentRun'
+  | 'useAgentHistory'
   | 'useAgentEvent'
+  | 'useRequestOutcome'
+  | 'useLatestRequestOutcome'
   | 'registerVessel'
   | 'updateVessel'
   | 'with';
@@ -176,6 +184,37 @@ export interface MaelstromInstanceCore<
   useAgentRun: () => UseAgentRunResult;
 
   /**
+   * Returns the conversation of the Provider's Orchestrator session, read from
+   * `orchestrator.agent.history`, or the slice `selector` picks from it.
+   * Mounting the first reader starts the history read, and the entries then
+   * follow each turn the Engine pushes, oldest first. A turn whose Agent Run
+   * is still going grows as the run streams. Branch on `status` for the read
+   * itself: `loading` while it runs, `error` with `error` set when it failed.
+   * The component re-renders only when the returned value changes, and a
+   * derived object is compared shallowly.
+   *
+   * @example
+   * ```tsx
+   * const { status, entries } = m.useAgentHistory();
+   * if (status === 'error') return <p role="alert">History unavailable.</p>;
+   * return <ol>{entries.map((entry) => <li key={entry.id}>{entry.kind}</li>)}</ol>;
+   * ```
+   *
+   * @example
+   * ```ts
+   * const entries = m.useAgentHistory((history) => history.entries);
+   * ```
+   *
+   * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+   */
+  useAgentHistory: {
+    <TSelected>(
+      selector: (history: AgentHistorySnapshot) => TSelected,
+    ): TSelected;
+    (): AgentHistorySnapshot;
+  };
+
+  /**
    * Calls `handler` with every raw agent event of type `type` from the
    * Provider's Orchestrator while the component is mounted. The newest handler
    * is called without resubscribing, so it may be an inline function. The
@@ -194,6 +233,47 @@ export interface MaelstromInstanceCore<
     type: K,
     handler: (event: AgentConversationEvents[K]) => void,
   ) => void;
+
+  /**
+   * Returns the outcome of one submitted intent from the Provider's
+   * Orchestrator, or `undefined` before a ticket is given or once the outcome
+   * is no longer retained. Accepts the ticket from `enqueueIntent` or its id.
+   * Voice and typed requests are recorded the same way. The outcome lists
+   * the request's planned Actions in plan order with each Action's status and
+   * the value its handler returned, carried through untouched. Only that request's own response batch
+   * contributes, so Actions clicked directly never appear. An `unknown` status
+   * may have had side effects: do not resubmit it automatically.
+   *
+   * @example
+   * ```tsx
+   * const { enqueueIntent } = m.useMaelstrom();
+   * const [ticket, setTicket] = useState<IntentSubmission | null>(null);
+   * const outcome = m.useRequestOutcome(ticket);
+   * const updated = outcome?.actions.flatMap((a) =>
+   *   a.status === 'ran' && typeof a.value === 'number' ? [a.value] : [],
+   * );
+   * ```
+   */
+  useRequestOutcome: (
+    ticket: IntentSubmission | string | null | undefined,
+  ) => RequestOutcome | undefined;
+
+  /**
+   * Returns the outcome of the most recently admitted request from the
+   * Provider's Orchestrator, whether it was spoken or typed, or `undefined`
+   * before any request is accepted. Immediate refusals are recorded but do not
+   * become the latest request. Outcomes follow the same rules as
+   * `useRequestOutcome`.
+   *
+   * @example
+   * ```tsx
+   * const outcome = m.useLatestRequestOutcome();
+   * if (outcome?.status === 'applied') {
+   *   const failed = outcome.actions.filter((a) => a.status === 'failed');
+   * }
+   * ```
+   */
+  useLatestRequestOutcome: () => RequestOutcome | undefined;
 
   /**
    * Dynamically register a vessel at runtime. Returns a typed handle with

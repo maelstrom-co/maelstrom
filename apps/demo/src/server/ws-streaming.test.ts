@@ -2,14 +2,18 @@ import { createEngine } from '@maelstrom-co/engine';
 import {
   AGENT_WIRE_VERSION,
   type AgentEvent,
+  type ChartRequest,
   AgentInputMessage,
   decodeServerEnvelope,
   encodeEnvelope,
+  InstanceId,
   MessageId,
   ok,
   SessionId,
+  VariantName,
+  VesselId,
 } from '@maelstrom-co/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createWebSocketHandlers, type SocketData } from './ws-server';
 
@@ -24,17 +28,47 @@ const chart = {
   vessels: [],
   layout: { type: 'tiling' as const, tree: [], instances: [] },
 };
+const notes = {
+  instanceId: InstanceId('notes-main'),
+  vesselId: VesselId('notes'),
+  variant: VariantName('main'),
+};
+const occupiedChart = {
+  ...chart,
+  instances: [notes],
+  vessels: [
+    {
+      id: VesselId('notes'),
+      name: 'Notes',
+      description: 'A notes list',
+      defaultVariant: VariantName('main'),
+      variants: {
+        [VariantName('main')]: {
+          description: 'All notes',
+          props: {},
+          minSize: { width: 2, height: 2 },
+          actions: [],
+        },
+      },
+    },
+  ],
+  layout: {
+    type: 'tiling' as const,
+    tree: [`ID:${notes.instanceId}` as const],
+    instances: [notes],
+  },
+};
 const frame = (
   input: Parameters<typeof AgentInputMessage>[0]['input'],
   sessionId = SessionId('streaming-demo'),
 ) => encodeEnvelope(AgentInputMessage({ sessionId, input }));
-const utterance = () => ({
+const utterance = (requestChart: ChartRequest = chart) => ({
   type: 'utterance' as const,
   version: AGENT_WIRE_VERSION,
   inputId: MessageId('demo-input'),
-  text: 'Keep the Chart empty',
+  text: 'Clear the Chart',
   source: 'text' as const,
-  chart,
+  chart: requestChart,
 });
 function deferred() {
   let resolve = () => {};
@@ -79,14 +113,24 @@ describe('local streaming WebSocket boundary', () => {
     });
     const ws = socket();
     const client = ws as unknown as Parameters<typeof handlers.message>[0];
-    await handlers.message(client, frame(utterance()));
+    let settled = false;
+    const send = Promise.resolve(
+      handlers.message(client, frame(utterance(occupiedChart))),
+    ).then(() => {
+      settled = true;
+    });
+    const change = await vi.waitFor(() => {
+      const found = ws.events.find((event) => event.type === 'ui_change');
+      if (!found) throw new Error('Missing UI change');
+      return found;
+    });
     expect(ws.events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
     ]);
-    const change = ws.events.find((event) => event.type === 'ui_change');
-    if (!change) throw new Error('Missing UI change');
+    expect(settled).toBe(false);
     await handlers.message(
       client,
       frame({
@@ -97,10 +141,14 @@ describe('local streaming WebSocket boundary', () => {
         actionOutcomes: [],
       }),
     );
+    await send;
     expect(ws.events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
       'ui_change',
+      'history',
+      'history',
       'message',
       'finished',
     ]);
@@ -149,6 +197,7 @@ describe('local streaming WebSocket boundary', () => {
     expect(ws.events.map((event) => event.type)).toEqual([
       'placeholder',
       'accepted',
+      'history',
     ]);
     await handlers.message(
       client,
@@ -188,7 +237,12 @@ describe('local streaming WebSocket boundary', () => {
       });
     try {
       await handlers.message(client, subscribe(false));
-      await handlers.message(client, frame(utterance()));
+      const send = handlers.message(client, frame(utterance(occupiedChart)));
+      const change = await vi.waitFor(() => {
+        const found = ws.events.find((event) => event.type === 'ui_change');
+        if (!found) throw new Error('Missing change');
+        return found;
+      });
       const diagnostics = ws.frames
         .map((wire) => JSON.parse(wire))
         .filter((value) => value.type === 'engine.diagnostics.event');
@@ -203,8 +257,6 @@ describe('local streaming WebSocket boundary', () => {
       expect(
         diagnostics.every((value) => value.event.content === undefined),
       ).toBe(true);
-      const change = ws.events.find((event) => event.type === 'ui_change');
-      if (!change) throw new Error('Missing change');
       await handlers.message(
         client,
         frame({
@@ -215,6 +267,7 @@ describe('local streaming WebSocket boundary', () => {
           actionOutcomes: [],
         }),
       );
+      await send;
       await handlers.message(client, subscribe(true));
       await handlers.message(
         client,
@@ -226,7 +279,7 @@ describe('local streaming WebSocket boundary', () => {
           .some(
             (value) =>
               value.type === 'engine.diagnostics.event' &&
-              value.event.content?.text === 'Keep the Chart empty',
+              value.event.content?.text === 'Clear the Chart',
           ),
       ).toBe(true);
       const count = ws.frames.length;

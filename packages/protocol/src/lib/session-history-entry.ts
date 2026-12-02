@@ -7,39 +7,38 @@ import type { SessionId } from './session.ts';
 import { SessionIdSchema } from './session.ts';
 
 /**
- * Wire-format projection of a single recorded history entry, returned by
- * `Engine.getHistory` and surfaced to clients through the connector and
- * orchestrator layers.
+ * Wire-format projection of a single history entry, returned by
+ * `Engine.getHistory` and by an Agent Session connection's `getHistory`, and
+ * surfaced to clients through the connector and orchestrator layers.
  *
- * Intentionally smaller than the engine's internal storage record: the
- * engine persists the full `ChartRequestMessage` (vessel definitions,
- * instances, prior layout) and `ChartResponseOutput` (execution plan, full
- * layout grid) to support cache replay and prompt assembly. Clients
- * resuming a conversation only need enough to render the chat — the user's
- * intent and the assistant's reply — so the wire DTO carries those
- * directly and lets the engine evolve its internal storage shape without
+ * Intentionally smaller than what the engine records: an Agent Session keeps
+ * tool calls, tool results and run endings in its transcript, and the legacy
+ * history store keeps full chart requests and responses. Clients resuming a
+ * conversation only need enough to render the chat (the user's intent, the
+ * assistant's reply and a line about any UI change), so the wire DTO carries
+ * those directly and lets the engine evolve its internal record without
  * breaking the contract.
  *
- * `kind` discriminates a chart_request round-trip (`turn`) from a
- * developer-supplied assistant message (`injection`).
+ * `kind` discriminates a conversation turn (`turn`) from a developer-supplied
+ * assistant message (`injection`).
  *
- *  - `turn`: `userIntent` is the user-facing text the engine derived from
- *    the originating request's `user_intent` UpdateReasons. May be `''` when
- *    the turn carried no user-intent reasons (e.g. a layout-only update from
- *    a resize) — empty is a legal value with semantic meaning ("no user input
- *    on this turn"). `assistantMessage` is the assistant's reply, absent
- *    when the turn shipped without one.
+ *  - `turn`: `userIntent` is the user-facing text of the turn. May be `''`
+ *    when the turn carried no user intent (e.g. a layout-only update from a
+ *    resize). Empty is a legal value with semantic meaning ("no user input on
+ *    this turn"). `assistantMessage` is the assistant's reply, absent when
+ *    the turn shipped without one. `uiChange` is a line about the UI changes
+ *    the turn sent and their outcomes, absent until one settles.
  *  - `injection`: `content` is the injected assistant text verbatim.
  *
- * The exact derivation of `userIntent` is the engine's choice — the reference
- * engine concatenates every `user_intent` UpdateReason with a single-space
- * separator. Other engines may project differently; clients SHOULD treat the
- * field as opaque text suitable for direct rendering.
+ * The exact derivation of `userIntent` is the engine's choice. Clients SHOULD
+ * treat the field as opaque text suitable for direct rendering.
  *
- * `id`, `sessionId`, and `timestamp` come straight from the originating
- * envelope — `id` is the engine-input MessageId so callers can dedupe
- * against locally-known requests, and `timestamp` is the wall-clock the
- * client originally stamped (guaranteed finite by the wire schema).
+ * `id` is the MessageId of the input that started the turn, or of the
+ * injected message, so callers can dedupe against locally-known requests.
+ * A turn and an injection can carry the same `id`, so `kind` and `id`
+ * together identify an entry.
+ * `timestamp` is wall-clock milliseconds (guaranteed finite by the wire
+ * schema).
  */
 export type SessionHistoryEntry =
   | {
@@ -49,6 +48,19 @@ export type SessionHistoryEntry =
       readonly timestamp: number;
       readonly userIntent: string;
       readonly assistantMessage?: string;
+      /**
+       * One line about the UI changes this turn sent to the browser, written
+       * by the Engine as `<outcome>: "<goal>"`, such as
+       * `applied: "show order o-1"`. The goal is quoted as given: the user's
+       * utterance on the UI-only route, or the goal the agent passed to
+       * `change_screen`, which can carry exact values such as an order id.
+       * Set for every change that went out whatever its outcome, so it also
+       * reports a change that `failed` or whose outcome is `unknown`. Several
+       * changes are joined by `; `. Absent when no change went out for the
+       * turn, while a change still awaits its outcome, and on turns from the
+       * request/reply history.
+       */
+      readonly uiChange?: string;
     }
   | {
       readonly kind: 'injection';
@@ -80,6 +92,7 @@ const TurnEntrySchema = z.object({
   kind: z.literal('turn'),
   userIntent: z.string(),
   assistantMessage: z.string().optional(),
+  uiChange: z.string().optional(),
 });
 
 const InjectionEntrySchema = z.object({
@@ -96,7 +109,8 @@ const InjectionEntrySchema = z.object({
  * are legal values with semantic meaning (an injection of `''` is rejected
  * upstream by `AssistantInjectionMessageSchema`, but a `turn` recorded with
  * no user-intent reasons legitimately has `userIntent: ''`). An absent
- * `assistantMessage` means the turn shipped without a reply.
+ * `assistantMessage` means the turn shipped without a reply, and an absent
+ * `uiChange` means no UI change from the turn has settled.
  */
 export const SessionHistoryEntrySchema = z.discriminatedUnion('kind', [
   TurnEntrySchema,

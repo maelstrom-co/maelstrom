@@ -38,7 +38,7 @@ export function createUseAgentRun(contextPair: MaelstromContextPair) {
 
   return function useAgentRun(): UseAgentRunResult {
     const { orchestrator } = useMaelstromContext();
-    const snapshot = useStore(orchestrator.agent.store, (state) => state);
+    const snapshot = useStore(orchestrator.agent.runs, (state) => state);
     const sendMessage = useCallback(
       (text: string, options?: SendMessageOptions) =>
         orchestrator.sendMessage(text, options),

@@ -120,14 +120,44 @@ and each adapter owns its transport's reaction to a speech boundary.
 
 Adapters report usable turn mode through `TurnModeEvent`. Browser VAD can fail
 at startup or during a session and degrade to manual control, so turn mode is a
-runtime event. `RealtimeSession` exposes manual controls while the retained mode
-is `manual`; a fixed provider capability cannot represent that transition.
+runtime event. `turnControl` is present whenever the adapter can do manual turns
+on the current connection, in either mode, and the retained `turnMode` alone
+says which mode is active. `RealtimeSession` exposes the control while the
+retained mode is `manual`, and in automatic mode too when the control offers
+`setTurnMode`. That optional method is present only while the connection can
+change mode; absent means the current mode is the only one available. A fixed
+provider capability cannot represent these transitions.
 
 LiveKit uses browser detection for ordinary turns. OpenAI Realtime's optional,
 default-off `greetingInterruption` uses it for one bounded interruption during
 fixed-greeting playback. OpenAI server VAD still owns ordinary turns afterward.
 This option does not add general browser endpointing or manual `turnControl`.
 Real-device acoustic effectiveness requires a live check.
+
+OpenAI Live exposes `turnControl` with `setTurnMode` on every established
+connection. Each connection starts in automatic provider turn detection unless
+`manualTurns` sets manual as the starting mode. Manual mode mutes the
+microphone tracks, emits `turn_mode: 'manual'`, and unmutes and mutes the
+microphone per press while restoring prior track `enabled` values on close.
+Release ends the local turn and arms a `thinking` fallback timer without forcing
+a provider reply. `setTurnMode` flips the mode on the live connection, reapplies
+the microphone gate, and emits `turn_mode` without reconnecting. OpenAI Realtime
+omits `turnControl`. LiveKit's manual control has no `setTurnMode`, so manual
+stays the only mode once it degrades or runs with `vad: false`.
+
+Input mute and turn control are independent gates. The microphone is open only
+while input is unmuted and either automatic mode is active or a manual turn is
+held, so a press while muted is a silent turn and unmuting during the press
+reopens the microphone. `inputControl.setInputEnabled` is a local gate. The
+bundled adapters apply it synchronously by setting `enabled` on the local track
+that feeds the provider, so the browser sends silence. The contract also allows
+a promise, which `RealtimeSession` does not await, so a custom adapter that
+returns one closes the microphone only once that promise settles. LiveKit gates
+the clone that feeds the pre-roll bridge and VAD, or the natively published
+track when there is no bridge, and follows a native track that LiveKit restarts
+after a device change. Turn
+control keeps its own asynchronous upstream pause and signalling, so the two
+need no shared state.
 
 ## Two channels, deliberately unequal
 
@@ -216,9 +246,17 @@ Instances that supply `sendAgentMessage` send voice intents to the agent
 instead and answer from the settled Agent Run state that
 `Orchestrator.sendMessage` returns as `result`. That path does not use the
 bounded FIFO. A finished run with the `ui_only` disposition finishes after the
-client acknowledged its change, so its answer carries the screen summary and
-counts as confirmed. When that run carries a change error, the answer is a
-failure with the error text and never describes the screen. Other finished
+client acknowledged its change, or with no change when the plan changed
+nothing, so its answer carries the screen summary and counts as confirmed.
+A `ui_only` run whose plan changed nothing while an earlier change was never
+acknowledged finishes with `screenUnconfirmed`, because the screen may not
+show what it planned on. It answers with the reply only and stays
+unconfirmed, like the other finished runs below. A `ui_only` run whose change failed or was not acknowledged, its partial
+clarification change included, ends as a failed run (for example with
+`ui_ack_timeout`, which ends only that run), so the answer is a failure with
+the error text and never describes the screen. A finished `ui_only` run that
+still carries a change error, such as a refused `ui_applied` before a valid
+one, answers the same way. Other finished
 runs answer with the reply only and stay unconfirmed, because their UI changes
 can still be applying. An ignored input is answered as not acted on, a lost
 input as unconfirmed and never replayed.
