@@ -147,6 +147,10 @@ test('publication restores immutable media on a fresh runner and versions spoken
   await publishNarration(changedVoice, {
     ...replacement,
     store: memoryStore(objects),
+    async request(url, init) {
+      calls++;
+      return fixtureSpeech(url, init, replacement.voiceId);
+    },
   });
   expect((await manifest(changedVoice)).version).not.toBe(initial.version);
   expect(calls).toBe(callsAfterEdit + initial.chunks.length);
