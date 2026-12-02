@@ -14,7 +14,7 @@ This document covers developer-facing prompts and skills. It does not define Mae
 
 ## Current implementation
 
-Canonical prompt bodies live only in [`apps/docs/prompts/library/`](../../apps/docs/prompts/library/). Each Markdown file contains validated YAML frontmatter and a complete body. The Astro content loader validates sources and refreshes the collection when files are added, changed, or removed. The docs publish a current prompt index and one page per stable ID. Prompt-page copy and download use the raw body, excluding frontmatter; downloads are named `<id>-v<version>.md`. The guide view may show explanatory text and expandable prompt source, but its copy control is bound to that prompt's body.
+Canonical prompt bodies live only in [`tools/prompt-library/prompts/`](../../tools/prompt-library/prompts/). Each Markdown file contains validated YAML frontmatter and a complete body. The Astro content loader validates sources and refreshes the collection when files are added, changed, or removed. The docs publish a current prompt index and one page per stable ID. Prompt-page copy and download use the raw body, excluding frontmatter; downloads are named `<id>-v<version>.md`. The guide view may show explanatory text and expandable prompt source, but its copy control is bound to that prompt's body.
 
 The canonical library currently contains 12 prompts: project onboarding, SDK scaffold, Vessel modeling, connector/auth, React inventory, React conversion, debugging, observability, state synchronization, testing, upgrade, and voice integration. The stable IDs and bodies in the source directory are authoritative; this document summarizes rather than reproduces them.
 
@@ -36,7 +36,7 @@ Every prompt and lead skill should make its task boundary, required inspection/e
 - **Implementation:** authorizes the specified implementation after repository inspection and defines scope and checks. It does not add another approval round unless the user or discovered facts introduce an unresolved scope decision.
 - A skill follows the user's authorization. It does not turn a plan-only task into implementation or add approval to authorized implementation.
 
-React migration has two distinct published prompt flows: [`maelstrom-react-inventory`](../../apps/docs/prompts/library/maelstrom-react-inventory.md) is plan-only; [`maelstrom-react-conversion`](../../apps/docs/prompts/library/maelstrom-react-conversion.md) supports bounded conversion after inspection under its stated authorization. The [`maelstrom-react-migration` lead skill](../../apps/docs/skills/maelstrom-react-migration/SKILL.md) guides the wider incremental workflow. Other playbook stages are not separate published prompt IDs unless present in the canonical library.
+React migration has two distinct published prompt flows: [`maelstrom-react-inventory`](../../tools/prompt-library/prompts/maelstrom-react-inventory.md) is plan-only; [`maelstrom-react-conversion`](../../tools/prompt-library/prompts/maelstrom-react-conversion.md) supports bounded conversion after inspection under its stated authorization. The [`maelstrom-react-migration` lead skill](../../apps/docs/skills/maelstrom-react-migration/SKILL.md) guides the wider incremental workflow. Other playbook stages are not separate published prompt IDs unless present in the canonical library.
 
 Skills identify supporting references with concrete triggers. References add domain detail; they are not hidden prompt dependencies or concatenated into copied prompt text. Skills do not inherit prompt versions or contain generated prompt bodies.
 
@@ -55,7 +55,7 @@ Skills identify supporting references with concrete triggers. References add dom
 
 ## Canonical prompt metadata and versioning
 
-The source location is `apps/docs/prompts/library/<id>.md`. A file contains YAML frontmatter followed by one complete, standalone Markdown prompt. No other document should maintain a copy of that body. Human explanation, selection guidance, and examples belong in docs pages and should link to the canonical source or published page.
+The source location is `tools/prompt-library/prompts/<id>.md`. A file contains YAML frontmatter followed by one complete, standalone Markdown prompt. No other document should maintain a copy of that body. Human explanation, selection guidance, and examples belong in docs pages and should link to the canonical source or published page.
 
 | Field | Requirement | Meaning |
 | --- | --- | --- |

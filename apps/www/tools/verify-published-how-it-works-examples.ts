@@ -5,7 +5,7 @@
  * and engine response with the published schemas, and asserts the installed
  * versions match the pin.
  *
- * The pin lives in `apps/docs/tools/skills/published-examples/package.json.template`
+ * The pin lives in `tools/published-consumer/templates/package.json.template`
  * and its `bun.lock.template`, the single bump point per release for the docs
  * examples, this check, and the www FAQ version, so bump both files at every
  * release in the same change that updates the examples for the new API.
@@ -14,12 +14,11 @@ import { copyFile, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-import { runConsumerCommand } from '../../docs/tools/skills/consumer-command';
+import {
+  publishedTemplatesDirectory,
+  runConsumerCommand,
+} from '@maelstrom-co/published-consumer';
 
-const PUBLISHED_TEMPLATES = resolve(
-  import.meta.dir,
-  '../../docs/tools/skills/published-examples',
-);
 const EXAMPLES = resolve(import.meta.dir, '../src/examples/how-it-works');
 const CONSUMER_TOOLS = ['check-example-schemas.ts', 'schema-field-coverage.ts'];
 
@@ -27,7 +26,7 @@ const consumer = await mkdtemp(join(tmpdir(), 'maelstrom-www-how-it-works-'));
 try {
   for (const name of ['package.json', 'tsconfig.json', 'bun.lock']) {
     await copyFile(
-      join(PUBLISHED_TEMPLATES, `${name}.template`),
+      join(publishedTemplatesDirectory, `${name}.template`),
       join(consumer, name),
     );
   }

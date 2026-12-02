@@ -2,15 +2,19 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
+import {
+  publishedTemplatesDirectory,
+  runConsumerCommand,
+} from '@maelstrom-co/published-consumer';
+
 import { assertFixtureMatchesSelector } from '../../src/lib/docs-snapshot-target';
 import { collectAuthoredExamples } from './authored-examples';
-import { runConsumerCommand } from './consumer-command';
 
 const revision = process.argv[2];
 if (!revision)
   throw new Error('Pass the docs source revision or working-copy.');
 const root = resolve(import.meta.dir, '../../../..');
-const fixture = join(root, 'apps/docs/tools/skills/published-examples');
+const fixture = publishedTemplatesDirectory;
 const directory = await mkdtemp(join(tmpdir(), 'maelstrom-authored-consumer-'));
 try {
   const manifest = await readFile(

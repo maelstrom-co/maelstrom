@@ -235,13 +235,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           audit=()
-          if [[ -z "$BASE_SHA" ]] || ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- apps/docs/tools/skills/published-examples/{package.json,bun.lock}.template; then
+          if [[ -z "$BASE_SHA" ]] || ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- tools/published-consumer/templates/{package.json,bun.lock}.template; then
             audit=(--audit)
           fi
           bun apps/docs/tools/skills/verify-authored-consumer.ts "$GITHUB_SHA" "${audit[@]}"
 
-      # www depends on docs in the project graph, so a bump of the shared
-      # published-examples pin also puts this check in scope.
+      # www depends on the published consumer project in the project graph, so
+      # a bump of its shared version pin also puts this check in scope.
       - name: Verify How It Works examples against published SDK packages
         if: steps.scope.outputs.www == 'true'
         run: bunx nx run @maelstrom-co/www:published-examples-typecheck

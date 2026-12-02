@@ -600,7 +600,7 @@ bun apps/docs/tools/skills/verify-authored-consumer.ts working-copy
 
 The check compiles Quick Start, Vessel, Action, and Engine examples in a fresh
 consumer of the exact published versions in
-`apps/docs/tools/skills/published-examples/package.json.template`. Its separate
+`tools/published-consumer/templates/package.json.template`. Its separate
 frozen lockfile prevents workspace aliases from hiding release incompatibilities.
 The 0.2.1 Action example checks its literal fields against the published Action type and registers a handler for the transition. CI audits the frozen consumer when its dependencies change and on pushes to main.
 Compilation does not test a live Engine, provider, microphone, or browser.

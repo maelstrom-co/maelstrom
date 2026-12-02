@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
 import { parseFrontmatter } from 'astro/markdown';
@@ -21,9 +21,9 @@ test('the default setup copies the canonical stable prompt without page metadata
     .click();
   const expected = parseFrontmatter(
     await readFile(
-      resolve(
-        import.meta.dirname,
-        '../../docs/prompts/library/maelstrom-project-onboarding.md',
+      fileURLToPath(
+        import.meta
+          .resolve('@maelstrom-co/prompt-library/prompts/maelstrom-project-onboarding.md'),
       ),
       'utf8',
     ),

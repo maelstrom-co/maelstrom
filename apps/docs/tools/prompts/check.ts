@@ -4,8 +4,20 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import {
+  promptLibraryDirectory,
+  promptLibraryRepositoryPath,
+} from '@maelstrom-co/prompt-library';
+
 import { comparePromptSets } from './compare';
 import { loadPromptLibrary } from './library';
+
+// Revisions from before the library moved keep their prompts at the earlier
+// path, so version checks still compare a base on either side of the move.
+const promptLibraryRepositoryPaths = [
+  promptLibraryRepositoryPath,
+  'apps/docs/prompts/library',
+];
 
 /** Checks prompt sources at exact base/head revisions and exits nonzero on violations. */
 export async function checkPromptVersions(
@@ -55,15 +67,15 @@ async function extractPromptTree(
       '--name-only',
       resolved,
       '--',
-      'apps/docs/prompts/library',
+      ...promptLibraryRepositoryPaths,
     ],
     { cwd, encoding: 'utf8' },
   );
   const names = listing.split('\n').filter((name) => name.endsWith('.md'));
+  const library = singlePopulatedLibraryPath(names, revision);
   await Promise.all(
     names.map(async (name) => {
-      const relative = name.slice('apps/docs/prompts/library/'.length);
-      const path = join(directory, relative);
+      const path = join(directory, name.slice(library.length + 1));
       await mkdir(dirname(path), { recursive: true });
       const contents = execFileSync('git', ['show', `${resolved}:${name}`], {
         cwd,
@@ -77,7 +89,7 @@ async function extractPromptTree(
 /** Runs the prompt check CLI for a PR's immutable base and head commit SHAs. */
 export async function main(args = process.argv.slice(2)): Promise<void> {
   if (args.length === 0) {
-    await loadPromptLibrary(join(process.cwd(), 'prompts/library'));
+    await loadPromptLibrary(promptLibraryDirectory);
     process.stdout.write('Prompt source schema check passed.\n');
     return;
   }
@@ -98,4 +110,18 @@ if (
     );
     process.exitCode = 1;
   });
+}
+
+function singlePopulatedLibraryPath(
+  names: readonly string[],
+  revision: string,
+): string {
+  const populated = promptLibraryRepositoryPaths.filter((path) =>
+    names.some((name) => name.startsWith(`${path}/`)),
+  );
+  if (populated.length > 1)
+    throw new Error(
+      `Revision ${revision} has prompts in more than one prompt library path: ${populated.join(', ')}`,
+    );
+  return populated[0] ?? promptLibraryRepositoryPath;
 }
