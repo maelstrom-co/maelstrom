@@ -17,64 +17,32 @@ const root = resolve(import.meta.dir, '..');
 const read = (name: string) =>
   readFileSync(resolve(root, '.github/workflows', name), 'utf8');
 const expression = (value: string) => ['$', `{{ ${value} }}`].join('');
-const localRuntimeFiles = (
+const localRuntimeClosure = (
   entry: string,
-  seen = new Set<string>(),
-): string[] => {
-  const path = resolve(root, entry);
-  if (seen.has(path)) return [];
-  seen.add(path);
-  const source = ts.createSourceFile(
-    path,
-    readFileSync(path, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  const dependencies = source.statements.flatMap((statement) => {
-    if (
-      !ts.isImportDeclaration(statement) ||
-      statement.importClause?.isTypeOnly ||
-      !ts.isStringLiteral(statement.moduleSpecifier) ||
-      !statement.moduleSpecifier.text.startsWith('.')
-    )
-      return [];
-    return localRuntimeFiles(
-      relative(root, resolve(dirname(path), statement.moduleSpecifier.text)),
-      seen,
-    );
-  });
-  return [relative(root, path), ...dependencies];
+  closure = new Map<string, string[]>(),
+): Map<string, string[]> => {
+  const file = relative(root, resolve(root, entry));
+  if (closure.has(file)) return closure;
+  const specifiers = runtimeModuleSpecifiers(file);
+  closure.set(file, specifiers);
+  for (const specifier of specifiers) {
+    if (specifier.startsWith('.'))
+      localRuntimeClosure(
+        relative(root, resolve(root, dirname(file), specifier)),
+        closure,
+      );
+  }
+  return closure;
 };
 
-const packageImports = (files: string[]): string[] =>
-  files.flatMap((file) =>
-    ts
-      .createSourceFile(
-        file,
-        readFileSync(resolve(root, file), 'utf8'),
-        ts.ScriptTarget.Latest,
-        true,
+const packageImports = (closure: Map<string, string[]>): string[] =>
+  [...closure].flatMap(([file, specifiers]) =>
+    specifiers
+      .filter(
+        (specifier) =>
+          !specifier.startsWith('.') && !specifier.startsWith('node:'),
       )
-      .statements.flatMap((statement) => {
-        if (
-          !(
-            ts.isImportDeclaration(statement) ||
-            ts.isExportDeclaration(statement)
-          ) ||
-          !statement.moduleSpecifier ||
-          !ts.isStringLiteral(statement.moduleSpecifier)
-        )
-          return [];
-        const typeOnly = ts.isImportDeclaration(statement)
-          ? statement.importClause?.isTypeOnly
-          : statement.isTypeOnly;
-        const specifier = statement.moduleSpecifier.text;
-        return typeOnly ||
-          specifier.startsWith('.') ||
-          specifier.startsWith('node:')
-          ? []
-          : [`${file}: ${specifier}`];
-      }),
+      .map((specifier) => `${file}: ${specifier}`),
   );
 
 const approvalNoticeLookup =
@@ -561,13 +529,12 @@ describe('preview workflows', () => {
 
   test('credentialed deploys verify every local runtime import after untrusted builds', () => {
     const workflow = read('deploy-preview.yml');
+    const closure = localRuntimeClosure('scripts/preview-lifecycle.ts');
     const runtimeFiles = [
-      ...localRuntimeFiles('scripts/preview-lifecycle.ts'),
+      ...closure.keys(),
       'scripts/preview-lifecycle.bunfig.toml',
     ];
-    expect(
-      packageImports(runtimeFiles.filter((file) => file.endsWith('.ts'))),
-    ).toEqual([]);
+    expect(packageImports(closure)).toEqual([]);
     for (const [name, command] of [
       ['Deploy demo preview', 'deploy-app demo'],
       ['Deploy remaining previews', 'finish-deployment'],
@@ -1335,3 +1302,58 @@ describe('preview workflows', () => {
     }
   });
 });
+
+function runtimeModuleSpecifiers(file: string): string[] {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(resolve(root, file), 'utf8'),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const specifiers: string[] = [];
+  const collect = (specifier: ts.Node | undefined, at: ts.Node) => {
+    if (specifier && ts.isStringLiteralLike(specifier)) {
+      specifiers.push(specifier.text);
+      return;
+    }
+    const { line } = source.getLineAndCharacterOfPosition(at.getStart());
+    throw new Error(
+      `${file}:${line + 1} loads a module through a non-literal specifier`,
+    );
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) {
+      if (!node.importClause?.isTypeOnly) collect(node.moduleSpecifier, node);
+    } else if (ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier && !node.isTypeOnly)
+        collect(node.moduleSpecifier, node);
+    } else if (ts.isImportEqualsDeclaration(node)) {
+      if (
+        !node.isTypeOnly &&
+        ts.isExternalModuleReference(node.moduleReference)
+      )
+        collect(node.moduleReference.expression, node);
+    } else if (ts.isCallExpression(node) && loadsModule(node.expression)) {
+      collect(node.arguments[0], node);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return specifiers;
+}
+
+function loadsModule(callee: ts.Expression): boolean {
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
+  if (ts.isIdentifier(callee)) return callee.text === 'require';
+  if (ts.isPropertyAccessExpression(callee))
+    return (
+      ts.isIdentifier(callee.expression) &&
+      callee.expression.text === 'require' &&
+      callee.name.text === 'resolve'
+    );
+  return (
+    ts.isCallExpression(callee) &&
+    ts.isIdentifier(callee.expression) &&
+    callee.expression.text === 'createRequire'
+  );
+}
