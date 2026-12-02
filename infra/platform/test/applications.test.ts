@@ -695,6 +695,7 @@ describe('application infrastructure contract', () => {
 
     const packagePaths = [
       'package.json',
+      'scripts/package.json',
       ...new Bun.Glob('{apps,infra,packages,tools}/*/package.json').scanSync({
         cwd: workspaceRoot,
       }),
