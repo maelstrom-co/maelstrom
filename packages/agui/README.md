@@ -10,7 +10,7 @@ API reference: <https://docs.maelstrom-ai.co/dev/reference/agui/readme/>.
 
 | Import | Responsibility |
 | --- | --- |
-| `@maelstrom-co/agui/browser` | `AguiWorkspaceClient` for host-owned transport, `AguiWebSocketConnector`, complete-run validation, application acknowledgment, and observable protocol errors. |
+| `@maelstrom-co/agui/browser` | `createFrontendToolHandler` and `readFrontendRun` for standard frontend calls; `AguiWorkspaceClient` and `AguiWebSocketConnector` for the experimental workspace wire. |
 | `@maelstrom-co/agui-server` | `AguiWorkspaceSession`, Engine dispatch, sequence/revision admission, and checkpoint restoration. |
 | `@maelstrom-co/agui-protocol` | Experimental input, result, correlation, and checkpoint schemas. |
 
@@ -32,15 +32,18 @@ React components only subscribe to protocol errors for display. Application ackn
 
 ## Host responsibilities
 
-Applications supply transport, authentication, and their Engine configuration. The server session accepts a lazy Engine supplier, an event sender, and a synchronous checkpoint callback. The dedicated app uses a same-origin HTTP exchange with a durable app-owned plan and receipt ledger. Its [compatibility reference](../../apps/agui-demo/README.md#runtime-boundaries) separates outer TanStack frontend-tool continuation from the inner workspace operations.
+Applications supply transport, authentication, and their Engine configuration. The server session accepts a lazy Engine supplier, an event sender, and a synchronous checkpoint callback. The dedicated app uses a same-origin HTTP exchange with a durable app-owned plan and receipt ledger. Its [runtime boundaries](../../apps/agui-demo/README.md#runtime-boundaries) separate standard frontend-tool continuation from the inner workspace operations.
 
 The adapter retains the experimental `demo.agui.run` and `demo:*` wire names for endpoint compatibility. They are Maelstrom-specific extensions, outside standard AG-UI mid-run input semantics. The [workspace contract](../agui-protocol/CONTRACT.md) defines the mapping, typed local failure reasons, and recovery limits. The [historical demo integration](../../apps/demo/AGUI.md) preserves the earlier socket-attachment design.
 
 Runtime requirements are WebSocket for `AguiWebSocketConnector`, Web Crypto, `TextEncoder`, and `AbortController`. `AguiWorkspaceClient` accepts a host-owned transport. The tested binding uses AG-UI `1.0.0`; arbitrary AG-UI agents and event streams are not interchangeable with this workspace protocol.
+
 ## Execute a standard frontend tool
 
-Create one handler per live binding and thread. Keep it between runs so the
-same call ID cannot execute twice. For a view-only app:
+Register `applyWorkspaceDescriptor()` in the host's tool list through
+`RunAgentInput.tools`. Create one handler per live binding and thread. Keep it
+between runs so the same call ID cannot execute twice. This view-only fragment
+assumes an app-supplied `settleWorkspaceView` executor:
 
 ```ts
 import type { RunAgentInput } from '@ag-ui/core';
@@ -51,6 +54,9 @@ const tools = [applyWorkspaceDescriptor()];
 const controller = new AbortController();
 const threadId = crypto.randomUUID();
 const handle = createFrontendToolHandler(threadId, controller.signal, async (call, signal) => {
+  if (call.input.expectedMutation !== null) {
+    return { status: 'failed', reason: 'refused' };
+  }
   return await settleWorkspaceView(call.input.intent, signal);
 });
 
@@ -72,7 +78,13 @@ async function nextInput(response: Response, input: RunAgentInput) {
 
 Send the initial `RunAgentInput` with `tools` and the user message. Pass the
 response to `nextInput`; post its returned input as a new run if the host
-left an unanswered call. The next tool decision belongs to the host.
+left an unanswered call. `run.messages` preserves the original assistant
+call. The handler returns a `role: 'tool'` message with the matching
+`toolCallId` and a serialized result in `content`. Keep the same thread,
+use a fresh `runId`, and set `parentRunId` to the run that issued the call.
+The next tool decision belongs to the host. The descriptor advertises the
+input contract; it does not validate the host's declaration. The guard
+returns a known refusal before any workspace request is sent.
 Implement `settleWorkspaceView` with your application transport and return
 only that request's own terminal result. On disconnect, abort the lifetime.
 Never repeat a mutation whose outcome is uncertain.

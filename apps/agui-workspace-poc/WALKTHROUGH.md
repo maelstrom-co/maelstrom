@@ -1,3 +1,10 @@
+For the current integrations, see [which path to use and how to reproduce
+the fixture comparison](../../docs/agui-library-impact.md#choose-the-goal-owner)
+and the [paired workspace tests](../agui-demo/test/workspace-comparison.test.ts).
+
+The walkthrough below records the November 2026 proof of concept. Its
+conclusions apply to that prototype.
+
 # What the AG-UI prototype adds
 
 An external agent can pursue a multi-step goal while Maelstrom controls the

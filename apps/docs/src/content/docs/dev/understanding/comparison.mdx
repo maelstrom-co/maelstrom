@@ -37,6 +37,16 @@ These aren't competitors; they're substrate. Maelstrom is the UI-orchestration l
 
 On CopilotKit and AG-UI specifically — the product and the protocol are different things: we compete with the CopilotKit copilot experience, and co-exist with AG-UI the protocol. If you've adopted AG-UI, Maelstrom sits on top of it — we're the layout layer, not another copilot framework.
 
+Choose the integration by who owns the goal. Use the native Agent Session when Maelstrom should run the conversation and await `change_screen` results. A native connector can also carry client-planned Chart requests without running that conversation. If an external AG-UI host already owns the goal, expose Maelstrom as the experimental `apply_workspace` frontend tool and let the host decide what to do with its result on the next run. In both paths, Maelstrom plans and applies the Chart change, and the application owns authorization and write receipts.
+
+To reproduce the comparison, use a checkout of the same revision as this page. Install the repository dependencies, use Bun 1.4.3 with Node 24.15.0 available through fnm, and run this command from the repository root without other test or build jobs:
+
+```sh
+WORKSPACE_COMPARISON_SAMPLES=5 fnm exec --using=24.15.0 bun --conditions=@maelstrom-co/source test apps/agui-demo/test/workspace-comparison.test.ts
+```
+
+The command reports local fixture results without live models or audio. In the same checkout, `docs/agui-library-impact.md` explains the workload, transport boundaries, and recorded samples.
+
 ## Where Maelstrom is the wrong tool
 
 Maelstrom earns its keep only when the right layout *changes* with intent. If the layout should stay fixed, you don't need an orchestrator:

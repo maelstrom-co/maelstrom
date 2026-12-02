@@ -1,6 +1,6 @@
 # AG-UI workspace contract
 
-The experimental AG-UI binding carries workspace planning and application results over a host-owned transport. The [adapter README](../agui/README.md) describes the public browser, server, and contract packages. This Maelstrom-specific contract remains experimental. Both endpoints must use matching package versions.
+The experimental AG-UI binding carries workspace planning and application results over a host-owned transport. It is separate from the [public frontend tool](#public-frontend-tool). The [adapter README](../agui/README.md) describes the public browser, server, and contract packages. Both endpoints of the Maelstrom-specific workspace binding must use matching package versions.
 
 ## Transport and ownership
 
@@ -67,14 +67,16 @@ Pending work settles before error observers run. Observer exceptions are isolate
 - `application_unknown`: application or its acknowledgment has an uncertain outcome.
 
 Applications can use these codes for presentation. None grants permission to replay an uncertain write.
+
 ## Public frontend tool
 
-`applyWorkspaceDescriptor(mutationSchema, description?)` returns a standard
+`applyWorkspaceDescriptor(mutationSchema?, description?)` returns a standard
 AG-UI 1.0 `Tool` named `apply_workspace`. Its parameters are
 `{ intent, expectedMutation }`. Omit the schema for a view-only integration;
 the descriptor then requires `expectedMutation: null`. Supply your own bounded
 JSON Schema for mutations, including `null` for view-only calls. Validate that
 same application contract before issuing any operation.
+Include the descriptor in the run's `tools` list.
 Local JSON Pointer references remain relative to the supplied mutation schema
 after composition. A schema with its own `$id` retains that resource boundary.
 
@@ -103,8 +105,17 @@ server-owned tools from `TOOL_CALL_RESULT`, and accepts at most one unanswered
 top-level call. A nonempty `pendingToolCallIds` must match the stream; absent or
 empty lists are derived from the stream. Unsupported interrupts, subagent
 tools, truncation and events after the terminal cannot start work. Limits are
-2 MB of SSE, 4,096 events and 400,000 bytes of history. The bundled TanStack host
-can opt into its snapshot format.
+2 MB of SSE, 4,096 events and 400,000 bytes of history. The independent host
+needs no `demo:*` event, `demo.agui.run` frame, TanStack interrupt, messages
+snapshot, or custom terminal result. The bundled TanStack host can opt into
+its snapshot format.
 An optional standard snapshot must agree with the stream and submitted
 history. It can supply an assistant message ID for a streamed call whose
 parent ID was omitted.
+
+For a pending call, keep the original assistant call in the returned
+history and append its serialized tool result with the matching `toolCallId`.
+Post a fresh run on the same thread. Set `parentRunId` to the issuing run ID.
+The host owns continuation and can answer or choose a new tool call. The
+[browser handler example](../agui/README.md#execute-a-standard-frontend-tool)
+shows the client side of this exchange.

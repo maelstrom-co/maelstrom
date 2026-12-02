@@ -65,7 +65,8 @@
           "default",
           "^default",
           "toolchain",
-          "{workspaceRoot}/apps/demo/src/shop/send-shop-input.ts"
+          "{workspaceRoot}/apps/demo/src/shop/send-shop-input.ts",
+          "{workspaceRoot}/apps/demo/e2e/fixtures/goal-voice-wire.ts"
         ]
       },
       "deploy": {

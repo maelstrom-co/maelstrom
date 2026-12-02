@@ -1,393 +1,31 @@
-import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-import { type EngineConnector, Orchestrator } from '@maelstrom-co/client';
-import { type ClarifyingPlanner, createEngine } from '@maelstrom-co/engine';
+import { createEngine } from '@maelstrom-co/engine';
 import {
-  AgentEventSchema,
-  type AgentEvent,
-  type AgentInput,
-  type AgentUiAppliedInput,
   InstanceId,
   ok,
   SessionId,
   TilingResponseSchema,
 } from '@maelstrom-co/protocol';
-import type { TextOptions } from '@tanstack/ai';
 import { fakeText } from '@tanstack/ai/testing';
 import { z } from 'zod';
 
-import { sendShopInput } from '../../demo/src/shop/send-shop-input';
-import { nativeWorkspaceActions } from '../src/browser/native-workspace-actions';
-import { bindWorkspaceActions } from '../src/browser/workspace-actions';
-import { WorkspaceState } from '../src/browser/workspace-state';
+import { nativeWorkspaceAuthority } from '../src/server/native-workspace-authority';
 import {
-  applyRecordCommand,
-  emptyRecords,
-  RecordCommandSchema,
-  RecordsSchema,
-} from '../src/records';
-import { LocalWorkspaceHost } from '../src/server/http-host';
-import {
-  nativeWorkspaceAuthority,
-  nativeWorkspaceInstructions,
-} from '../src/server/native-workspace-authority';
-import {
-  SqlPlanStorage,
-  type WorkspaceDatabase,
-} from '../src/server/sql-plan-storage';
-import { SqlWorkspaceRepository } from '../src/server/sql-workspace-repository';
-import {
-  calendarVessel,
-  journalVessel,
-  labsVessel,
-  mapVessel,
-  tasksVessel,
-  weatherVessel,
-} from '../src/vessels/definitions';
-
-const origin = 'http://localhost:5173';
-const ackDeadline = 19_573;
-const create = {
-  kind: 'journal.create',
-  title: 'Trip notes',
-  date: '2026-11-09',
-} as const;
-const content = 'The train left at noon.';
-const utterance = `Create Trip notes for 2026-11-09, then append "${content}"`;
-const receipt = z.object({
-  recordId: z.string(),
-  version: z.number().int().positive(),
-});
-const toolResult = z.object({
-  status: z.enum(['applied', 'unknown', 'failed', 'needs_clarification']),
-  changeId: z.string().optional(),
-  question: z.string().optional(),
-  applicationEvidence: receipt.optional(),
-});
-const review = z.object({
-  needsReconciliation: z.literal(true),
-  records: RecordsSchema,
-  operations: z.array(
-    z.object({
-      status: z.string(),
-      requestId: z.string(),
-      recordId: z.string().optional(),
-    }),
-  ),
-});
-
-function screenCall(id: string, goal: string, expectedMutation: unknown) {
-  return {
-    id,
-    name: 'change_screen',
-    input: { goal, referents: { expectedMutation } },
-  };
-}
-
-function previousResult(request: TextOptions, callId: string) {
-  const message = request.messages.find(
-    (message) => message.role === 'tool' && message.toolCallId === callId,
-  );
-  if (!message || typeof message.content !== 'string')
-    throw new Error('Expected the original model tool result.');
-  return toolResult.parse(JSON.parse(message.content));
-}
-
-const planner: ClarifyingPlanner = async ({ request }) => {
-  const [reason] = request.context.updateReasons;
-  if (reason?.type !== 'user_intent')
-    throw new Error('Expected a planned goal.');
-  const command = RecordCommandSchema.nullable().parse(
-    reason.referents?.expectedMutation,
-  );
-  const layout =
-    command || reason.intent === 'Show my Journal'
-      ? {
-          tree: ['ID:journal-main'],
-          instances: [
-            {
-              instanceId: 'journal-main',
-              vesselId: 'journal',
-              variant: command?.kind === 'journal.create' ? 'list' : 'entry',
-            },
-          ],
-        }
-      : request.layout;
-  const action =
-    command?.kind === 'journal.create'
-      ? {
-          action: 'createEntry',
-          paramsJson: JSON.stringify({
-            title: command.title,
-            date: command.date,
-          }),
-        }
-      : command?.kind === 'journal.append'
-        ? {
-            action: 'writeContent',
-            paramsJson: JSON.stringify({
-              ...command.target,
-              text: command.text,
-            }),
-          }
-        : undefined;
-  return ok(
-    TilingResponseSchema.parse({
-      type: 'plan',
-      rationale: 'Native workspace fixture',
-      userMessage: 'Review the Journal.',
-      layout,
-      executionPlan: action ? [{ instanceId: 'journal-main', ...action }] : [],
-    }),
-  );
-};
-
-function openWorkspace() {
-  const db = new Database(':memory:');
-  const driver: WorkspaceDatabase = {
-    exec(query, ...params) {
-      if (query.startsWith('CREATE TABLE')) {
-        db.exec(query);
-        return [];
-      }
-      return db.query(query).all(...params);
-    },
-    transaction: (body) => db.transaction(body)(),
-  };
-  const storage = new SqlPlanStorage(driver);
-  let host = new LocalWorkspaceHost(
-    origin,
-    {},
-    new SqlWorkspaceRepository(driver, origin),
-  );
-  let cookie = '';
-  let bindingId = '';
-  let sessionId = SessionId();
-  const distractor = applyRecordCommand(emptyRecords(), {
-    ...create,
-    title: 'Existing entry',
-  }).records.journal[0];
-  const seeded = { ...emptyRecords(), journal: [distractor], revision: 8 };
-  driver.exec(
-    'INSERT INTO workspace_records (id, payload) VALUES (1, ?)',
-    JSON.stringify(seeded),
-  );
-
-  const request = (
-    path: string,
-    body: unknown = {},
-    headers?: HeadersInit,
-    signal?: AbortSignal,
-  ) => {
-    const merged = new Headers({
-      origin,
-      'content-type': 'application/json',
-      'x-workspace-binding': bindingId,
-      cookie,
-    });
-    new Headers(headers).forEach((value, name) => merged.set(name, value));
-    return new Request(`${origin}${path}`, {
-      method: 'POST',
-      headers: merged,
-      body: JSON.stringify(body),
-      signal,
-    });
-  };
-  const post = (
-    path: string,
-    body: unknown = {},
-    headers?: HeadersInit,
-    signal?: AbortSignal,
-  ) => host.fetch(request(path, body, headers, signal));
-  return {
-    db,
-    driver,
-    storage,
-    distractor,
-    seeded,
-    post,
-    get bindingId() {
-      return bindingId;
-    },
-    async open(reconcile = false) {
-      const response = await post('/api/workspace/bootstrap', { reconcile });
-      expect(response.ok).toBe(true);
-      cookie = response.headers.getSetCookie()[0]?.split(';')[0] ?? cookie;
-      const opened = z
-        .object({
-          needsReconciliation: z.literal(false),
-          bindingId: z.string(),
-          sessionId: z.string(),
-          records: RecordsSchema,
-        })
-        .parse(await response.json());
-      bindingId = opened.bindingId;
-      sessionId = SessionId(opened.sessionId);
-      return opened.records;
-    },
-    restart() {
-      host = new LocalWorkspaceHost(
-        origin,
-        {},
-        new SqlWorkspaceRepository(driver, origin),
-      );
-    },
-    principal() {
-      return host.authenticateNativeWorkspace(request('/native'));
-    },
-    get sessionId() {
-      return sessionId;
-    },
-  };
-}
-
-function native(
-  workspace: ReturnType<typeof openWorkspace>,
-  records: z.infer<typeof RecordsSchema>,
-  model: ReturnType<typeof fakeText>,
-  options: {
-    beforeOperation?: () => Promise<Response | undefined>;
-    holdAck?: boolean;
-    planner?: ClarifyingPlanner;
-  } = {},
-) {
-  const user = workspace.principal();
-  const { sessionId } = workspace;
-  const engine = createEngine({
-    planner: options.planner ?? planner,
-    retry: false,
-    logger: { debug() {}, info() {}, warn() {}, error() {} },
-    agent: {
-      model,
-      instructions: nativeWorkspaceInstructions,
-      screenChangeAuthority: nativeWorkspaceAuthority(user),
-    },
-  });
-  const inputs: AgentInput[] = [];
-  const events: AgentEvent[] = [];
-  const outstanding = new Set<Promise<void>>();
-  const operationStarted = Promise.withResolvers<void>();
-  const acknowledged = Promise.withResolvers<AgentUiAppliedInput>();
-  let expireAck: (() => void) | undefined;
-  const connection = engine.openConnection({
-    user,
-    sessionId,
-    acknowledgementTimeoutMs: ackDeadline,
-    scheduleTimeout(callback, delay) {
-      if (delay === ackDeadline) {
-        expireAck = callback;
-        return () => {
-          expireAck = undefined;
-        };
-      }
-      const timer = setTimeout(callback, delay);
-      return () => clearTimeout(timer);
-    },
-  });
-  let live = false;
-  connection.subscribe((event) => events.push(event));
-  const connector: EngineConnector = {
-    capabilities: { voice: false, streaming: true, stateful: true },
-    async connect(id) {
-      if (id !== sessionId || !user.isLive())
-        throw new Error('Wrong native session.');
-      live = true;
-    },
-    async disconnect() {
-      live = false;
-      connection.close();
-    },
-    async process() {
-      throw new Error('Unexpected request/reply traffic.');
-    },
-    async addAssistantMessage() {
-      throw new Error('Unexpected assistant injection.');
-    },
-    getHistory: () => connection.getHistory(),
-    subscribe: () => () => {},
-    onEvent: (handler) =>
-      connection.subscribe((event) => {
-        if (live) handler(AgentEventSchema.parse(structuredClone(event)));
-      }),
-    async sendInput(input) {
-      if (!live || !user.isLive()) throw new Error('Native session retired.');
-      const frame = structuredClone(input);
-      inputs.push(frame);
-      if (frame.type === 'ui_applied') {
-        acknowledged.resolve(frame);
-        if (options.holdAck) return;
-      }
-      const sent = connection.send(frame);
-      outstanding.add(sent);
-      void sent.then(
-        () => outstanding.delete(sent),
-        () => {},
-      );
-    },
-  };
-  const orchestrator = new Orchestrator(connector, {
-    sessionId,
-    vessels: [
-      calendarVessel,
-      journalVessel,
-      tasksVessel,
-      weatherVessel,
-      mapVessel,
-      labsVessel,
-    ],
-    layoutMode: 'tiling',
-  });
-  const claims = nativeWorkspaceActions(orchestrator.commandProcessor);
-  const operations: unknown[] = [];
-  const state = new WorkspaceState(
-    records,
-    claims,
-    async (path, operation, signal) => {
-      operations.push(operation);
-      operationStarted.resolve();
-      return (
-        (await options.beforeOperation?.()) ??
-        workspace.post(path, operation, undefined, signal)
-      );
-    },
-  );
-  const unbind = bindWorkspaceActions(orchestrator.commandProcessor, state);
-  return {
-    engine,
-    connection,
-    orchestrator,
-    inputs,
-    events,
-    state,
-    operations,
-    operationStarted: operationStarted.promise,
-    acknowledged: acknowledged.promise,
-    submit(source: 'text' | 'voice', text = utterance) {
-      return sendShopInput(
-        orchestrator.sendMessage.bind(orchestrator),
-        text,
-        source,
-      ).result;
-    },
-    releaseAck(ack: AgentUiAppliedInput) {
-      return connection.send(ack);
-    },
-    expireAck() {
-      if (!expireAck) throw new Error('No acknowledgment to expire.');
-      expireAck();
-    },
-    async close() {
-      state.dispose();
-      unbind();
-      claims.dispose();
-      connection.close();
-      await orchestrator.dispose();
-      await Promise.all(outstanding);
-    },
-    changes: () => events.filter((event) => event.type === 'ui_change'),
-  };
-}
+  create,
+  content,
+  receipt,
+  review,
+  screenCall,
+  previousResult,
+  openWorkspace,
+  native,
+  utterance,
+  planner,
+} from './native-workspace-driver';
 
 test('native authority cannot open using another session or an unrelated principal', async () => {
   const workspace = openWorkspace();
@@ -873,7 +511,13 @@ test('a refused acknowledgment after workspace retirement cannot contradict a co
 test.each(['missing', 'mismatched', 'drop after commit'] as const)(
   'native %s acknowledgment evidence never reaches the dependent call',
   async (fault) => {
-    const store = openWorkspace();
+    const directory =
+      fault === 'drop after commit'
+        ? await mkdtemp(join(tmpdir(), 'native-ack-'))
+        : undefined;
+    const store = openWorkspace(
+      directory && join(directory, 'workspace.sqlite'),
+    );
     const model = fakeText();
     const results: ReturnType<typeof previousResult>[] = [];
     const forged = { recordId: 'forged-record', version: 79 };
@@ -952,7 +596,10 @@ test.each(['missing', 'mismatched', 'drop after commit'] as const)(
         type: 'error',
         code: 'unknown_change',
       });
+      await run.close();
+      const beforeRestart = store.storage.load();
       store.restart();
+      expect(store.storage.load()).toEqual(beforeRestart);
       const inspected = review.parse(
         await (await store.post('/api/workspace/bootstrap')).json(),
       );
@@ -964,7 +611,12 @@ test.each(['missing', 'mismatched', 'drop after commit'] as const)(
           recordId: committed.id,
         },
       ]);
+      expect(
+        (await store.post('/api/workspace/operations', run.operations[0]))
+          .status,
+      ).toBe(409);
       const reconciled = await store.open(true);
+      expect(reconciled).toEqual(beforeRestart.records);
       const stale = await store.post(
         '/api/workspace/operations',
         run.operations[0],
@@ -973,11 +625,6 @@ test.each(['missing', 'mismatched', 'drop after commit'] as const)(
         },
       );
       expect(stale.status).toBe(409);
-      await run.releaseAck(ack);
-      expect(run.events.at(-1)).toMatchObject({
-        type: 'error',
-        code: 'unknown_change',
-      });
 
       const nextModel = fakeText();
       nextModel.setResponses([
@@ -998,12 +645,20 @@ test.each(['missing', 'mismatched', 'drop after commit'] as const)(
           return { text: 'The new entry is saved.' };
         },
       ]);
-      const next = native(store, reconciled, nextModel);
+      const next = native(store, reconciled, nextModel, { holdAck: true });
       try {
         await next.orchestrator.connect();
-        expect(
-          await next.submit('text', 'Create a new entry named Fresh'),
-        ).toMatchObject({ status: 'finished' });
+        const nextResult = next.submit(
+          'text',
+          'Create a new entry named Fresh',
+        );
+        const nextAck = await next.acknowledged;
+        expect(nextAck.changeId).not.toBe(ack.changeId);
+        const oldAsNew = next.releaseAck(ack);
+        await oldAsNew;
+        expect(nextModel.state.callCount).toBe(1);
+        await next.releaseAck(nextAck);
+        expect(await nextResult).toMatchObject({ status: 'finished' });
         expect(next.events.at(-1)).toMatchObject({
           type: 'finished',
           ok: true,
@@ -1021,6 +676,7 @@ test.each(['missing', 'mismatched', 'drop after commit'] as const)(
     } finally {
       await run.close();
       store.db.close();
+      if (directory) await rm(directory, { recursive: true, force: true });
     }
   },
 );

@@ -44,6 +44,7 @@ const websocket = createWebSocketHandlers({
 });
 
 const server = Bun.serve<SocketData>({
+  hostname: '127.0.0.1',
   port: PORT,
   async fetch(request, srv) {
     let url: URL;
