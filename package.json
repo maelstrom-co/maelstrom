@@ -247,9 +247,16 @@
           "{workspaceRoot}/vitest.config.ts",
           "{workspaceRoot}/.oxlintrc.json",
           "{workspaceRoot}/.gitignore",
+          "{workspaceRoot}/package.json",
+          {
+            "fileset": "{projectRoot}/package.json",
+            "dependencies": true
+          },
           {
             "externalDependencies": [
-              "oxlint"
+              "oxlint",
+              "@nx/oxlint",
+              "@nx/eslint-plugin"
             ]
           }
         ]
