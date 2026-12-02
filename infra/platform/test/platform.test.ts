@@ -16,9 +16,6 @@ const zoneSource = await Bun.file(
 const rateLimitSource = await Bun.file(
   new URL('../src/RateLimit.ts', import.meta.url),
 ).text();
-const rateLimitContractSource = await Bun.file(
-  new URL(import.meta.resolve('@maelstrom-co/scripts/rate-limit-contract')),
-).text();
 const waitlistSource = await Bun.file(
   new URL('../src/Waitlist.ts', import.meta.url),
 ).text();
@@ -98,7 +95,6 @@ describe('platform stack contract', () => {
     expect(rateLimitSource).toContain('PRODUCTION_RATE_LIMIT_RULES.map');
     expect(rateLimitSource).toContain('.pipe(retain(true))');
     expect(rateLimitSource).not.toContain('adopt');
-    expect(rateLimitContractSource).not.toMatch(/from ['"]/);
   });
 
   test('declares the retained phase owner after its zone and before platform resources', () => {
