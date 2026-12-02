@@ -51,6 +51,8 @@ async function copyAuditCli(workspace: string): Promise<void> {
       discoverySource,
     ),
   ]);
+  // The copied CLI resolves @maelstrom-co/scripts from this tool's own
+  // dependencies, which the root manifest does not declare.
   await symlink(
     join(import.meta.dir, 'node_modules'),
     join(workspace, 'tools/public-api-docs/node_modules'),
@@ -1224,20 +1226,9 @@ test('declaration audit reports missing build output before packing', async () =
     join(workspace, 'node_modules'),
   );
 
-  const result = Bun.spawnSync(
-    [
-      process.execPath,
-      join(workspace, 'tools/public-api-docs/audit.ts'),
-      '--declarations',
-      '--packages=@fixture/unbuilt',
-    ],
-    {
-      cwd: workspace,
-      env: uncoloredEnvironment(),
-      stderr: 'pipe',
-      stdout: 'pipe',
-    },
-  );
+  const result = runDeclarationAudit(workspace, [
+    '--packages=@fixture/unbuilt',
+  ]);
 
   expect(result.exitCode).toBe(1);
   expect(JSON.parse(result.stdout.toString()).errors).toEqual([
