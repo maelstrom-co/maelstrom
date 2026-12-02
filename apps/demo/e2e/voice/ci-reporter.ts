@@ -10,10 +10,12 @@ import type {
   TestResult,
 } from '@playwright/test/reporter';
 
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs under bun --no-install and in the voice Docker image, where workspace package names do not resolve.
 import {
   logVoiceDiagnostic,
   type VoiceDiagnostic,
 } from '../../../../scripts/voice-benchmark-protocol/ci-diagnostics.ts';
+// oxlint-disable-next-line @nx/enforce-module-boundaries -- Runs under bun --no-install and in the voice Docker image, where workspace package names do not resolve.
 import {
   extractCiMetric,
   readCiProvenance,

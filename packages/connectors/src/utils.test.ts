@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test';
 
-import { isCorrelatableId } from '@maelstrom-co/connectors';
 import type { MessageId } from '@maelstrom-co/protocol';
+
+import { isCorrelatableId } from './utils.js';
 
 describe('isCorrelatableId', () => {
   test('rejects null and undefined', () => {
