@@ -21,9 +21,6 @@ export const voiceProviderStore = new Store<{ provider: DemoVoiceProvider }>({
         : 'live',
 });
 
-export const LIVE_MODEL = 'gpt-live-1';
-export const LIVE_BACKEND_MODEL = 'gpt-6-luna';
-
 export function availableVoiceProviders(): readonly DemoVoiceProvider[] {
   return isHosted()
     ? DEMO_VOICE_PROVIDERS.filter((provider) => provider !== 'livekit')

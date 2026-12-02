@@ -8,7 +8,7 @@ import { createDemoLiveExchange, liveErrorMessage } from './live-exchange';
 
 const offer: LiveExchangeRequest = {
   session: {
-    model: 'gpt-live-1',
+    model: 'gpt-live-1.1',
     delegation: { type: 'responses', responses: { model: 'gpt-6-luna' } },
   },
   transport: { type: 'webrtc', sdp: 'v=0\r\no=fixture-offer' },
@@ -72,7 +72,7 @@ describe('demo Live credential boundaries', () => {
         const body = JSON.parse(String(init?.body));
         const backend = body.session.delegation.responses;
         expect(body.transport).toEqual(offer.transport);
-        expect(body.session.model).toBe('gpt-live-1');
+        expect(body.session.model).toBe('gpt-live-1.1');
         expect(backend.model).toBe('gpt-6-luna');
         expect(backend.tools).toEqual(
           configuredOffer.session.delegation.responses.tools,
@@ -223,23 +223,27 @@ describe('demo Live credential boundaries', () => {
     ).rejects.toMatchObject({ code: 'missing_key' });
     expect(fetcher).not.toHaveBeenCalled();
   });
-  it('keeps the local server key upstream and marks the answer uncacheable', async () => {
-    const upstream = vi.fn<typeof fetch>(async (_url, init) => {
-      expect(new Headers(init?.headers).get('authorization')).toBe(
-        'Bearer fixture-server-key',
-      );
-      expect(init?.redirect).toBe('error');
-      return Response.json(answer, { status: 201 });
-    });
-    const response = await createLocalLiveHandler(
-      'fixture-server-key',
-      upstream,
-      authorize,
-    )(request());
-    expect(response.status).toBe(201);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(await response.json()).toEqual(answer);
-  });
+  it.each(['gpt-live-1.1', 'gpt-live-1'])(
+    'keeps the local server key upstream for %s and marks the answer uncacheable',
+    async (model) => {
+      const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+        expect(new Headers(init?.headers).get('authorization')).toBe(
+          'Bearer fixture-server-key',
+        );
+        expect(init?.redirect).toBe('error');
+        expect(JSON.parse(String(init?.body)).session.model).toBe(model);
+        return Response.json(answer, { status: 201 });
+      });
+      const response = await createLocalLiveHandler(
+        'fixture-server-key',
+        upstream,
+        authorize,
+      )(request({ ...offer, session: { ...offer.session, model } }));
+      expect(response.status).toBe(201);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual(answer);
+    },
+  );
   it('rejects cross-origin use and unsupported model policy before spending the server key', async () => {
     const upstream = vi.fn<typeof fetch>();
     const handler = createLocalLiveHandler(

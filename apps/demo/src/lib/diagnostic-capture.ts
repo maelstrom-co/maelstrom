@@ -1,14 +1,10 @@
 import { DiagnosticCapture as CoreCapture } from '@maelstrom-co/devtools/production';
 
 import { engineMetadata } from './engine-metadata';
+import { LIVE_BACKEND_MODEL, LIVE_MODEL } from './live-model';
 import { playgroundKeyStore } from './playground-key-store';
 import { DEFAULT_REALTIME_MODEL } from './realtime-model';
-import {
-  type DemoVoiceProvider,
-  LIVE_BACKEND_MODEL,
-  LIVE_MODEL,
-  voiceProviderStore,
-} from './voice-provider';
+import { type DemoVoiceProvider, voiceProviderStore } from './voice-provider';
 export class DiagnosticCapture extends CoreCapture {
   constructor(
     getKey: () => string | null = () => null,

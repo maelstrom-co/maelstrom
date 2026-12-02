@@ -469,7 +469,7 @@ it('retains bounded final and incomplete voice evidence across reconnect and pro
   const voice = mountDemoVoice(orchestrator, (provider) => {
     if (provider !== 'live') return new Adapter();
     const adapter = new OpenAILiveAdapter({
-      model: 'gpt-live-1',
+      model: 'gpt-live-1.1',
       responses: { model: 'gpt-6-luna' },
       exchange: async () => {
         throw new Error('No network in this test');
@@ -517,7 +517,7 @@ it('retains bounded final and incomplete voice evidence across reconnect and pro
     voice.providerInstanceId,
   );
   expect(JSON.parse(diagnosticCapture.export()).metadata).toMatchObject({
-    voiceModel: 'gpt-live-1',
+    voiceModel: 'gpt-live-1.1',
     managedModel: 'gpt-6-luna',
     voiceModelSource: 'configured',
   });

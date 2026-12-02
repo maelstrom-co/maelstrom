@@ -233,7 +233,7 @@ async function harness(
     ...overrides,
   };
   const adapter = new OpenAILiveAdapter({
-    model: 'gpt-live-1',
+    model: 'gpt-live-1.1',
     responses: { model: 'backend' },
     closeTimeoutMs: 1,
     createPeer: () => {
@@ -772,6 +772,7 @@ test('escape-heavy recovery reconnect fits the final UTF-8 startup budget withou
 test('all three session tools use managed configuration and settled results before continuation', async () => {
   const gate = deferred<void>();
   const h = await harness({ waitForIdle: () => gate.promise });
+  expect(h.config().model).toBe('gpt-live-1.1');
   expect(
     h
       .config()

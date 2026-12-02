@@ -40,7 +40,7 @@ function sequence(value: unknown): value is number {
 
 /** Managed tool integration settings. Transport factories and exchange remain host-owned. */
 export interface OpenAILiveAdapterOptions extends LiveTransportOptions {
-  /** Voice model selected at startup. */
+  /** Live conversation model ID, such as `gpt-live-1.1`. */
   readonly model: string;
   /** Backend model and supported generation settings. The session supplies instructions and tools. */
   readonly responses: Omit<LiveResponsesConfig, 'instructions' | 'tools'>;

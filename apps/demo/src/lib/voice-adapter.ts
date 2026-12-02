@@ -13,15 +13,11 @@ import {
 import { isHosted, usesBrowserKey } from './hosted-mode';
 import { HOSTED_VAD_MODEL } from './hosted-vad';
 import { createDemoLiveExchange } from './live-exchange';
+import { LIVE_BACKEND_MODEL, LIVE_MODEL } from './live-model';
 import { createBrowserMintToken, mintOpenAIToken } from './mint-token';
 import { playgroundKeyStore } from './playground-key-store';
 import { DEFAULT_REALTIME_MODEL } from './realtime-model';
-import {
-  type DemoVoiceProvider,
-  LIVE_BACKEND_MODEL,
-  LIVE_MODEL,
-  voiceProviderStore,
-} from './voice-provider';
+import { type DemoVoiceProvider, voiceProviderStore } from './voice-provider';
 import { getLivekitToken } from './voice/get-livekit-token';
 
 // Factories only. No network at module load.
