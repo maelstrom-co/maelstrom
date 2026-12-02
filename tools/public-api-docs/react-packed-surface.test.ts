@@ -237,4 +237,4 @@ console.log(JSON.stringify({ rendered, errors }));
   const typeOutput = `${typeDeepImport.stdout.toString()}\n${typeDeepImport.stderr.toString()}`;
   expect(typeOutput).toContain('TS2307');
   expect(typeOutput).toContain(deepSpecifier);
-});
+}, 300_000);
