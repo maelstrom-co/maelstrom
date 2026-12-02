@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { extractCiMetric, VoiceMetricRejection } from '../ci-metrics.ts';
+import {
+  extractCiMetric,
+  VoiceMetricRejection,
+} from '../../../../../scripts/voice-benchmark-protocol/ci-metrics.ts';
 import {
   summarizeVoiceBenchmark,
   type VoiceBenchmarkRecord,

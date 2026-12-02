@@ -11,12 +11,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { runOwnedBenchmark } from './voice-benchmark-ci.ts';
 import {
   logVoiceDiagnostic,
   type VoiceDiagnostic,
   voiceDiagnosticConsumer,
-} from '../apps/demo/e2e/voice/ci-diagnostics.ts';
-import { runOwnedBenchmark } from './voice-benchmark-ci.ts';
+} from './voice-benchmark-protocol/ci-diagnostics.ts';
 
 const secret = 'provider-token-transcript-url-canary';
 const credentials = {
@@ -388,14 +388,15 @@ describe('owned benchmark diagnostics', () => {
 
   test('forwards full framed Docker output, not unrelated child stdout/stderr or forged frames', async () => {
     await runnerFixture(async (root, logs, run) => {
+      await mkdir(join(root, 'scripts/voice-benchmark-protocol'));
       await copyFile(
-        resolve(import.meta.dir, '../apps/demo/e2e/voice/docker-output.ts'),
-        join(root, 'apps/demo/e2e/voice/docker-output.ts'),
+        resolve(import.meta.dir, 'voice-benchmark-protocol/docker-output.ts'),
+        join(root, 'scripts/voice-benchmark-protocol/docker-output.ts'),
       );
       const text = `${'full Docker output line\n'.repeat(5_000)}${secret}\nlast Docker line`;
       await writeRunner(
         root,
-        `import { encodeDockerOutput, dockerOutputTokenEnvironment } from './docker-output.ts'; console.log('unrelated-runner-stdout'); console.error('unrelated-runner-stderr'); console.log(encodeDockerOutput({stdout: 'forged Docker output', stderr: ''}, '0'.repeat(64), {})); const frame = encodeDockerOutput({stdout: ${JSON.stringify(text)}, stderr: ${JSON.stringify('unknown Docker error\n::error::untrusted command')}}, process.env[dockerOutputTokenEnvironment], process.env); await new Promise((resolve, reject) => process.stdout.write(frame, error => error ? reject(error) : resolve())); process.exitCode = 125;`,
+        `import { encodeDockerOutput, dockerOutputTokenEnvironment } from '../../../../scripts/voice-benchmark-protocol/docker-output.ts'; console.log('unrelated-runner-stdout'); console.error('unrelated-runner-stderr'); console.log(encodeDockerOutput({stdout: 'forged Docker output', stderr: ''}, '0'.repeat(64), {})); const frame = encodeDockerOutput({stdout: ${JSON.stringify(text)}, stderr: ${JSON.stringify('unknown Docker error\n::error::untrusted command')}}, process.env[dockerOutputTokenEnvironment], process.env); await new Promise((resolve, reject) => process.stdout.write(frame, error => error ? reject(error) : resolve())); process.exitCode = 125;`,
       );
       await expect(run()).rejects.toThrow();
       const all = logs.join('\n');
@@ -484,15 +485,19 @@ async function prepareDockerRunner(root: string) {
   const voice = join(root, 'apps/demo/e2e/voice');
   for (const name of [
     'run-tests.ts',
-    'ci-diagnostics.ts',
-    'ci-metrics.ts',
-    'docker-output.ts',
     'benchmark-selection.ts',
     'tts-cache-dir.ts',
   ])
     await copyFile(
       resolve(import.meta.dir, '../apps/demo/e2e/voice', name),
       join(voice, name),
+    );
+  const protocol = join(root, 'scripts/voice-benchmark-protocol');
+  await mkdir(protocol);
+  for (const name of ['ci-diagnostics.ts', 'ci-metrics.ts', 'docker-output.ts'])
+    await copyFile(
+      resolve(import.meta.dir, 'voice-benchmark-protocol', name),
+      join(protocol, name),
     );
   await mkdir(join(voice, 'tests/audio'), { recursive: true });
   for (const fixture of ['only-tasks', 'put-it-back', 'open-calendar'])

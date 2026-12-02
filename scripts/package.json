@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./docs-snapshot-target": "./docs-snapshot-target.ts",
     "./preview-state-copy": "./preview-state-copy.ts",
     "./preview-state-http-policy": "./preview-state-http-policy.ts",
     "./preview-state-isolation": "./preview-state-isolation.ts",
@@ -23,11 +24,7 @@
         "inputs": [
           "default",
           "^default",
-          "toolchain",
-          "{workspaceRoot}/apps/docs/src/lib/docs-snapshot-target.ts",
-          "{workspaceRoot}/apps/demo/e2e/voice/ci-metrics.ts",
-          "{workspaceRoot}/apps/demo/e2e/voice/ci-diagnostics.ts",
-          "{workspaceRoot}/apps/demo/e2e/voice/docker-output.ts"
+          "toolchain"
         ]
       },
       "test": {
