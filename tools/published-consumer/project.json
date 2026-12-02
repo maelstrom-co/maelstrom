@@ -3,12 +3,10 @@
   "projectType": "library",
   "targets": {
     "test": {
-      "command": "bun test tools/published-consumer",
-      "cache": false
+      "command": "bun test tools/published-consumer"
     },
     "typecheck": {
-      "command": "tsc -p tools/published-consumer/tsconfig.json --noEmit",
-      "cache": false
+      "command": "tsc -p tools/published-consumer/tsconfig.json --noEmit"
     }
   }
 }
