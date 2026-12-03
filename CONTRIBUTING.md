@@ -756,7 +756,7 @@ The check compiles Quick Start, Vessel, Action, and Engine examples in a fresh
 consumer of the exact published versions in
 `apps/docs/tools/skills/published-examples/package.json.template`. Its separate
 frozen lockfile prevents workspace aliases from hiding release incompatibilities.
-The 0.2.1 Action example checks its literal fields against the published Action type and registers a handler for the transition. CI audits the frozen consumer when its dependencies change and on pushes to main.
+The complete Action example checks its literal fields, including each declared `effect`, against the release pinned in `package.json.template`, and its runner omits the handler for the `effect: 'none'` transition. CI audits the frozen consumer when its dependencies change and on pushes to main.
 Compilation does not test a live Engine, provider, microphone, or browser.
 CI records its docs revision, installed package versions, and compiled files.
 
@@ -768,9 +768,8 @@ a current source manifest proves compatibility with an already published release
 ### Released docs in Context7
 
 The [Context7 library](https://context7.com/maelstrom-co/maelstrom) indexes the
-released folder selected in `context7.json` on `main`. For SDK 0.2.1 the folder
-is `apps/docs/src/content/docs/0.2`. The website and Context7 share these
-guides and the TypeDoc reference. Keep unreleased examples under `dev/`.
+frozen release folder under `apps/docs/src/content/docs/` that `context7.json`
+selects on `main`. The website and Context7 share these guides and the TypeDoc reference. Keep unreleased examples under `dev/`.
 
 After npm publication and package verification, the release workflow checks
 the actual `latest` tag for every public SDK package. If the selected folder
