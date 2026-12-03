@@ -5,10 +5,10 @@
     "": {
       "name": "maelstrom-published-docs-examples",
       "dependencies": {
-        "@maelstrom-co/engine": "0.2.1",
-        "@maelstrom-co/planner-llm": "0.2.1",
-        "@maelstrom-co/protocol": "0.2.1",
-        "@maelstrom-co/react": "0.2.1",
+        "@maelstrom-co/engine": "0.3.0",
+        "@maelstrom-co/planner-llm": "0.3.0",
+        "@maelstrom-co/protocol": "0.3.0",
+        "@maelstrom-co/react": "0.3.0",
         "@tanstack/ai-gemini": "1.0.0",
         "react": "19.2.4",
         "react-dom": "19.2.4",
@@ -27,19 +27,19 @@
 
     "@google/genai": ["@google/genai@2.32.0", "", { "dependencies": { "google-auth-library": "^10.3.0", "p-retry": "^4.6.2", "protobufjs": "^7.5.4", "ws": "^8.18.0" }, "peerDependencies": { "@modelcontextprotocol/sdk": "^1.25.2" }, "optionalPeers": ["@modelcontextprotocol/sdk"], "hasInstallScript": true }, "sha512-60c79uXpR0a47bmGqDxbXEBuQUalNmwo5mx5kqb91jIW4FoqpsLSt86DeVhRhtH5+s/16Wqxt3sXzFQn2U1OHQ=="],
 
-    "@maelstrom-co/client": ["@maelstrom-co/client@0.2.1", "", { "dependencies": { "@maelstrom-co/connectors": "0.2.1", "@maelstrom-co/protocol": "0.2.1", "@maelstrom-co/telemetry": "0.2.1", "@tanstack/store": "^0.11.2" } }, "sha512-r1bIG5qNNnwejfUPSs4Lv3VDpUO6+KtXQtcDSJzg8MR2o2PC6K8QVqKvpe/b0GiNSKqvJVcv4D9YXLsvu7q65g=="],
+    "@maelstrom-co/client": ["@maelstrom-co/client@0.3.0", "", { "dependencies": { "@maelstrom-co/connectors": "0.3.0", "@maelstrom-co/protocol": "0.3.0", "@maelstrom-co/telemetry": "0.3.0", "@tanstack/store": "^0.11.2" } }, "sha512-ommEij+ehtW1Qiy3Tv5fqB9cFAOdnQbtRYf2ysv7oWvf5JDK2WNSbLdrTDporGi6UmnrCMEFg7kLdZ5p218BPA=="],
 
-    "@maelstrom-co/connectors": ["@maelstrom-co/connectors@0.2.1", "", { "dependencies": { "@maelstrom-co/protocol": "0.2.1" } }, "sha512-SnfphE0x+Ts7xJtmB9zyMd9SCvGMJ9mESoTnTlodyEpAVX7mlT2uld2m6rl/lU1j5O+zlElQkRCAmfvmEKKFtw=="],
+    "@maelstrom-co/connectors": ["@maelstrom-co/connectors@0.3.0", "", { "dependencies": { "@maelstrom-co/protocol": "0.3.0" } }, "sha512-Ly9UyjjMyYFyQE2Io38LawgI/0EJZxfrr9Sea6Y6A0aKOdMYUFLjD77IZytv1JG+5GsKmrJPorwuSyDd1A/c/A=="],
 
-    "@maelstrom-co/engine": ["@maelstrom-co/engine@0.2.1", "", { "dependencies": { "@maelstrom-co/protocol": "0.2.1", "@maelstrom-co/telemetry": "0.2.1", "zod": "4.6.7" } }, "sha512-3RGPjUoPhhTvEYd7u+nnQl9TmVOaMU2OGGlBjZxbAXWZnhfAV8Pq1NpHHsCl0aq9x+KGog7lfnSe3W7bwcDuBA=="],
+    "@maelstrom-co/engine": ["@maelstrom-co/engine@0.3.0", "", { "dependencies": { "@maelstrom-co/protocol": "0.3.0", "@maelstrom-co/telemetry": "0.3.0", "@tanstack/ai": "^1.0.0", "zod": "4.6.7" } }, "sha512-1CEs8jiROnWqA1lbQAeYGBxHxKkUZoPygMl09AwECLzBxyU6HOfs2MJYCucbl2VYHi3FnqF3WzB8ZB8qfOoihg=="],
 
-    "@maelstrom-co/planner-llm": ["@maelstrom-co/planner-llm@0.2.1", "", { "dependencies": { "@maelstrom-co/engine": "0.2.1", "@maelstrom-co/protocol": "0.2.1", "@maelstrom-co/telemetry": "0.2.1", "@tanstack/ai": "^1.0.0", "zod": "4.6.7" } }, "sha512-vw9SSYbyZvU6Ij+4nWiHVGBySwiuO5DuOoS9Gs4AuxQCAg2iQ45pqvPkZIiTsBA6aN52E7OgQ0K+0stpk53I1g=="],
+    "@maelstrom-co/planner-llm": ["@maelstrom-co/planner-llm@0.3.0", "", { "dependencies": { "@maelstrom-co/engine": "0.3.0", "@maelstrom-co/protocol": "0.3.0", "@maelstrom-co/telemetry": "0.3.0", "@tanstack/ai": "^1.0.0", "zod": "4.6.7" } }, "sha512-CnlTg/vTvLM7SIwbYwb3seY0wUywo1vwqLrmqfy5lz5aZ9zugxbSSA/DpjCexfFSKE2NFudhVbMYkJjVuEcV7g=="],
 
-    "@maelstrom-co/protocol": ["@maelstrom-co/protocol@0.2.1", "", { "dependencies": { "nanoid": "^5.1.11", "zod": "4.6.7" } }, "sha512-dGXEjIN3MDfrKbp15kKnkCyH9c9v5G+SfhxAS1yTZ/nUfrgO5rwZOIQjB2gIUquzpXI+/8MOTq1vBH8J0334FQ=="],
+    "@maelstrom-co/protocol": ["@maelstrom-co/protocol@0.3.0", "", { "dependencies": { "nanoid": "^5.1.11", "zod": "4.6.7" } }, "sha512-S6hsiQBD+KvMmeiNlneTMrAqk0S7vnEDjMZwGVAH2ReNhBKx3LeQd4JGRZetKyFDKOZa2vgWb2GRZCQoCmz4fQ=="],
 
-    "@maelstrom-co/react": ["@maelstrom-co/react@0.2.1", "", { "dependencies": { "@maelstrom-co/client": "0.2.1", "@maelstrom-co/protocol": "0.2.1", "@tanstack/react-store": "^0.11.2" }, "peerDependencies": { "react": ">=18.0.0", "react-dom": ">=18.0.0" } }, "sha512-YAtL4QcNhKMypcAcvJMpZqxn9VTr0ZbBqnmyqTFWlXUMazDyCTBg5xYJMukMqUKbmwRvBkK/0BqyG6RUn0HPjw=="],
+    "@maelstrom-co/react": ["@maelstrom-co/react@0.3.0", "", { "dependencies": { "@maelstrom-co/client": "0.3.0", "@maelstrom-co/protocol": "0.3.0", "@tanstack/react-store": "^0.11.2" }, "peerDependencies": { "react": ">=18.0.0", "react-dom": ">=18.0.0" } }, "sha512-LbAxANOFDt2CwKtjzmzmucRCd+3CDVcY4Z5/26Ya8GTT7GZKBLPIyJxy4vwQ7rOoIdL4jmeBZ3PR5xoHRkx5iA=="],
 
-    "@maelstrom-co/telemetry": ["@maelstrom-co/telemetry@0.2.1", "", {}, "sha512-llmF9sl6T6vnokj83unFvWVbN2GXJNEKKLMYBPwls41w0TrNczNgCVGgsXmPJvIW0QsoydiXMuQ3smcpp3pFhw=="],
+    "@maelstrom-co/telemetry": ["@maelstrom-co/telemetry@0.3.0", "", { "peerDependencies": { "@tanstack/ai": "^1.0.0" }, "optionalPeers": ["@tanstack/ai"] }, "sha512-nbBlHCH4dScfqhmGmPjeiMFBsogw2OgshOYp15XlfZuI9LmF8Fm1T15z4qQ6P/6M65FUC5HoC2J+OJhUvKr/EQ=="],
 
     "@protobufjs/aspromise": ["@protobufjs/aspromise@1.1.2", "", {}, "sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ=="],
 
