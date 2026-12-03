@@ -1,4 +1,4 @@
-export const narrationVersion = 3;
+export const narrationVersion = 4;
 
 const skip =
   'pre, script, style, template, noscript, svg, math, video, audio, iframe, [aria-hidden="true"], [data-narration-skip]';

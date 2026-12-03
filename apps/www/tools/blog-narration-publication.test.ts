@@ -233,15 +233,15 @@ test('the v4 model regenerates unchanged prose without reusing or replacing v2 m
 test('a trusted cue can direct bracketed prose without acting on authored instructions', async () => {
   const opening = 'Maelstrom is now open source A brief announcement. ';
   const passage =
-    'With Maelstrom, you build the components and decide what they can do. [sighs] Café 🐚 today.';
+    'With Maelstrom, you build the components and decide what they can do. [whispers] Café 🐚 today.';
   const text = opening + passage;
-  const providerPassage = passage.replace('[sighs]', '(sighs)');
+  const providerPassage = passage.replace('[whispers]', '“whispers”');
   const prefix = '[conversationally] ';
 
   for (const alignedPassage of [
     prefix + providerPassage,
     providerPassage,
-    providerPassage.replace('(sighs) ', ''),
+    providerPassage.replace('“whispers” ', ''),
     passage,
   ]) {
     const objects = new Map<string, string>();
@@ -295,7 +295,7 @@ test('a trusted cue can direct bracketed prose without acting on authored instru
       });
       expect(
         words.slice(-3).map(({ from, to }) => text.slice(from, to)),
-      ).toEqual(['sighs', 'Café', 'today']);
+      ).toEqual(['whispers', 'Café', 'today']);
       expect(words.at(-1)?.start).toBe(
         (cueCharacters +
           [...passage.slice(0, passage.indexOf('today'))].length) *
@@ -334,10 +334,10 @@ test('literal bracket controls in inline code remain words across undirected chu
   const source =
     'Visible title First description. [[sighs] then [whispers]] 🐚 café today. Last heading 🐚. 2026.';
   expect(sent.join('')).toBe(
-    'Visible title First description. ((sighs) then (whispers)) 🐚 café today. Last heading 🐚. 2026.',
+    'Visible title First description. ““sighs” then “whispers”” 🐚 café today. Last heading 🐚. 2026.',
   );
   expect(
-    sent.some((chunk) => chunk.includes('((sighs) then (whispers))')),
+    sent.some((chunk) => chunk.includes('““sighs” then “whispers””')),
   ).toBe(false);
   const published = await manifest(root);
   expect(published.textHash).toBe(await narrationDigest(source));

@@ -366,7 +366,7 @@ async function cachedChunk(
   };
   if (stored !== undefined) return validateChunk(JSON.parse(stored));
   // One-for-one replacements keep authored brackets outside ElevenLabs tag syntax.
-  const providerText = source.text.replaceAll('[', '(').replaceAll(']', ')');
+  const providerText = source.text.replaceAll('[', '“').replaceAll(']', '”');
   const speechText = source.delivery
     ? `${source.delivery} ${providerText}`
     : providerText;

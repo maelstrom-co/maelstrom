@@ -710,8 +710,8 @@ this prompt, then review each suggestion against the text.
 > punctuation intact. Explain why each change helps the listener.
 
 Each cue adds one Eleven v4 audio tag at the start of a passage. The publisher
-sends authored square brackets as parentheses to keep article text separate
-from delivery instructions. Highlights still use the rendered article.
+sends authored square brackets as curly quotation marks to keep article text
+separate from delivery instructions. Highlights still use the rendered article.
 An applied cue change creates a new recording for that post. The preview paid
 synthesis rule still requires a verified change to the spoken text. For cue-only
 changes, preview can reuse a completed matching recording.
