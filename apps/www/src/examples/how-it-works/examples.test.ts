@@ -13,7 +13,7 @@ import { ordersVessel } from './orders.vessel';
 
 const ENGINE_RESPONSE_PATH = join(import.meta.dirname, 'engine-response.json');
 
-describe('How It Works examples', () => {
+describe('How it works examples', () => {
   it('declares a Vessel the protocol schema accepts', () => {
     expect(VesselSchema.safeParse(ordersVessel).error?.issues ?? []).toEqual(
       [],

@@ -13,12 +13,11 @@ const starCount = await getGitHubStarCount(
 <section class="hero">
   <div class="container hero-inner">
     <div class="hero-left">
-      <div class="hero-eyebrow">
-        <a class="hero-pill" href="/blog/maelstrom-open-source/">
-          <span class="hero-pill-dot"></span>
-          Now open source →
+      <p class="hero-eyebrow">
+        <a class="hero-announce" href="/blog/maelstrom-open-source/">
+          Maelstrom is now open source
         </a>
-      </div>
+      </p>
       <h1 class="hero-h1">
         <span class="line">Maelstrom</span>
         <span class="line accent">turns intent</span>
@@ -56,7 +55,6 @@ const starCount = await getGitHubStarCount(
           />
         </a>
       </div>
-      <SetupOptions />
     </div>
     <div class="hero-right">
       <HeroDemo client:idle={{ timeout: 1000 }} />
@@ -65,6 +63,9 @@ const starCount = await getGitHubStarCount(
         real patient records.
       </p>
     </div>
+  </div>
+  <div class="container">
+    <SetupOptions />
   </div>
 </section>
 

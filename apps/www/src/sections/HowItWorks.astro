@@ -17,35 +17,35 @@ type Step = {
 const STEPS: Step[] = [
   {
     n: '01',
-    title: 'Describe Your Components',
+    title: 'Describe your components',
     body: "Each component gets a Vessel. It declares what the planner can use: the component's variants, the actions each variant offers, and its minimum size.",
     file: 'orders.vessel.ts',
     code: renderExample(ordersVesselSource),
   },
   {
     n: '02',
-    title: 'Create Your Instance',
+    title: 'Create your instance',
     body: 'Wire Vessels to components and create a typed Maelstrom instance. One factory call returns the Provider, the Chart, and fully typed hooks.',
     file: 'maelstrom.ts',
     code: renderExample(maelstromSource),
   },
   {
     n: '03',
-    title: 'User Intent',
+    title: 'User intent',
     body: 'Send a text intent with one call. With the optional voice integration, spoken intents take the same path. Your configured planner proposes a layout and declared actions for the goal.',
     file: 'Dashboard.tsx',
     code: renderExample(dashboardSource),
   },
   {
     n: '04',
-    title: 'Engine Validates',
+    title: 'Engine validates',
     body: 'The planner receives your declared Vessels, their variants and actions, the current layout, and the Chart dimensions. It proposes an Execution Plan and a layout. The Engine validates that proposal at runtime before your app receives it.',
     file: 'engine-response.json',
     code: renderExample(engineResponseSource),
   },
   {
     n: '05',
-    title: 'UI Responds',
+    title: 'UI responds',
     body: 'The client applies the validated layout and runs your typed action handlers. TypeScript checks your Vessels and handlers at compile time. The Engine checks planner output at runtime.',
     file: 'OrdersVessel.tsx',
     code: renderExample(ordersVesselComponentSource),
@@ -60,10 +60,9 @@ function renderExample(source: string): string {
 <section class="how" id="how">
   <div class="container">
     <div class="how-head">
-      <span class="eyebrow">The process</span>
-      <h2 class="section-h2">How It Works</h2>
+      <h2 class="section-h2">How it works</h2>
       <p class="section-sub">
-        Describe the pieces. Maelstrom handles the orchestration.
+        Five files, from declaring a component to the UI responding.
       </p>
     </div>
 
@@ -80,9 +79,6 @@ function renderExample(source: string): string {
               </div>
               <div class="how-code-mobile win">
                 <div class="win-bar">
-                  <div class="dot r"></div>
-                  <div class="dot y"></div>
-                  <div class="dot g"></div>
                   <div class="title">{s.file}</div>
                 </div>
                 <pre class="code"><code set:html={s.code} /></pre>
@@ -101,15 +97,9 @@ function renderExample(source: string): string {
               data-example-file={s.file}
             >
               <div class="win-bar">
-                <div class="dot r"></div>
-                <div class="dot y"></div>
-                <div class="dot g"></div>
                 <div class="title">{s.file}</div>
               </div>
               <pre class="code"><code set:html={s.code} /></pre>
-              <div class="how-code-step">
-                {s.n} / 0{STEPS.length}
-              </div>
             </div>
           ))}
         </div>

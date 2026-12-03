@@ -13,23 +13,23 @@ const EXAMPLE_FILES = [
 
 const STEP_COPY = [
   {
-    title: 'Describe Your Components',
+    title: 'Describe your components',
     body: "Each component gets a Vessel. It declares what the planner can use: the component's variants, the actions each variant offers, and its minimum size.",
   },
   {
-    title: 'Create Your Instance',
+    title: 'Create your instance',
     body: 'Wire Vessels to components and create a typed Maelstrom instance. One factory call returns the Provider, the Chart, and fully typed hooks.',
   },
   {
-    title: 'User Intent',
+    title: 'User intent',
     body: 'Send a text intent with one call. With the optional voice integration, spoken intents take the same path. Your configured planner proposes a layout and declared actions for the goal.',
   },
   {
-    title: 'Engine Validates',
+    title: 'Engine validates',
     body: 'The planner receives your declared Vessels, their variants and actions, the current layout, and the Chart dimensions. It proposes an Execution Plan and a layout. The Engine validates that proposal at runtime before your app receives it.',
   },
   {
-    title: 'UI Responds',
+    title: 'UI responds',
     body: 'The client applies the validated layout and runs your typed action handlers. TypeScript checks your Vessels and handlers at compile time. The Engine checks planner output at runtime.',
   },
 ];
@@ -205,7 +205,7 @@ test('HowItWorks step copy describes what the planner receives without overclaim
   await page.goto('/');
 
   await expect(page.locator('#how .section-sub')).toHaveText(
-    'Describe the pieces. Maelstrom handles the orchestration.',
+    'Five files, from declaring a component to the UI responding.',
   );
   await expect(page.locator('.how-step .hs-title')).toHaveText(
     STEP_COPY.map((step) => step.title),
