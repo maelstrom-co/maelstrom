@@ -9,6 +9,7 @@ test('signed R2 requests use the exact conditional headers and distinguish missi
   let etag = '"0"';
   let sequence = 0;
   let deny = false;
+  let weak = false;
   const conditions: (string | null)[] = [];
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -25,7 +26,13 @@ test('signed R2 requests use the exact conditional headers and distinguish missi
           ? new Response('<Error><Code>NoSuchKey</Code></Error>', {
               status: 404,
             })
-          : new Response(value, { headers: { etag } });
+          : request.headers.get('accept-encoding') === 'identity'
+            ? new Response(value, {
+                headers: { etag: weak ? `W/${etag}` : etag },
+              })
+            : new Response(Bun.gzipSync(Buffer.from(value)), {
+                headers: { etag: `W/${etag}`, 'content-encoding': 'gzip' },
+              });
       }
       const create = request.headers.get('if-none-match');
       const match = request.headers.get('if-match');
@@ -66,6 +73,11 @@ test('signed R2 requests use the exact conditional headers and distinguish missi
       false,
     );
     expect(conditions).toEqual(['*', '*', '"1"', '"1"']);
+    weak = true;
+    await expect(store.readVersioned('attempt.json')).rejects.toThrow(
+      'Versioned narration cache read failed',
+    );
+    weak = false;
     deny = true;
     await expect(store.readVersioned('attempt.json')).rejects.toThrow(
       'Versioned narration cache read failed',
