@@ -175,7 +175,8 @@ test('the v4 model regenerates unchanged prose without reusing or replacing v2 m
     },
     format: 'pcm_16000',
     limit: 3_000,
-    ...blogNarrator,
+    voiceId: 'z6zqEwo6ZfPIjLgH6K2P',
+    voiceRevision: '1',
   };
   const v2Voice = await narrationDigest(JSON.stringify(v2Config));
   const v2Version = await narrationDigest(
@@ -200,7 +201,7 @@ test('the v4 model regenerates unchanged prose without reusing or replacing v2 m
       request(url, init) {
         requests++;
         expect(url).toBe(
-          'https://api.elevenlabs.io/v1/text-to-speech/z6zqEwo6ZfPIjLgH6K2P/with-timestamps?output_format=pcm_16000',
+          'https://api.elevenlabs.io/v1/text-to-speech/Vs5CmVCVJwW4odQS2pVf/with-timestamps?output_format=pcm_16000',
         );
         expect(init.method).toBe('POST');
         expect(JSON.parse(String(init.body))).toEqual({
@@ -229,40 +230,46 @@ test('the v4 model regenerates unchanged prose without reusing or replacing v2 m
   expect(objects.get(v2CacheKey)).toBe(v2Manifest);
 });
 
-test('delivery cues count toward both paid checks and never shift the visible word ranges', async () => {
-  const text = 'Maelstrom is now open source Café 🐚 today.';
-  const prefix = '[thoughtfully, measured pace] ';
-  const base = {
-    ...input,
-    limit: undefined,
-  };
-  for (const alignment of ['tagged', 'source', 'omitted word']) {
+test('a trusted cue can direct bracketed prose without acting on authored instructions', async () => {
+  const opening = 'Maelstrom is now open source A brief announcement. ';
+  const passage =
+    'With Maelstrom, you build the components and decide what they can do. [sighs] Café 🐚 today.';
+  const text = opening + passage;
+  const providerPassage = passage.replace('[sighs]', '(sighs)');
+  const prefix = '[conversationally] ';
+
+  for (const alignedPassage of [
+    prefix + providerPassage,
+    providerPassage,
+    providerPassage.replace('(sighs) ', ''),
+    passage,
+  ]) {
     const objects = new Map<string, string>();
-    const checks: { stage: string; characters: number }[] = [];
+    const costs: number[] = [];
+    let requests = 0;
     let published: NarrationManifest | undefined;
     const publication = publishNarrationArticle(
       text,
       {
-        ...base,
+        ...input,
+        limit: undefined,
         store: memoryStore(objects),
         async beforeSynthesis(characters) {
-          checks.push({ stage: 'claim', characters });
+          costs.push(characters);
         },
         async beforeSend(characters) {
-          checks.push({ stage: 'send', characters });
+          costs.push(characters);
         },
         request(url, init) {
+          if (requests++ === 0) {
+            expect(JSON.parse(String(init.body)).text).toBe(opening);
+            return fixtureSpeech(url, init);
+          }
           const payload = JSON.parse(String(init.body));
-          expect(payload.text).toBe(prefix + text);
-          const alignedText =
-            alignment === 'tagged'
-              ? payload.text
-              : alignment === 'source'
-                ? text
-                : text.replace('Café ', '');
+          expect(payload.text).toBe(prefix + providerPassage);
           return fixtureSpeech(url, {
             ...init,
-            body: JSON.stringify({ ...payload, text: alignedText }),
+            body: JSON.stringify({ ...payload, text: alignedPassage }),
           });
         },
       },
@@ -273,37 +280,85 @@ test('delivery cues count toward both paid checks and never shift the visible wo
         },
       },
     );
-    if (alignment === 'omitted word') {
+
+    if (alignedPassage.endsWith(providerPassage)) {
+      await publication;
+      if (!published) throw new Error('Missing directed manifest');
+      expect(published.textHash).toBe(await narrationDigest(text));
+      const words = published.chunks[1].words;
+      const cueCharacters = alignedPassage.startsWith(prefix)
+        ? prefix.length
+        : 0;
+      expect(words[0]).toMatchObject({
+        from: opening.length,
+        start: cueCharacters * 0.085,
+      });
+      expect(
+        words.slice(-3).map(({ from, to }) => text.slice(from, to)),
+      ).toEqual(['sighs', 'Café', 'today']);
+      expect(words.at(-1)?.start).toBe(
+        (cueCharacters +
+          [...passage.slice(0, passage.indexOf('today'))].length) *
+          0.085,
+      );
+    } else {
       await expect(publication).rejects.toThrow('Held narration');
       expect(published).toBeUndefined();
       expect(
-        [...objects.keys()].some((key) => key.startsWith('blog-narration/')),
+        [...objects.keys()].some(
+          (key) => key.startsWith('blog-narration/') && key.endsWith('/1.json'),
+        ),
       ).toBe(false);
-    } else {
-      await publication;
-      if (!published) throw new Error('Missing directed manifest');
-      const words = published.chunks[0].words;
-      expect(words.map(({ from, to }) => text.slice(from, to))).toEqual([
-        'Maelstrom',
-        'is',
-        'now',
-        'open',
-        'source',
-        'Café',
-        'today',
-      ]);
-      const cueCharacters = alignment === 'tagged' ? prefix.length : 0;
-      expect(words[0].start).toBe(cueCharacters * 0.085);
-      expect(words.at(-1)?.start).toBe(
-        (cueCharacters + [...text.slice(0, text.indexOf('today'))].length) *
-          0.085,
-      );
     }
-    expect(checks).toEqual([
-      { stage: 'claim', characters: (prefix + text).length },
-      { stage: 'send', characters: (prefix + text).length },
-    ]);
+
+    expect(requests).toBe(2);
+    const cost = prefix.length + passage.length;
+    expect(costs).toEqual([opening.length, opening.length, cost, cost]);
   }
+});
+
+test('literal bracket controls in inline code remain words across undirected chunk boundaries', async () => {
+  const root = await build(
+    '<code>[[sighs] then [whispers]]</code> 🐚 <em>café</em> today.',
+  );
+  const sent: string[] = [];
+  await publishNarration(root, {
+    ...input,
+    limit: 12,
+    store: memoryStore(),
+    request(url, init) {
+      sent.push(JSON.parse(String(init.body)).text);
+      return fixtureSpeech(url, init);
+    },
+  });
+  const source =
+    'Visible title First description. [[sighs] then [whispers]] 🐚 café today. Last heading 🐚. 2026.';
+  expect(sent.join('')).toBe(
+    'Visible title First description. ((sighs) then (whispers)) 🐚 café today. Last heading 🐚. 2026.',
+  );
+  expect(
+    sent.some((chunk) => chunk.includes('((sighs) then (whispers))')),
+  ).toBe(false);
+  const published = await manifest(root);
+  expect(published.textHash).toBe(await narrationDigest(source));
+  expect(
+    published.chunks.flatMap((chunk) =>
+      chunk.words.map(({ from, to }) => source.slice(from, to)),
+    ),
+  ).toEqual([
+    'Visible',
+    'title',
+    'First',
+    'description',
+    'sighs',
+    'then',
+    'whispers',
+    'café',
+    'today',
+    'Last',
+    'heading',
+    '2026',
+  ]);
 });
 
 test('a failed chunk write leaves no manifest and a retry reuses independently committed chunks', async () => {
@@ -408,6 +463,53 @@ test('oversized words split without dropping text or breaking a Unicode surrogat
       (chunk) => chunk.text.length <= 3 && chunk.text.isWellFormed(),
     ),
   ).toBe(true);
+});
+
+test('v4 trailing punctuation may overrun the PCM without extending a spoken word', async () => {
+  const text = 'What matters?';
+  for (const change of ['punctuation', 'word', 'excessive punctuation']) {
+    const objects = new Map<string, string>();
+    let manifest: NarrationManifest | undefined;
+    const result = publishNarrationArticle(
+      text,
+      {
+        ...input,
+        store: memoryStore(objects),
+        async request(url, init) {
+          const response = await fixtureSpeech(url, init);
+          const data = await response.json();
+          const duration = atob(data.audio_base64).length / 32_000;
+          const {
+            character_end_times_seconds: ends,
+            character_start_times_seconds: starts,
+          } = data.alignment;
+          starts[text.length - 1] = duration - 0.16;
+          ends[text.length - 2] =
+            change === 'word' ? duration + 0.06 : duration - 0.16;
+          if (change === 'word')
+            starts[text.length - 1] = ends[text.length - 2];
+          ends[text.length - 1] =
+            duration + (change === 'excessive punctuation' ? 0.8 : 0.08);
+          return Response.json(data);
+        },
+      },
+      {
+        async writeAudio() {},
+        async writeManifest(json) {
+          manifest = JSON.parse(json);
+        },
+      },
+    );
+    if (change === 'punctuation') {
+      await result;
+      if (!manifest) throw new Error('Missing narration manifest');
+      const chunk = manifest.chunks[0];
+      expect(chunk.words.at(-1)?.end).toBe(chunk.duration - 0.16);
+    } else {
+      await expect(result).rejects.toThrow('Held narration');
+      expect(manifest).toBeUndefined();
+    }
+  }
 });
 
 test('a source word with no usable timing cannot poison the durable cache', async () => {

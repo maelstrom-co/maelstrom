@@ -808,7 +808,7 @@ test('the same production article becomes playable on reload after independent r
   await withBlogBuild(async ({ root, output, build }) => {
     const requests: {
       text: string;
-      delivery: string;
+      delivery: string | undefined;
     }[] = [];
     const publication = {
       apiKey: mockSecret,
@@ -818,8 +818,10 @@ test('the same production article becomes playable on reload after independent r
       request(url: string, init: RequestInit) {
         const { text } = JSON.parse(String(init.body)) as { text: string };
         const cue = /^(\[[^\]]+\]) /u.exec(text);
-        if (!cue) throw new Error('Missing delivery cue');
-        requests.push({ text: text.slice(cue[0].length), delivery: cue[1] });
+        requests.push({
+          text: text.slice(cue?.[0].length ?? 0),
+          delivery: cue?.[1],
+        });
         return fixtureSpeech(url, init);
       },
     };
@@ -931,16 +933,15 @@ test('the same production article becomes playable on reload after independent r
       while (offset < requests.length && spoken.length < text.length) {
         const request = requests[offset++];
         spoken += request.text;
-        if (deliveries.at(-1) !== request.delivery) {
+        if (request.delivery) {
           deliveries.push(request.delivery);
         }
       }
       expect(spoken).toBe(text);
       expect(deliveries).toEqual([
-        '[thoughtfully, measured pace]',
         '[conversationally]',
-        '[briskly]',
-        '[thoughtfully, measured pace]',
+        '[explaining clearly]',
+        slug === 'hello-maelstrom' ? '[curious]' : '[warmly]',
       ]);
     }
     expect(offset).toBe(requests.length);

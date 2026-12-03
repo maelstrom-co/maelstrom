@@ -1,24 +1,20 @@
 import { narrationDigest } from './blog-narration';
 
-const reflective = '[thoughtfully, measured pace]';
-const steadyNarrationDelivery = '[conversationally]';
-const brisk = '[briskly]';
-
-type NarrationDelivery =
-  | typeof reflective
-  | typeof steadyNarrationDelivery
-  | typeof brisk;
+const conversational = '[conversationally]';
+const clear = '[explaining clearly]';
+const curious = '[curious]';
+const warm = '[warmly]';
 
 const articles = [
   {
     title: 'Maelstrom: The interface framework for the age of AI',
     cues: [
-      ['That gap was the spark behind Maelstrom.', steadyNarrationDelivery],
+      ['That gap was the spark behind Maelstrom.', conversational],
       [
         'The model uses these definitions to choose and arrange Vessels,',
-        brisk,
+        clear,
       ],
-      ['Does bringing the components together actually help?', reflective],
+      ['Does bringing the components together actually help?', curious],
     ],
   },
   {
@@ -26,16 +22,16 @@ const articles = [
     cues: [
       [
         'With Maelstrom, you build the components and decide what they can do.',
-        steadyNarrationDelivery,
+        conversational,
       ],
-      ['Our Maelstrom skills give your coding agent guidance', brisk],
-      ['Build with us', reflective],
+      ['Our Maelstrom skills give your coding agent guidance', clear],
+      ['Build with us', warm],
     ],
   },
 ] as const;
 
 export function narrationDirectionPolicyHash() {
-  return narrationDigest(JSON.stringify({ articles, reflective }));
+  return narrationDigest(JSON.stringify(articles));
 }
 
 export function narrationDirection(text: string) {
@@ -45,9 +41,10 @@ export function narrationDirection(text: string) {
   );
   if (!article) return [];
 
-  const passages: { offset: number; delivery: NarrationDelivery }[] = [
-    { offset: 0, delivery: reflective },
-  ];
+  const passages: {
+    offset: number;
+    delivery: (typeof articles)[number]['cues'][number][1];
+  }[] = [];
   let previousOffset = 0;
   for (const [anchor, delivery] of article.cues) {
     const offset = text.indexOf(anchor, article.title.length);

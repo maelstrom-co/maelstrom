@@ -582,8 +582,8 @@ deployments; removing the one-time launch gate is separate cleanup.
 #### Blog narration
 
 Set the `ELEVENLABS_API_KEY` secret in the GitHub `production` environment.
-The publisher uses Eleven v4 with ElevenLabs’ Michael voice (Warm, Deep &
-Expressive). The website build and trusted publishers share the voice
+The publisher uses Eleven v4 with ElevenLabs’ Branok voice (Evil & Villainous,
+`Vs5CmVCVJwW4odQS2pVf`). The website build and trusted publishers share the voice
 configuration in
 [`blog-narration-publication.ts`](apps/www/tools/blog-narration-publication.ts).
 To regenerate production narration after a spoken-text edit or a synthesis
@@ -694,29 +694,27 @@ deployments continue with static articles.
 
 ##### Direct narration for a post
 
-Posts use the same narrator and a steady pace by default. To direct a post, add
-its title and reviewed pace changes to the
-[narration directions](apps/www/src/lib/blog-narration-direction.ts). The opening
-starts at the reflective pace. Place pace changes at a complete sentence or
-section boundary after sentence-ending punctuation. Use an exact quote from the
-rendered text that occurs once in the post. The publisher skips cues that no
-longer match these conditions. Run the blog playback tests after editing the
-published articles or their cues.
+Posts use the narrator’s default delivery unless a reviewed cue applies.
+Add cues for meaningful transitions in the
+[narration directions](apps/www/src/lib/blog-narration-direction.ts). Use an
+exact quote that occurs once in the rendered post at a sentence or section
+boundary. The publisher skips cues that no longer match these conditions.
+Run the blog playback tests after editing the published articles or their cues.
 
 An LLM can propose cues during editing. Give it the rendered article text and
 this prompt, then review each suggestion against the text.
 
-> Choose up to three pace changes for a natural reading of this article.
-> Suggest a reflective, steady, or brisk pace for each passage. Quote the exact
+> Choose up to three delivery changes for a natural reading of this article.
+> Give a short direction that fits each transition. Quote the exact
 > start of a sentence or section for each change. Keep the article's words and
 > punctuation intact. Explain why each change helps the listener.
 
-Each pace uses an Eleven v4 audio tag to guide delivery. The publisher adds
-the tag to the synthesis request and keeps highlight offsets tied to the
-rendered article.
+Each cue adds one Eleven v4 audio tag at the start of a passage. The publisher
+sends authored square brackets as parentheses to keep article text separate
+from delivery instructions. Highlights still use the rendered article.
 An applied cue change creates a new recording for that post. The preview paid
-synthesis rule still requires a verified change to the spoken text. Pace-only
-changes can reuse matching audio in preview and take effect after publication.
+synthesis rule still requires a verified change to the spoken text. For cue-only
+changes, preview can reuse a completed matching recording.
 
 ##### Retry a held narration attempt
 

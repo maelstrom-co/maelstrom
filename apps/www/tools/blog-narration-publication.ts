@@ -22,7 +22,7 @@ import {
 } from './blog-narration-attempt';
 
 export const blogNarrator = {
-  voiceId: 'z6zqEwo6ZfPIjLgH6K2P',
+  voiceId: 'Vs5CmVCVJwW4odQS2pVf',
   voiceRevision: '1',
 };
 
@@ -128,14 +128,16 @@ export function splitNarration(
 }
 
 function splitDirectedNarration(text: string, limit: number | undefined) {
-  const passages = narrationDirection(text);
-  if (passages.length === 0) return splitNarration(text, limit);
+  const passages = [
+    { offset: 0, delivery: undefined },
+    ...narrationDirection(text),
+  ];
   return passages.flatMap(({ offset, delivery }, index) =>
     splitNarration(text.slice(offset, passages[index + 1]?.offset), limit).map(
-      (source) => ({
+      (source, chunk) => ({
         ...source,
         offset: source.offset + offset,
-        delivery,
+        delivery: chunk === 0 ? delivery : undefined,
         words: source.words.map(({ from, to }) => ({
           from: from + offset,
           to: to + offset,
@@ -211,6 +213,7 @@ function decodeAudio(encoded: unknown) {
 
 function align(
   source: SourceChunk,
+  providerText: string,
   speechText: string,
   alignment: unknown,
   duration: number,
@@ -235,21 +238,25 @@ function align(
     throw new Error('Invalid narration character alignment');
 
   const alignedText = characters.join('');
-  if (alignedText !== source.text && alignedText !== speechText)
+  if (alignedText !== providerText && alignedText !== speechText)
     throw new Error('Narration alignment does not match the source text');
 
   const cueLength = alignedText.length - source.text.length;
+  const lastWord = source.words.at(-1);
+  const lastWordEnd = lastWord ? cueLength + lastWord.to - source.offset : 0;
   const characterIndex: number[] = [];
   for (const [index, character] of characters.entries()) {
     const start = starts[index];
     const end = ends[index];
+    // Eleven v4 can pad trailing punctuation past the end of the PCM.
+    const tolerance = characterIndex.length < lastWordEnd ? 0.03 : 0.1;
     if (
       !Number.isFinite(start) ||
       !Number.isFinite(end) ||
       start < (starts[index - 1] ?? 0) ||
       end < (ends[index - 1] ?? 0) ||
       end < start ||
-      end > duration + 0.03
+      end > duration + tolerance
     )
       throw new Error('Invalid narration character timing');
     for (let offset = 0; offset < character.length; offset++)
@@ -294,6 +301,7 @@ function speechRequest(text: string, options: NarrationPublication) {
 
 async function decodeResponse(
   source: SourceChunk,
+  providerText: string,
   speechText: string,
   raw: string,
 ) {
@@ -307,7 +315,7 @@ async function decodeResponse(
   const timing: NarrationChunk = {
     duration,
     sha256: await narrationDigest(media),
-    words: align(source, speechText, alignment, duration),
+    words: align(source, providerText, speechText, alignment, duration),
   };
   return { timing, audio };
 }
@@ -357,9 +365,11 @@ async function cachedChunk(
     };
   };
   if (stored !== undefined) return validateChunk(JSON.parse(stored));
+  // One-for-one replacements keep authored brackets outside ElevenLabs tag syntax.
+  const providerText = source.text.replaceAll('[', '(').replaceAll(']', ')');
   const speechText = source.delivery
-    ? `${source.delivery} ${source.text}`
-    : source.text;
+    ? `${source.delivery} ${providerText}`
+    : providerText;
   const { chunk, validated } = await fencedSpeech({
     store: options.store,
     version,
@@ -370,7 +380,7 @@ async function cachedChunk(
     beforeSend: async () => options.beforeSend?.(speechText.length),
     request: () => speechRequest(speechText, options),
     async decode(raw) {
-      const chunk = await decodeResponse(source, speechText, raw);
+      const chunk = await decodeResponse(source, providerText, speechText, raw);
       return { chunk, validated: await validateChunk(chunk) };
     },
   });
