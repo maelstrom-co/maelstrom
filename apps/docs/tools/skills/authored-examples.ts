@@ -69,8 +69,7 @@ export async function collectAuthoredExamples(
 export const myConnector = new WebSocketConnector({ url: 'ws://localhost:3001/ws' });
 `,
   );
-  const releasedAction = 'sdk-0.2.1/greeting.tsx';
-  files.set(releasedAction, required(actions, releasedAction));
+  files.set('actions/src/greeting.tsx', required(actions, 'src/greeting.tsx'));
   files.set('engine.ts', required(engine, 'Configuring the engine'));
   return files;
 }
