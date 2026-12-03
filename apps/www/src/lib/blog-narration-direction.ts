@@ -1,23 +1,20 @@
 import { narrationDigest } from './blog-narration';
 
-const reflective = { speed: 0.92, stability: 0.42, style: 0.16 };
-export const steadyNarrationDelivery = {
-  speed: 1.04,
-  stability: 0.38,
-  style: 0.2,
-};
-const brisk = { speed: 1.1, stability: 0.35, style: 0.24 };
+const conversational = '[conversationally]';
+const clear = '[explaining clearly]';
+const curious = '[curious]';
+const warm = '[warmly]';
 
 const articles = [
   {
     title: 'Maelstrom: The interface framework for the age of AI',
     cues: [
-      ['That gap was the spark behind Maelstrom.', steadyNarrationDelivery],
+      ['That gap was the spark behind Maelstrom.', conversational],
       [
         'The model uses these definitions to choose and arrange Vessels,',
-        brisk,
+        clear,
       ],
-      ['Does bringing the components together actually help?', reflective],
+      ['Does bringing the components together actually help?', curious],
     ],
   },
   {
@@ -25,16 +22,16 @@ const articles = [
     cues: [
       [
         'With Maelstrom, you build the components and decide what they can do.',
-        steadyNarrationDelivery,
+        conversational,
       ],
-      ['Our Maelstrom skills give your coding agent guidance', brisk],
-      ['Build with us', reflective],
+      ['Our Maelstrom skills give your coding agent guidance', clear],
+      ['Build with us', warm],
     ],
   },
 ] as const;
 
 export function narrationDirectionPolicyHash() {
-  return narrationDigest(JSON.stringify({ articles, reflective }));
+  return narrationDigest(JSON.stringify(articles));
 }
 
 export function narrationDirection(text: string) {
@@ -44,7 +41,10 @@ export function narrationDirection(text: string) {
   );
   if (!article) return [];
 
-  const passages = [{ offset: 0, delivery: reflective }];
+  const passages: {
+    offset: number;
+    delivery: (typeof articles)[number]['cues'][number][1];
+  }[] = [];
   let previousOffset = 0;
   for (const [anchor, delivery] of article.cues) {
     const offset = text.indexOf(anchor, article.title.length);
