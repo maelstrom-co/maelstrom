@@ -69,6 +69,13 @@ const jsonLd = JSON.stringify({
     <Font cssVariable="--font-display-face" preload />
     <Font cssVariable="--font-heading" />
     <Font cssVariable="--font-code" />
+    <script is:inline>
+      addEventListener(
+        'load',
+        () => document.documentElement.classList.add('smooth-in-page-scroll'),
+        { once: true },
+      );
+    </script>
 
     <!-- Primary Meta -->
     <title>{title}</title>

@@ -74,9 +74,17 @@ body {
   font-feature-settings: "ss01", "ss02", "cv11";
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  scroll-behavior: smooth;
   overflow-x: clip;
   max-width: 100vw;
+}
+/* Animating the cold-load jump to a URL fragment suspends scroll anchoring, so
+   a reflow above the target during that animation (such as a web font swap)
+   strands the page short of it. Layout.astro sets the class once the page has
+   loaded, keeping in-page link scrolling smooth. */
+@media (prefers-reduced-motion: no-preference) {
+  html.smooth-in-page-scroll {
+    scroll-behavior: smooth;
+  }
 }
 
 body {
@@ -1542,10 +1550,6 @@ section {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html,
-  body {
-    scroll-behavior: auto;
-  }
   .vessel-slot,
   .caret,
   .animate-blink-cursor,
