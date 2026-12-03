@@ -466,8 +466,8 @@ test('oversized words split without dropping text or breaking a Unicode surrogat
 });
 
 test('v4 trailing punctuation may overrun the PCM without extending a spoken word', async () => {
-  const text = 'What matters?';
-  for (const change of ['punctuation', 'word', 'excessive punctuation']) {
+  const text = 'What matters? ';
+  for (const change of ['padding', 'word', 'unordered padding']) {
     const objects = new Map<string, string>();
     let manifest: NarrationManifest | undefined;
     const result = publishNarrationArticle(
@@ -483,13 +483,15 @@ test('v4 trailing punctuation may overrun the PCM without extending a spoken wor
             character_end_times_seconds: ends,
             character_start_times_seconds: starts,
           } = data.alignment;
-          starts[text.length - 1] = duration - 0.16;
-          ends[text.length - 2] =
+          const punctuation = text.length - 2;
+          const tailEnd = duration + 0.16;
+          ends[punctuation - 1] =
             change === 'word' ? duration + 0.06 : duration - 0.16;
-          if (change === 'word')
-            starts[text.length - 1] = ends[text.length - 2];
-          ends[text.length - 1] =
-            duration + (change === 'excessive punctuation' ? 0.8 : 0.08);
+          starts[punctuation] = ends[punctuation - 1];
+          ends[punctuation] = tailEnd;
+          starts[punctuation + 1] = tailEnd;
+          ends[punctuation + 1] =
+            change === 'unordered padding' ? duration + 0.08 : tailEnd;
           return Response.json(data);
         },
       },
@@ -500,7 +502,7 @@ test('v4 trailing punctuation may overrun the PCM without extending a spoken wor
         },
       },
     );
-    if (change === 'punctuation') {
+    if (change === 'padding') {
       await result;
       if (!manifest) throw new Error('Missing narration manifest');
       const chunk = manifest.chunks[0];
