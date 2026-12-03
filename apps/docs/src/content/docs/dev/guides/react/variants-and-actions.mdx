@@ -12,49 +12,7 @@ A vessel becomes interactive when it has more than one variant and a set of acti
   **Before you start:** this guide builds directly on the `greetingVessel` defined in [Creating Vessels](/guides/react/creating-vessels/). Have that vessel, its component, and the `createMaelstrom()` setup in place first.
 </Aside>
 
-## SDK 0.2.1
-
-In SDK 0.2.1, mark a repeatable Action with `idempotent: true`. Register a handler even when a Variant switch has no other application effect. Here the handler returns success so the client can apply the transition:
-
-```tsx title="sdk-0.2.1/greeting.tsx"
-import { ok, type VesselActionDefinition } from '@maelstrom-co/protocol';
-import { createMaelstrom, defineVessel, vessel, type TypedVesselProps } from '@maelstrom-co/react';
-
-const expand = {
-  name: 'expand',
-  description: 'Show the expanded greeting.',
-  transitionsTo: 'expanded',
-  idempotent: true,
-} as const satisfies VesselActionDefinition;
-
-const greeting = defineVessel({
-  id: 'greeting',
-  name: 'Greeting',
-  description: 'Show a greeting.',
-  defaultVariant: 'card',
-  variants: {
-    card: { props: {}, minSize: { width: 2, height: 1 }, actions: [expand] },
-    expanded: { props: {}, minSize: { width: 4, height: 2 }, actions: [] },
-  },
-});
-
-const handlers = { expand: async () => ok(undefined) } satisfies Record<typeof expand.name, () => unknown>;
-
-function Greeting({ instanceId, variantProps, executeAction }: TypedVesselProps<typeof greeting>) {
-  m.useActions('greeting', instanceId, handlers);
-  return variantProps.variant === 'card'
-    ? <button onClick={() => executeAction('expand')}>Show more</button>
-    : <p>Hello from the expanded greeting.</p>;
-}
-
-export const m = createMaelstrom({ vessels: [vessel(greeting, Greeting)] });
-```
-
-## Development version
-
-The rest of this guide targets the unreleased Action API on `main`. It replaces the 0.2.1 `idempotent` flag with `effect`. On this API, a mounted runner can omit the handler for an Action with `effect: 'none'`.
-
-### What you'll wire up
+## What you'll wire up
 
 By the end of this guide your `greetingVessel` will:
 
@@ -423,6 +381,55 @@ That difference in surface area is also why `registerVessel` *can* remount a ves
 - **An empty list behaves the same as omitting `enum` entirely.** Both the engine's prompt serializer and the voice capability catalog treat a present-but-empty `enum: []` as "no options declared". The prompt renders the parameter as `name: string` — the declared `type` standing in for the option list — and the voice catalog, which carries `type` on every parameter regardless, simply leaves `options` off. `m.updateVessel` callers don't need to special-case an empty derived list before republishing — passing `enum: []` and leaving `enum` unset produce the same result.
 - **The engine enforces prompt-visible `enum` values.** Before returning an execution plan, the engine rejects a model-generated value outside the options it showed in the prompt. It compares JSON-normalized values, so an object option with an omitted `undefined` property or a `toJSON` method matches the same JSON object the model sees. Values whose normalized JSON type conflicts with the declared parameter type are not shown. Empty lists and lists with no type-compatible JSON-renderable values remain unconstrained. Action runners should still validate application-specific rules and locally supplied values, which do not cross this engine boundary.
 - **`enum` values are transmitted verbatim, not just referenced.** Every chart request carries the actual `enum` values, and so does the voice model's `get_capabilities` catalog if you're using voice — the engine sees the real strings, not a count or a pointer into your store. Don't put anything sensitive in a value the model shouldn't be told (a task titled with an access token, an event with a private attendee list), and keep lists bounded. Both paths apply the same per-parameter cap: past `MAX_CAPABILITY_OPTION_COUNT` (100) values, or `MAX_CAPABILITY_OPTIONS_TOTAL_CHARS` (2000) characters across them, the list is dropped wholesale rather than truncated, so the model learns values exist but not which ones. The voice catalog flags the parameter `optionsOmitted`. The chart-request prompt shows the declared type with the omitted count, such as `title: string (40 options omitted)`. Under the cap, the prompt serializer joins values with `|`, so a vessel that reuses the same option list across several actions — like the demo's `tasks` vessel, which repeats every task title across `removeTask`, `checkTask`, `uncheckTask`, and `addSubtask` — pays that full list's size once per action, per request. On both paths an individual value with no faithful text form — a cyclic object, a symbol — is dropped rather than shown as a placeholder the model could pick but your vessel couldn't act on.
+
+## Complete example
+
+The pieces above fit in one file. `setName` takes a parameter and needs a handler. `expand` declares `effect: 'none'`, so the runner leaves it out and Maelstrom applies the transition on its own:
+
+```tsx title="src/greeting.tsx"
+import { err, ok } from '@maelstrom-co/protocol';
+import { createMaelstrom, defineVessel, vessel, type TypedVesselProps } from '@maelstrom-co/react';
+
+const greeting = defineVessel({
+  id: 'greeting',
+  name: 'Greeting',
+  description: 'Show a greeting.',
+  defaultVariant: 'card',
+  variants: {
+    card: {
+      props: { name: '' as string },
+      minSize: { width: 2, height: 1 },
+      actions: [
+        {
+          name: 'setName',
+          description: 'Update who the greeting is addressed to.',
+          parameters: [{ name: 'name', type: 'string', description: 'The name to greet.', required: true }],
+        },
+        { name: 'expand', description: 'Show the expanded greeting.', transitionsTo: 'expanded', effect: 'none' },
+      ],
+    },
+    expanded: { props: { name: '' as string }, minSize: { width: 4, height: 2 }, actions: [] },
+  },
+});
+
+const handlers = {
+  setName: async ({ name }: { name: string }) => (name ? ok(undefined) : err(new Error('name is required'))),
+};
+
+function Greeting({ instanceId, variantProps, executeAction }: TypedVesselProps<typeof greeting>) {
+  m.useActions('greeting', instanceId, handlers);
+  if (variantProps.variant === 'expanded') return <p>Hello, {variantProps.name}. Nice to see you.</p>;
+  return (
+    <div>
+      <h2>Hello, {variantProps.name}!</h2>
+      <button onClick={() => executeAction('setName', { name: 'Ada' })}>Greet Ada</button>
+      <button onClick={() => executeAction('expand')}>Show more</button>
+    </div>
+  );
+}
+
+export const m = createMaelstrom({ vessels: [vessel(greeting, Greeting)] });
+```
 
 ## Next steps
 

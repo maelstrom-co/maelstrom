@@ -4,10 +4,10 @@
   "type": "module",
   "scripts": { "typecheck": "tsc --noEmit" },
   "dependencies": {
-    "@maelstrom-co/react": "0.2.1",
-    "@maelstrom-co/protocol": "0.2.1",
-    "@maelstrom-co/engine": "0.2.1",
-    "@maelstrom-co/planner-llm": "0.2.1",
+    "@maelstrom-co/react": "0.3.0",
+    "@maelstrom-co/protocol": "0.3.0",
+    "@maelstrom-co/engine": "0.3.0",
+    "@maelstrom-co/planner-llm": "0.3.0",
     "@tanstack/ai-gemini": "1.0.0",
     "react": "19.2.4",
     "react-dom": "19.2.4"
