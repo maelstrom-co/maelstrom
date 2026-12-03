@@ -248,15 +248,14 @@ function align(
   for (const [index, character] of characters.entries()) {
     const start = starts[index];
     const end = ends[index];
-    // Eleven v4 can pad trailing punctuation past the end of the PCM.
-    const tolerance = characterIndex.length < lastWordEnd ? 0.03 : 0.1;
+    // Trailing punctuation and whitespace can outlast the PCM and never enter word timings.
     if (
       !Number.isFinite(start) ||
       !Number.isFinite(end) ||
       start < (starts[index - 1] ?? 0) ||
       end < (ends[index - 1] ?? 0) ||
       end < start ||
-      end > duration + tolerance
+      (characterIndex.length < lastWordEnd && end > duration + 0.03)
     )
       throw new Error('Invalid narration character timing');
     for (let offset = 0; offset < character.length; offset++)

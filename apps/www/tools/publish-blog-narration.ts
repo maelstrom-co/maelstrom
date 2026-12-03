@@ -32,6 +32,8 @@ export function signedNarrationStore(client: S3Client): NarrationStore {
       const result = await fetch(client.presign(key, { expiresIn: 60 }), {
         redirect: 'error',
         credentials: 'omit',
+        // R2 may return a weak ETag when it compresses the response.
+        headers: { 'accept-encoding': 'identity' },
         signal: AbortSignal.timeout(30_000),
       });
       const value = await result.text();
