@@ -290,6 +290,70 @@ describe('CloudConnector admission boundary regressions', () => {
     },
   );
 
+  test.each(
+    (['invalid', 'rejection', 'ready'] as const).flatMap((frame) =>
+      (['late', 'timely', 'expired'] as const).map((path) => ({ frame, path })),
+    ),
+  )(
+    'rechecks authority and deadline after $path bootstrap validation of $frame',
+    async ({ frame, path }) => {
+      const connector = create();
+      const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+      const pending = connector.connect(SessionId('thread-1'));
+      socket().emitOpen();
+      const data =
+        frame === 'ready'
+          ? ready()
+          : frame === 'rejection'
+            ? {
+                type: 'runtime.admission.rejected',
+                protocol: 'session-token-v1',
+                code: 'session_occupied',
+              }
+            : { type: 'invalid' };
+      const originalKeys = Object.keys;
+      let validationCalls = 0;
+      const keys = spyOn(Object, 'keys').mockImplementation((value: object) => {
+        if ((value as { type?: unknown }).type === data.type) {
+          validationCalls++;
+          if (path === 'late') monotonic.mockReturnValue(5_001);
+          if (path === 'expired') clock.setSystemTime(310_001);
+        }
+        return originalKeys(value);
+      });
+      try {
+        socket().emitJson(data);
+      } finally {
+        keys.mockRestore();
+        monotonic.mockRestore();
+      }
+      expect(validationCalls).toBeGreaterThan(0);
+      if (frame === 'ready' && path === 'timely') {
+        await pending;
+        expect(connector.ready?.connectionId).toBe('connection-1');
+      } else {
+        await expect(pending).rejects.toMatchObject(
+          path === 'expired'
+            ? { message: 'Session authority expired.', retryable: false }
+            : {
+                code:
+                  path === 'late'
+                    ? 'bootstrap_timeout'
+                    : frame === 'rejection'
+                      ? 'session_occupied'
+                      : 'invalid_request',
+                retryable: path === 'late',
+              },
+        );
+        if (path === 'late') await admit(connector);
+        else
+          await expect(
+            connector.connect(SessionId('thread-1')),
+          ).rejects.toBeDefined();
+      }
+    },
+  );
+
   test('preserves sanitized occupancy error across the ready/subscription gap', async () => {
     const connector = create();
     const manager = new ConnectionManager(connector, {

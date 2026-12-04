@@ -165,6 +165,10 @@ describe('ConnectionManager terminal connect failures', () => {
         circuitBreakerTimeoutMs: 20,
       });
       const closed = mock(() => {});
+      const sequence: string[] = [];
+      manager.events.on('circuit_half_open', () => sequence.push('half_open'));
+      manager.events.on('connection_attempt', () => sequence.push('attempt'));
+      manager.events.on('circuit_closed', () => sequence.push('closed'));
       manager.events.on('circuit_closed', closed);
       const replace = () => manager.setConnector(next);
       const unsubscribe =
@@ -185,6 +189,7 @@ describe('ConnectionManager terminal connect failures', () => {
       unsubscribe();
       expect(previous.connect).toHaveBeenCalledTimes(1);
       expect(next.connect).toHaveBeenCalledTimes(1);
+      expect(sequence).toEqual(['attempt', 'half_open', 'attempt', 'closed']);
       expect(closed).toHaveBeenCalledTimes(1);
       expect(manager.store.state.circuitBreakerStatus).toBe('closed');
       expect(manager.store.state.connectionStatus).toBe('connected');
@@ -194,7 +199,14 @@ describe('ConnectionManager terminal connect failures', () => {
   it.each(
     (['store', 'event'] as const).flatMap((source) =>
       (
-        ['connect', 'replace and connect', 'disconnect', 'dispose'] as const
+        [
+          'connect',
+          'replace and connect',
+          'disconnect',
+          'dispose',
+          'replace and disconnect',
+          'replace and dispose',
+        ] as const
       ).map((action) => ({ source, action })),
     ),
   )(
@@ -211,14 +223,16 @@ describe('ConnectionManager terminal connect failures', () => {
         circuitBreakerTimeoutMs: 20,
       });
       const closed = mock(() => {});
+      const halfOpened = mock(() => {});
+      manager.events.on('circuit_half_open', halfOpened);
       manager.events.on('circuit_closed', closed);
       let explicit: Promise<void> | undefined;
       const respond = () => {
-        if (action === 'replace and connect') manager.setConnector(next);
+        if (action.startsWith('replace')) manager.setConnector(next);
         explicit =
-          action === 'disconnect'
+          action === 'disconnect' || action === 'replace and disconnect'
             ? manager.disconnect()
-            : action === 'dispose'
+            : action === 'dispose' || action === 'replace and dispose'
               ? manager.dispose()
               : manager.connect();
       };
@@ -238,7 +252,9 @@ describe('ConnectionManager terminal connect failures', () => {
       await clock.tickAsync(21);
       await explicit;
       unsubscribe();
-      const cancelled = action === 'disconnect' || action === 'dispose';
+      const cancelled =
+        action.includes('disconnect') || action.includes('dispose');
+      expect(halfOpened).toHaveBeenCalledTimes(source === 'event' ? 1 : 0);
       expect(connector.connect).toHaveBeenCalledTimes(
         action === 'connect' ? 2 : 1,
       );
@@ -252,30 +268,222 @@ describe('ConnectionManager terminal connect failures', () => {
     },
   );
 
-  it('keeps transferred probe ownership visible until the deferred probe starts', async () => {
-    const previous = createMockConnector();
-    previous.connect = mock(async () => {
-      throw new Error('Outage');
+  it.each(['store', 'event'] as const)(
+    'keeps transferred probe ownership and publication through a queued second replacement from %s',
+    async (source) => {
+      const previous = createMockConnector();
+      previous.connect = mock(async () => {
+        throw new Error('Outage');
+      });
+      const next = createMockConnector();
+      const last = createMockConnector();
+      manager = new ConnectionManager(previous, {
+        sessionId: SessionId('queued-replacement'),
+        maxRetries: 1,
+        circuitBreakerTimeoutMs: 20,
+      });
+      const sequence: string[] = [];
+      manager.events.on('circuit_half_open', () => sequence.push('half_open'));
+      manager.events.on('connection_attempt', () => sequence.push('attempt'));
+      manager.events.on('circuit_closed', () => sequence.push('closed'));
+      const replace = () => {
+        queueMicrotask(() => manager.setConnector(last));
+        manager.setConnector(next);
+      };
+      const subscription = manager.store.subscribe(() => {
+        if (
+          source !== 'store' ||
+          manager.store.state.circuitBreakerStatus !== 'half_open'
+        )
+          return;
+        subscription.unsubscribe();
+        replace();
+      });
+      if (source === 'event') manager.events.on('circuit_half_open', replace);
+      await manager.connect().catch(() => undefined);
+      await clock.tickAsync(21);
+      await flushMicrotasks();
+      subscription.unsubscribe();
+      expect(previous.connect).toHaveBeenCalledTimes(1);
+      expect(next.connect).not.toHaveBeenCalled();
+      expect(last.connect).toHaveBeenCalledTimes(1);
+      expect(manager.store.state.connectionStatus).toBe('connected');
+      expect(sequence).toEqual(['attempt', 'half_open', 'attempt', 'closed']);
+    },
+  );
+
+  it('keeps a clean legacy live close out of retained failure state', async () => {
+    const connector = createMockConnector();
+    manager = new ConnectionManager(connector, {
+      sessionId: SessionId('clean-live'),
     });
-    const next = createMockConnector();
-    const last = createMockConnector();
-    manager = new ConnectionManager(previous, {
-      sessionId: SessionId('queued-replacement'),
-      maxRetries: 1,
-      circuitBreakerTimeoutMs: 20,
+    await manager.connect();
+    await clock.tickAsync(10);
+    const disconnectedAt = Date.now();
+    connector.triggerEvent({
+      type: 'disconnected',
+      clean: true,
+      message: 'Connection closed',
     });
-    manager.events.on('circuit_half_open', () => {
-      queueMicrotask(() => manager.setConnector(last));
-      manager.setConnector(next);
-    });
-    await manager.connect().catch(() => undefined);
-    await clock.tickAsync(21);
-    await flushMicrotasks();
-    expect(previous.connect).toHaveBeenCalledTimes(1);
-    expect(next.connect).not.toHaveBeenCalled();
-    expect(last.connect).toHaveBeenCalledTimes(1);
-    expect(manager.store.state.connectionStatus).toBe('connected');
+    expect(manager.store.state.connectionStatus).toBe('disconnected');
+    expect(manager.store.state.connectionError).toBeNull();
+    expect(manager.store.state.lastDisconnectedAt).toBe(disconnectedAt);
+    await clock.tickAsync(120_000);
+    expect(connector.connect).toHaveBeenCalledTimes(1);
   });
+
+  it('retains a supplied failure on a clean live close without retrying', async () => {
+    const connector = createMockConnector();
+    const error = new ConnectorError('transport', 'Reported failure');
+    manager = new ConnectionManager(connector, {
+      sessionId: SessionId('clean-failure'),
+    });
+    await manager.connect();
+    connector.triggerEvent({
+      type: 'disconnected',
+      clean: true,
+      message: error.message,
+      error,
+    });
+    expect(manager.store.state.connectionError).toBe(error);
+    expect(manager.store.state.connectionStatus).toBe('disconnected');
+    await clock.tickAsync(120_000);
+    expect(connector.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a clean legacy subscription replay with its local error after an earlier dial failure', async () => {
+    const connector = createMockConnector();
+    const priorError = new Error('Prior dial failure');
+    connector.connect = mock(async () => {}).mockRejectedValueOnce(priorError);
+    const subscribe = connector.subscribe;
+    connector.subscribe = (handler) => {
+      const unsubscribe = subscribe(handler);
+      handler({
+        type: 'disconnected',
+        clean: true,
+        message: 'Current clean close',
+      });
+      return unsubscribe;
+    };
+    manager = new ConnectionManager(connector, {
+      sessionId: SessionId('clean-handoff'),
+      maxRetries: 3,
+      initialDelayMs: 20,
+      maxDelayMs: 20,
+    });
+    const result = manager.connect().catch((error: unknown) => error);
+    await clock.nextAsync();
+    expect(await result).toMatchObject({ message: 'Current clean close' });
+    expect(manager.store.state.connectionError).toBe(priorError);
+    expect(manager.store.state.connectionStatus).toBe('disconnected');
+    await clock.tickAsync(120_000);
+    expect(connector.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(
+    (['live', 'handoff'] as const).flatMap((path) =>
+      [false, true].flatMap((clean) =>
+        (
+          ['store-error', 'store-status', 'status-event', 'replace'] as const
+        ).map((observer) => ({ path, clean, observer })),
+      ),
+    ),
+  )(
+    'commits terminal health before $observer observes a $path close with clean=$clean',
+    async ({ path, clean, observer }) => {
+      const connector = createMockConnector();
+      const next = createMockConnector();
+      const error = Object.freeze(
+        Object.assign(new ConnectorError('transport', 'Policy rejected'), {
+          code: 'policy_rejected',
+        }),
+      );
+      const event: ConnectorEvent = {
+        type: 'disconnected',
+        clean,
+        retryable: false,
+        message: error.message,
+        error,
+      };
+      if (path === 'handoff') {
+        const subscribe = connector.subscribe;
+        connector.subscribe = (handler) => {
+          const unsubscribe = subscribe(handler);
+          handler(event);
+          return unsubscribe;
+        };
+      }
+      manager = new ConnectionManager(connector, {
+        sessionId: SessionId('atomic-terminal'),
+        circuitBreakerTimeoutMs: 20,
+      });
+      const opened = mock(() => {});
+      const halfOpened = mock(() => {});
+      manager.events.on('circuit_opened', opened);
+      manager.events.on('circuit_half_open', halfOpened);
+      let observed = false;
+      let armed = false;
+      manager.events.on('connection_attempt', () => {
+        armed = true;
+      });
+      let snapshot: typeof manager.store.state | undefined;
+      let reentrant: Promise<unknown> | undefined;
+      const respond = () => {
+        if (observed) return;
+        observed = true;
+        snapshot = manager.store.state;
+        if (observer === 'replace') manager.setConnector(next);
+        else reentrant = manager.connect().catch((failure: unknown) => failure);
+      };
+      const subscription = manager.store.subscribe(() => {
+        if (!armed) return;
+        const state = manager.store.state;
+        if (observer === 'store-error' || observer === 'replace') {
+          if (state.connectionError) respond();
+        } else if (
+          observer === 'store-status' &&
+          (state.connectionStatus === 'error' ||
+            state.connectionStatus === 'disconnected')
+        )
+          respond();
+      });
+      const unsubscribeStatus = manager.events.on(
+        'connection_status_changed',
+        ({ status }) => {
+          if (
+            observer === 'status-event' &&
+            (status === 'error' || status === 'disconnected')
+          )
+            respond();
+        },
+      );
+      const pending = manager.connect().catch((failure: unknown) => failure);
+      if (path === 'live') {
+        await pending;
+        connector.triggerEvent(event);
+      } else await pending;
+      subscription.unsubscribe();
+      unsubscribeStatus();
+      expect(observed).toBe(true);
+      expect(snapshot).toMatchObject({
+        connectionStatus: 'error',
+        circuitBreakerStatus: 'open',
+        lastDisconnectedAt: Date.now(),
+      });
+      expect(snapshot?.connectionError).toBe(error);
+      if (reentrant)
+        expect(await reentrant).toMatchObject({
+          message: 'Circuit breaker is open',
+        });
+      expect(manager.store.state.connectionError).toBe(error);
+      expect(opened).toHaveBeenCalledTimes(1);
+      expect(opened).toHaveBeenCalledWith({ resetAfterMs: 20, terminal: true });
+      await clock.tickAsync(200);
+      expect(connector.connect).toHaveBeenCalledTimes(1);
+      expect(next.connect).not.toHaveBeenCalled();
+      expect(halfOpened).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects with the current disconnect after an earlier dial failure and retains one recovery owner', async () => {
     const connector = createMockConnector();

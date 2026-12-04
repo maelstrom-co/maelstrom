@@ -80,6 +80,20 @@ describe('session token attachment validation', () => {
     expiresAt: 2_000,
   };
 
+  test('accepts an exact plain projection independently of field order', () => {
+    expect(() =>
+      serializeSessionAuthentication(
+        'thread-1',
+        {
+          expiresAt: valid.expiresAt,
+          token: valid.token,
+          sessionId: valid.sessionId,
+        },
+        1_000,
+      ),
+    ).not.toThrow();
+  });
+
   test.each([
     ['missing identity', { ...valid, sessionId: undefined }],
     ['blank identity', { ...valid, sessionId: ' \t' }],
@@ -98,6 +112,14 @@ describe('session token attachment validation', () => {
     ['missing expiry', { sessionId: 'thread-1', token: valid.token }],
     ['extra result field', { ...valid, projectKey: 'raw-secret' }],
     ['extra backend metadata', { ...valid, tokenType: 'Bearer' }],
+    [
+      'metadata replacing an enumerable required field',
+      Object.defineProperty(
+        { sessionId: valid.sessionId, token: valid.token, tokenType: 'Bearer' },
+        'expiresAt',
+        { value: valid.expiresAt, enumerable: false },
+      ),
+    ],
     ['inherited result fields', Object.create(valid)],
     ['non-object result', null],
     [

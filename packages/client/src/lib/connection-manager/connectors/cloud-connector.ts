@@ -773,32 +773,36 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         );
         return;
       }
-      if (isRejection(value)) {
-        this.#fail(attempt, new CloudAdmissionError(value.code));
-        return;
-      }
-      if (
-        !attempt.sent ||
-        !isReady(value) ||
-        value.sessionId !== this.#token.sessionId ||
-        (this.#projectId !== undefined &&
-          value.projectId !== this.#projectId) ||
-        value.expiresAt !== this.#token.expiresAt ||
-        (this.#binding &&
-          (value.projectId !== this.#binding.projectId ||
-            value.lifecycleGeneration !== this.#binding.lifecycleGeneration ||
-            value.tokenGeneration !== this.#binding.tokenGeneration ||
-            value.expiresAt !== this.#binding.expiresAt))
-      ) {
-        this.#fail(attempt, new CloudAdmissionError('invalid_request'));
-        return;
-      }
+      const rejection = isRejection(value)
+        ? new CloudAdmissionError(value.code)
+        : null;
+      const validReady =
+        !rejection &&
+        attempt.sent &&
+        isReady(value) &&
+        value.sessionId === this.#token.sessionId &&
+        (this.#projectId === undefined ||
+          value.projectId === this.#projectId) &&
+        value.expiresAt === this.#token.expiresAt &&
+        (!this.#binding ||
+          (value.projectId === this.#binding.projectId &&
+            value.lifecycleGeneration === this.#binding.lifecycleGeneration &&
+            value.tokenGeneration === this.#binding.tokenGeneration &&
+            value.expiresAt === this.#binding.expiresAt));
+      if (!this.#current(attempt)) return;
       const expired = this.#authorityError();
       if (!this.#current(attempt)) return;
       if (expired || performance.now() >= attempt.deadline) {
         this.#fail(
           attempt,
           expired ?? new CloudAdmissionError('bootstrap_timeout'),
+        );
+        return;
+      }
+      if (rejection || !validReady) {
+        this.#fail(
+          attempt,
+          rejection ?? new CloudAdmissionError('invalid_request'),
         );
         return;
       }

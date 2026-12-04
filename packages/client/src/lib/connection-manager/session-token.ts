@@ -40,11 +40,13 @@ export function readSessionTokenResult(
       expectedSessionId.trim().length === 0 ||
       !value ||
       typeof value !== 'object' ||
-      Array.isArray(value) ||
-      Object.keys(value).length !== 3 ||
-      !['sessionId', 'token', 'expiresAt'].every((key) =>
-        Object.hasOwn(value, key),
-      )
+      Array.isArray(value)
+    )
+      return null;
+    const keys = Object.keys(value);
+    if (
+      keys.length !== 3 ||
+      !['sessionId', 'token', 'expiresAt'].every((key) => keys.includes(key))
     )
       return null;
     const { sessionId, token, expiresAt } = value as SessionTokenResult;
