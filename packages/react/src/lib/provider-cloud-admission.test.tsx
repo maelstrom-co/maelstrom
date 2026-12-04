@@ -266,6 +266,10 @@ describe('Provider Cloud admission', () => {
         view.rerender(tree());
         window.dispatchEvent(new window.Event('pageshow'));
       });
+      expect(connector.ready).toMatchObject({
+        expiresAt: 550_000,
+        bindingRevision: 2,
+      });
       expect(observed).toBe(context);
       expect(observed!.orchestrator).toBe(orchestrator);
       expect(orchestrator.chartManager).toBe(chart);

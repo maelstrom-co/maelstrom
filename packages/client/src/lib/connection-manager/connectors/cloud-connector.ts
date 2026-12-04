@@ -433,6 +433,12 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     owner.busy = true;
     this.#renewalStatus(owner, { state: 'acquiring' });
     if (!this.#renewalCurrent(owner)) return;
+    if (Date.now() < owner.due) {
+      owner.busy = false;
+      this.#renewalStatus(owner, { state: 'scheduled' });
+      this.#armRenewal(owner, owner.due);
+      return;
+    }
     void this.#acquireRenewal(owner);
   }
   #armRenewal(owner: Renewal, deadline: number): void {
@@ -497,6 +503,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       this.#renewalTick(owner);
       return;
     }
+    if (Date.now() < owner.due) {
+      this.#armRenewal(owner, owner.due);
+      return;
+    }
     owner.deadline = Date.now() + 5_000;
     try {
       if (owner.attempt?.socket?.readyState !== WebSocket.OPEN)
@@ -511,6 +521,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       this.#armRenewal(owner, owner.deadline ?? owner.due);
   }
   async #acquireRenewal(owner: Renewal): Promise<void> {
+    if (typeof globalThis.crypto?.subtle?.digest !== 'function') {
+      this.#stopRenewal(owner, 'invalid_request');
+      return;
+    }
     let preparing: RenewalCandidate | null = null;
     try {
       const token = await prepareSessionToken(
@@ -705,7 +719,6 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Retires local ownership and pending admission; this is not remote termination/vacancy evidence. */
   async disconnect(): Promise<void> {
-    if (this.#renewal) this.#stopRenewal(this.#renewal);
     const attempt = this.#attempt;
     if (attempt)
       this.#fail(
@@ -713,6 +726,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         new ConnectorError('cancelled', 'Cloud connection disconnected.'),
         true,
       );
+    else if (this.#renewal) this.#stopRenewal(this.#renewal);
   }
   /** Sends one chart request and waits for its validated response, not settled UI/Action application. */
   async process(message: ChartRequestMessage): Promise<MaelstromResponse> {
@@ -1131,9 +1145,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
           owner.candidate = null;
           owner.callback = null;
           owner.deadline = null;
-          this.#renewalStatus(owner, { state: 'denied', error: 'denied' });
         }
         this.#setAuthorization({ state: 'denied', reason: 'denied' });
+        if (owner && this.#renewal === owner)
+          this.#renewalStatus(owner, { state: 'denied', error: 'denied' });
       } else {
         if (value.state === 'active') this.#remotePause = null;
         else if (value.reason !== 'expired') this.#remotePause = value.reason;

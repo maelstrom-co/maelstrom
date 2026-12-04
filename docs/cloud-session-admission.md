@@ -218,6 +218,13 @@ acquisition and at most one usable candidate per live policy. Repeated
 `startRenewal` calls return the current handle without replacing its callback or
 multiplying workers. Changing callback identity does not clear denial.
 
+Renewal requires a secure page context with Web Crypto SHA-256 support.
+A secure WebSocket URL alone does not provide that capability. If
+`crypto.subtle.digest` is unavailable, renewal stops with the fixed status
+`{ state: 'stopped', error: 'invalid_request' }` before calling the backend.
+The incumbent remains usable until its own expiry. A present digest API that
+fails temporarily still uses acquisition backoff.
+
 The immutable replacement control is sent on the **same socket**. Its derived
 SHA-256 replacement ID and per-fresh-exchange `exchangeId` are correlation, not
 authority; do not log or persist either. Retries retain both IDs and the exact
