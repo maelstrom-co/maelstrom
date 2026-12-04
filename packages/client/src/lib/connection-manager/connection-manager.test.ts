@@ -85,6 +85,72 @@ describe('ConnectionManager terminal connect failures', () => {
     clock.uninstall();
   });
 
+  it.each(['dial failure', 'synchronous subscription error'] as const)(
+    'redials a replacement during %s backoff and settles retired sleep on disconnect',
+    async (failure) => {
+      const previous = createMockConnector();
+      if (failure === 'dial failure')
+        previous.connect = mock(async () => {
+          throw new Error('Outage');
+        });
+      else
+        previous.subscribe = (handler) => {
+          handler({ type: 'error', error: new Error('Handoff') });
+          return () => {};
+        };
+      const next = createMockConnector();
+      next.connect = mock(async () => {
+        throw new Error('Replacement outage');
+      });
+      manager = new ConnectionManager(previous, {
+        sessionId: SessionId('swap'),
+        maxRetries: 3,
+        initialDelayMs: 1000,
+        maxDelayMs: 1000,
+      });
+      let settled = false;
+      const retired = manager.connect().then(() => {
+        settled = true;
+      });
+      await clock.tickAsync(1);
+      if (failure === 'synchronous subscription error')
+        expect(manager.store.state.connectionStatus).toBe('error');
+      manager.setConnector(next);
+      await flushMicrotasks();
+      expect(next.connect).toHaveBeenCalledTimes(1);
+      await manager.disconnect();
+      await flushMicrotasks();
+      expect(settled).toBe(true);
+      await retired;
+      await clock.tickAsync(2000);
+      expect(next.connect).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('lets an explicit connect from circuit_half_open retire the automatic probe', async () => {
+    const connector = createMockConnector();
+    connector.connect = mock(async () => {}).mockRejectedValueOnce(
+      new Error('Outage'),
+    );
+    manager = new ConnectionManager(connector, {
+      sessionId: SessionId('probe'),
+      maxRetries: 1,
+      circuitBreakerTimeoutMs: 20,
+    });
+    const closed = mock(() => {});
+    manager.events.on('circuit_closed', closed);
+    let explicit: Promise<void> | undefined;
+    manager.events.on('circuit_half_open', () => {
+      explicit = manager.connect();
+    });
+    await manager.connect().catch(() => undefined);
+    await clock.tickAsync(21);
+    await explicit;
+    expect(connector.connect).toHaveBeenCalledTimes(2);
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(manager.store.state.connectionStatus).toBe('connected');
+  });
+
   it('retires an explicit connection sleeping in backoff before starting its replacement', async () => {
     const connector = createMockConnector();
     let finishReplacement!: () => void;

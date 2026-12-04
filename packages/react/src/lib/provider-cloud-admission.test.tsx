@@ -385,13 +385,23 @@ describe('Provider Cloud admission', () => {
       token: 'A'.repeat(43),
       expiresAt: Date.now() + 300_000,
     }));
-    function Application({ projectId }: { projectId?: string }) {
+    function Application({
+      projectId,
+      runtimeUrl = 'ws://127.0.0.1/connect',
+    }: {
+      projectId?: string;
+      runtimeUrl?: string;
+    }) {
       const prepared = useRef<ReturnType<typeof prepareSessionToken> | null>(
         null,
       );
+      const preparing = useRef(false);
+      const [connected, setConnected] = useState(false);
       const [failure, setFailure] = useState<string | null>(null);
       async function createExplicitly() {
-        if (prepared.current) return;
+        if (connected || preparing.current) return;
+        preparing.current = true;
+        setFailure(null);
         try {
           if (
             typeof projectId !== 'string' ||
@@ -399,24 +409,29 @@ describe('Provider Cloud admission', () => {
             projectId.length > 256
           )
             throw new Error('Public Cloud project configuration is required.');
-          const intent = prepareSessionToken(
-            { operation: 'create', sessionId: 'caller-session' },
-            callback,
-          );
+          const intent =
+            prepared.current ??
+            prepareSessionToken(
+              { operation: 'create', sessionId: 'caller-session' },
+              callback,
+            );
           prepared.current = intent;
           const authority = await intent;
           connectors.push(
             new CloudConnector({
-              url: 'ws://127.0.0.1/connect',
+              url: runtimeUrl,
               projectId,
               sessionId: 'caller-session',
               sessionToken: authority,
             }),
           );
+          setConnected(true);
         } catch {
           setFailure(
             'Explicit session creation did not produce usable authority.',
           );
+        } finally {
+          preparing.current = false;
         }
       }
       return (
@@ -424,6 +439,7 @@ describe('Provider Cloud admission', () => {
           <button type="button" onClick={createExplicitly}>
             Create native session
           </button>
+          {connected && <p role="status">prepared</p>}
           {failure && <p role="alert">{failure}</p>}
         </>
       );
@@ -436,6 +452,24 @@ describe('Provider Cloud admission', () => {
       ),
     );
     expect(callback).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    view.rerender(
+      <Application
+        projectId="project-1"
+        runtimeUrl="ws://127.0.0.1/connect?invalid=query"
+      />,
+    );
+    fireEvent.click(view.getByText('Create native session'));
+    await waitFor(() => expect(callback).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.getByRole('alert')).toBeDefined());
+    view.rerender(<Application projectId="project-1" />);
+    fireEvent.click(view.getByText('Create native session'));
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('prepared'),
+    );
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(connectors).toHaveLength(1);
     expect(AdmissionSocket.instances).toHaveLength(0);
   });
 
@@ -915,6 +949,7 @@ describe('Provider Cloud admission', () => {
       lastSocket().open();
       lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
     });
+    expect(connector.ready?.connectionId).toBe('connection-1');
     const sent = lastSocket().sent.length;
     const now = spyOn(Date, 'now').mockReturnValue(owner.authority.expiresAt);
     try {

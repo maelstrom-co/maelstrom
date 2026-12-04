@@ -292,3 +292,31 @@ describe('createSessionTokenIntent', () => {
     expect(replacement).toHaveBeenCalledTimes(0);
   });
 });
+
+test.each(['create', 'reopen', 'renew'] as const)(
+  'checks expiry after callback getters for %s without replay',
+  async (operation) => {
+    const now = spyOn(Date, 'now').mockReturnValue(10_000);
+    const callback = mock(async () => ({
+      sessionId: 'thread-1',
+      get token() {
+        now.mockReturnValue(20_000);
+        return 'A'.repeat(43);
+      },
+      expiresAt: 20_000,
+    }));
+    try {
+      const intent = createSessionTokenIntent({
+        operation,
+        sessionId: 'thread-1',
+      });
+      await expect(intent(callback)).rejects.toMatchObject({
+        code: operation === 'renew' ? 'temporary_failure' : 'outcome_unknown',
+      });
+      await expect(intent(callback)).rejects.toBeInstanceOf(SessionTokenError);
+      expect(callback).toHaveBeenCalledTimes(1);
+    } finally {
+      now.mockRestore();
+    }
+  },
+);

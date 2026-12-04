@@ -29,6 +29,7 @@ function Application({
   getSessionToken: GetSessionToken;
 }) {
   const prepared = useRef<ReturnType<typeof prepareSessionToken> | null>(null);
+  const preparing = useRef(false);
   const [connection, setConnection] = useState<{
     sessionId: string;
     connector: CloudConnector;
@@ -37,9 +38,11 @@ function Application({
   const [visible, setVisible] = useState(true);
 
   async function createExplicitly() {
-    if (prepared.current) return;
+    if (connection || preparing.current) return;
+    preparing.current = true;
     // Capture the customer's exact ID for this intent, without normalization.
     const requestedId = sessionId;
+    setFailure(null);
     try {
       if (
         typeof projectId !== 'string' ||
@@ -48,24 +51,28 @@ function Application({
       ) {
         throw new Error('Public Cloud project configuration is required.');
       }
-      const intent = prepareSessionToken(
-        { operation: 'create', sessionId: requestedId },
-        getSessionToken,
-      );
+      const intent =
+        prepared.current ??
+        prepareSessionToken(
+          { operation: 'create', sessionId: requestedId },
+          getSessionToken,
+        );
       prepared.current = intent;
       const authority = await intent;
       setConnection({
-        sessionId: requestedId,
+        sessionId: authority.sessionId,
         connector: new CloudConnector({
           url: runtimeUrl,
           projectId,
-          sessionId: requestedId,
+          sessionId: authority.sessionId,
           sessionToken: authority,
         }),
       });
     } catch {
       // Unknown outcomes may have had a server-side effect. Do not replay.
       setFailure('Explicit session creation did not produce usable authority.');
+    } finally {
+      preparing.current = false;
     }
   }
 
@@ -87,6 +94,10 @@ function Application({
   );
 }
 ```
+
+If connector construction fails on local configuration, correct that configuration
+and click again to reuse the retained preparation. A rejected or ambiguous
+preparation remains retained too; the click never repeats its backend operation.
 
 For native Cloud admission, obtain `projectId` and the query-free `/connect`
 `runtimeUrl` from explicit public application configuration. For example, the
