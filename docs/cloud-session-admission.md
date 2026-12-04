@@ -130,7 +130,7 @@ parsed loopback hosts. Caller query parameters, credentials and fragments remain
 invalid. The SDK alone generates exactly `projectId` and `sessionId` parameters,
 using canonical ASCII_JSON strings followed by URLSearchParams encoding. It
 preserves exact UTF-16 identities, including whitespace and lone surrogates;
-consumers must not percent-decode twice, normalize IDs or build their own query.
+consumers must not apply URL decoding twice, normalize IDs or build their own query.
 The encoded `/connect?...` request target is limited to 8192 UTF-8 bytes inclusive,
 independently of the 4096-byte first authentication frame and fixed 5000-ms
 bootstrap deadline. Invalid local config/encoding/target size fails with sanitized,
