@@ -97,6 +97,7 @@ describe('session token attachment validation', () => {
     ['nonfinite expiry', { ...valid, expiresAt: Infinity }],
     ['missing expiry', { sessionId: 'thread-1', token: valid.token }],
     ['extra result field', { ...valid, projectKey: 'raw-secret' }],
+    ['extra backend metadata', { ...valid, tokenType: 'Bearer' }],
     ['inherited result fields', Object.create(valid)],
     ['non-object result', null],
     [

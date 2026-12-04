@@ -116,6 +116,8 @@ export type ConnectorEvent =
       clean: boolean;
       message: string;
       retryable?: boolean;
+      /** Sanitized disconnect failure, when available; legacy connectors may omit it. */
+      error?: ConnectorError;
     }
   | { type: 'error'; error: Error };
 

@@ -14,6 +14,7 @@ import {
   SessionId,
 } from '@maelstrom-co/client';
 import { createTestConnector } from '@maelstrom-co/client/_testing';
+import FakeTimers from '@sinonjs/fake-timers';
 import {
   act,
   cleanup,
@@ -26,6 +27,7 @@ import {
   startTransition,
   StrictMode,
   Suspense,
+  useEffect,
   useRef,
   useState,
 } from 'react';
@@ -130,6 +132,103 @@ function ready(
 }
 
 describe('Provider Cloud admission', () => {
+  it('clears only admission failure after automatic recovery and genuine remount without another token intent', async () => {
+    const clock = FakeTimers.install({
+      toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'],
+    });
+    const owner = await explicitIntent();
+    const m = createMaelstrom({ vessels: [] });
+    const connector = owner.connector();
+    function AdmissionStatus({ clearError }: { clearError: () => void }) {
+      const status = m.useMaelstrom((state) => state.connectionStatus);
+      useEffect(() => {
+        if (status === 'connected') clearError();
+      }, [status, clearError]);
+      return <span>{status}</span>;
+    }
+    function Application() {
+      const [visible, setVisible] = useState(true);
+      const [preparationFailure, setPreparationFailure] = useState<
+        string | null
+      >(null);
+      const [admissionFailure, setAdmissionFailure] = useState<string | null>(
+        null,
+      );
+      return (
+        <>
+          <button type="button" onClick={() => setVisible((value) => !value)}>
+            Toggle view
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreparationFailure('Preparation failure')}
+          >
+            Fail separate preparation
+          </button>
+          {preparationFailure && <p>{preparationFailure}</p>}
+          {admissionFailure && <p>{admissionFailure}</p>}
+          {visible && (
+            <m.Provider
+              connector={connector}
+              sessionId={owner.sessionId}
+              onError={() =>
+                setAdmissionFailure('Session admission unavailable.')
+              }
+            >
+              <AdmissionStatus clearError={() => setAdmissionFailure(null)} />
+            </m.Provider>
+          )}
+        </>
+      );
+    }
+    try {
+      const view = render(<Application />);
+      await act(async () => {
+        await clock.tickAsync(50_000);
+      });
+      expect(AdmissionSocket.instances).toHaveLength(5);
+      expect(view.getByText('Session admission unavailable.')).toBeDefined();
+      expect(view.getByText('error')).toBeDefined();
+      // Stop immediately when the half-open probe has a socket, before its deadline.
+      while (AdmissionSocket.instances.length === 5) {
+        await act(async () => {
+          await clock.tickAsync(1_000);
+        });
+      }
+      fireEvent.click(view.getByText('Fail separate preparation'));
+      await act(async () => {
+        lastSocket().open();
+        lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+      });
+      expect(view.queryByText('Session admission unavailable.')).toBeNull();
+      expect(view.getByText('Preparation failure')).toBeDefined();
+      expect(view.getByText('connected')).toBeDefined();
+      expect(owner.callback).toHaveBeenCalledTimes(1);
+      fireEvent.click(view.getByText('Toggle view'));
+      await act(async () => {});
+      expect(view.queryByText('connected')).toBeNull();
+      fireEvent.click(view.getByText('Toggle view'));
+      await act(async () => {});
+      expect(AdmissionSocket.instances).toHaveLength(7);
+      await act(async () => {
+        lastSocket().open();
+        lastSocket().receive(
+          ready(owner.sessionId, owner.authority.expiresAt, 'connection-2'),
+        );
+      });
+      expect(view.getByText('connected')).toBeDefined();
+      expect(view.getByText('Preparation failure')).toBeDefined();
+      expect(view.queryByText('Session admission unavailable.')).toBeNull();
+      expect(owner.callback).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      await act(async () => {
+        await connector.disconnect();
+      });
+      clock.uninstall();
+    }
+  });
+
   it('lets an explicit action display synchronous preparation failure without calling the backend', async () => {
     const callback = mock(async () => ({
       sessionId: '',

@@ -94,6 +94,7 @@ export class ConnectionManager {
   #reconnectTimeoutId: ReturnType<typeof setTimeout> | null = null;
   #circuitBreakerTimeoutId: ReturnType<typeof setTimeout> | null = null;
   #stabilityTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  #pendingHalfOpenProbe = false;
   #isDisposed = false;
   #isIntentionalDisconnect = false;
   readonly #logger: Logger;
@@ -229,7 +230,8 @@ export class ConnectionManager {
       status === 'connected' ||
       status === 'connecting' ||
       this.#sleepTimeoutId !== null ||
-      this.#reconnectTimeoutId !== null;
+      this.#reconnectTimeoutId !== null ||
+      this.#pendingHalfOpenProbe;
     this.#connector = next;
     const generation = ++this.#connectorGeneration;
     this.#cancelRetrySleep();
@@ -250,6 +252,11 @@ export class ConnectionManager {
     }
 
     if (!shouldRedial) return;
+    if (this.#pendingHalfOpenProbe) {
+      // Let synchronous observers finish; an explicit connect retires this transfer.
+      queueMicrotask(() => this.#attemptHalfOpenProbe(next, generation));
+      return;
+    }
 
     this.#connectWithRetries().catch(() => {
       // Failure is already recorded on the store and emitted via events
@@ -487,22 +494,22 @@ export class ConnectionManager {
           return;
         }
         disconnected = true;
+        const disconnectError =
+          event.error ??
+          new ConnectorError('transport', event.message, {
+            retryable: event.retryable,
+          });
         this.#cancelStabilityReset();
         this.#setConnectionStatus('disconnected');
         if (!current()) return;
         this.store.setState((state) => ({
           ...state,
           lastDisconnectedAt: Date.now(),
+          connectionError: disconnectError,
         }));
         if (!current() || this.#isIntentionalDisconnect) return;
         if (event.retryable === false) {
-          this.#stopTerminalFailure(
-            new ConnectorError('transport', event.message, {
-              retryable: false,
-            }),
-            connector,
-            generation,
-          );
+          this.#openTerminalCircuit(disconnectError, connector, generation);
         } else if (!event.clean) {
           this.#handleAutoReconnect();
         }
@@ -643,10 +650,19 @@ export class ConnectionManager {
   ): boolean {
     if (!(error instanceof ConnectorError) || error.retryable !== false)
       return false;
-    if (!this.#isCurrentConnector(connector, generation)) return true;
+    this.#openTerminalCircuit(error, connector, generation);
+    return true;
+  }
+
+  #openTerminalCircuit(
+    error: ConnectorError,
+    connector: EngineConnector,
+    generation: number,
+  ): void {
+    if (!this.#isCurrentConnector(connector, generation)) return;
     this.#clearTimeouts();
     this.#setConnectionStatus('error');
-    if (!this.#isCurrentConnector(connector, generation)) return true;
+    if (!this.#isCurrentConnector(connector, generation)) return;
     this.store.setState((state) => ({
       ...state,
       connectionError: error,
@@ -654,7 +670,6 @@ export class ConnectionManager {
     }));
     if (this.#isCurrentConnector(connector, generation))
       this.#publishCircuitOpen(true);
-    return true;
   }
 
   #setConnectionStatus(status: ConnectionStatus): void {
@@ -735,13 +750,16 @@ export class ConnectionManager {
     this.#circuitBreakerTimeoutId = setTimeout(() => {
       if (this.store.state.circuitBreakerStatus === 'open') {
         this.#logger.info('Circuit breaker transitioning to half-open');
+        const connector = this.#connector;
+        const generation = this.#connectorGeneration;
+        this.#pendingHalfOpenProbe = true;
         this.store.setState((state) => ({
           ...state,
           circuitBreakerStatus: 'half_open',
         }));
-        const connector = this.#connector;
-        const generation = this.#connectorGeneration;
+        if (!this.#isCurrentConnector(connector, generation)) return;
         this.#emitter.emit('circuit_half_open', {} as Record<string, never>);
+        if (!this.#isCurrentConnector(connector, generation)) return;
         this.#attemptHalfOpenProbe(connector, generation);
       }
     }, this.#options.circuitBreakerTimeoutMs);
@@ -760,6 +778,7 @@ export class ConnectionManager {
    */
   #attemptHalfOpenProbe(connector: EngineConnector, generation: number): void {
     if (!this.#isCurrentConnector(connector, generation)) return;
+    this.#pendingHalfOpenProbe = false;
 
     this.#setConnectionStatus('connecting');
     if (!this.#isCurrentConnector(connector, generation)) return;
@@ -825,6 +844,7 @@ export class ConnectionManager {
   }
 
   #clearTimeouts(): void {
+    this.#pendingHalfOpenProbe = false;
     this.#cancelRetrySleep();
     if (this.#reconnectTimeoutId) {
       clearTimeout(this.#reconnectTimeoutId);

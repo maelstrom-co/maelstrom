@@ -137,6 +137,190 @@ const agentFrame = () =>
     },
   });
 
+describe('CloudConnector admission boundary regressions', () => {
+  test('snapshots chart identity once and ignores caller top-level toJSON', async () => {
+    const connector = await admit();
+    let sessionReads = 0;
+    let idReads = 0;
+    const toJSON = mock(() => ({ ...request('forged'), sessionId: 'wrong' }));
+    const pending = connector.process({
+      ...request(),
+      get sessionId() {
+        return SessionId(++sessionReads === 1 ? 'thread-1' : 'wrong');
+      },
+      get id() {
+        return MessageId(++idReads === 1 ? 'captured' : 'changed');
+      },
+      ...{ toJSON },
+    });
+    expect(sessionReads).toBe(1);
+    expect(idReads).toBe(1);
+    expect(toJSON).not.toHaveBeenCalled();
+    expect(JSON.parse(socket().sent.at(-1) as string)).toMatchObject({
+      sessionId: 'thread-1',
+      id: 'captured',
+      type: 'chart_request',
+    });
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId('captured'),
+        response: response('captured'),
+      }),
+    );
+    expect(await pending).toEqual(response('captured'));
+    const sent = socket().sent.length;
+    await expect(
+      connector.process({ ...request(), sessionId: SessionId('wrong') }),
+    ).rejects.toBeDefined();
+    expect(socket().sent).toHaveLength(sent);
+  });
+
+  test.each(['pause', 'retire'] as const)(
+    'rechecks authority and socket ownership after nested chart serialization can %s them',
+    async (action) => {
+      const connector = await admit();
+      const chart = request();
+      const payload = chart.request;
+      chart.request = {
+        ...payload,
+        ...{
+          toJSON() {
+            if (action === 'pause')
+              socket().emitJson(authorization('paused', 'authority_stale'));
+            else void connector.disconnect();
+            return payload;
+          },
+        },
+      };
+      await expect(connector.process(chart)).rejects.toBeDefined();
+      expect(socket().sent).toHaveLength(1);
+    },
+  );
+
+  test.each(['inserted', 'deduped'] as const)(
+    'uses the captured assistant ID for a %s receipt',
+    async (outcome) => {
+      const connector = await admit();
+      let reads = 0;
+      const pending = connector.addAssistantMessageAcknowledged({
+        get id() {
+          return MessageId(
+            ++reads === 1 ? 'captured-assistant' : 'changed-assistant',
+          );
+        },
+        message: 'hello',
+      });
+      const frame = JSON.parse(socket().sent.at(-1) as string);
+      expect(reads).toBe(1);
+      expect(frame.id).toBe('captured-assistant');
+      emit(
+        AssistantMessageResultMessage({
+          requestId: MessageId(frame.id),
+          sessionId: SessionId('thread-1'),
+          outcome,
+        }),
+      );
+      expect(await pending).toBe(outcome);
+      expect(socket().sent).toHaveLength(2);
+    },
+  );
+
+  test.each(['initial', 'reactivation'] as const)(
+    'expires active authority between observers during %s publication',
+    async (path) => {
+      const connector = create();
+      if (path === 'reactivation') {
+        await admit(connector);
+        socket().emitJson(authorization('paused', 'authority_stale'));
+      }
+      connector.subscribeAuthorization((state) => {
+        if (state.state === 'active') clock.setSystemTime(310_001);
+      });
+      const observed: string[] = [];
+      connector.subscribeAuthorization((state) => {
+        observed.push(`${state.state}:${state.reason}`);
+      });
+      if (path === 'initial') await admit(connector);
+      else socket().emitJson(authorization('active', 'valid'));
+      expect(observed).toEqual(['paused:expired']);
+      expect(connector.authorization).toEqual({
+        state: 'paused',
+        reason: 'expired',
+      });
+      expect(socket().readyState).toBe(FakeWebSocket.OPEN);
+      const sent = socket().sent.length;
+      await expect(connector.process(request())).rejects.toMatchObject({
+        message: 'Session authority expired.',
+      });
+      expect(socket().sent).toHaveLength(sent);
+    },
+  );
+
+  test.each(['late', 'timely', 'expired'] as const)(
+    'classifies a %s throwing bootstrap parse against current authority and deadline',
+    async (path) => {
+      const connector = create();
+      const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+      const pending = connector.connect(SessionId('thread-1'));
+      socket().emitOpen();
+      const parse = spyOn(JSON, 'parse').mockImplementation(() => {
+        if (path === 'late') monotonic.mockReturnValue(5_001);
+        if (path === 'expired') clock.setSystemTime(310_001);
+        throw new SyntaxError('Malformed');
+      });
+      try {
+        socket().onmessage?.({ data: '{' });
+      } finally {
+        parse.mockRestore();
+        monotonic.mockRestore();
+      }
+      await expect(pending).rejects.toMatchObject(
+        path === 'expired'
+          ? { message: 'Session authority expired.', retryable: false }
+          : {
+              code: path === 'late' ? 'bootstrap_timeout' : 'invalid_request',
+              retryable: path === 'late',
+            },
+      );
+      if (path === 'late') await admit(connector);
+      else
+        await expect(
+          connector.connect(SessionId('thread-1')),
+        ).rejects.toBeDefined();
+    },
+  );
+
+  test('preserves sanitized occupancy error across the ready/subscription gap', async () => {
+    const connector = create();
+    const manager = new ConnectionManager(connector, {
+      sessionId: SessionId('thread-1'),
+      initialDelayMs: 10,
+      maxRetries: 3,
+    });
+    const closed = mock(() => {});
+    manager.events.on('circuit_closed', closed);
+    try {
+      const result = manager.connect().catch((error: unknown) => error);
+      socket().emitOpen();
+      socket().emitJson(ready());
+      socket().emitClose(4409, 'untrusted reason');
+      const error = await result;
+      expect(error).toBeInstanceOf(CloudAdmissionError);
+      expect(error).toMatchObject({
+        code: 'session_occupied',
+        retryable: false,
+        message: 'Session connection is occupied.',
+      });
+      expect(closed).not.toHaveBeenCalled();
+      expect(error).toBe(manager.store.state.connectionError);
+      await clock.tickAsync(120_000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+});
+
 describe('CloudConnector routing', () => {
   test.each([
     {
@@ -523,6 +707,7 @@ describe('CloudConnector authorization gate', () => {
       connector.subscribe(events);
       ws.emitClose(1013, 'raw-secret');
       expect(events).toHaveBeenCalledWith({
+        error: expect.any(Error),
         type: 'disconnected',
         clean: false,
         retryable: false,
@@ -611,6 +796,7 @@ describe('CloudConnector authorization gate', () => {
       socket().emitJson(control);
       expect(connector.ready).toBeNull();
       expect(events).toHaveBeenCalledWith({
+        error: expect.any(Error),
         type: 'disconnected',
         clean: false,
         retryable: false,

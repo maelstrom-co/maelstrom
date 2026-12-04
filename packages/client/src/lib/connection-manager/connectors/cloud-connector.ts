@@ -320,9 +320,17 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Sends one chart request and waits for its validated response, not settled UI/Action application. */
   async process(message: ChartRequestMessage): Promise<MaelstromResponse> {
-    const attempt = this.#gate(message.sessionId);
-    return this.#correlate(attempt, this.#chart, message.id, () =>
-      encodeEnvelope(message),
+    const { sessionId, id, timestamp, request } = message;
+    const envelope: ChartRequestMessage = {
+      type: 'chart_request',
+      sessionId,
+      id,
+      timestamp,
+      request,
+    };
+    const attempt = this.#gate(sessionId);
+    return this.#correlate(attempt, this.#chart, id, () =>
+      encodeEnvelope(envelope),
     );
   }
   /** Fetches only this bound session's authoritative history; no empty history is synthesized. */
@@ -354,12 +362,13 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     message: AssistantMessage,
   ): Promise<AssistantMessageOutcome> {
     const attempt = this.#gate();
-    return this.#correlate(attempt, this.#assistant, message.id, () =>
+    const { id, message: content } = message;
+    return this.#correlate(attempt, this.#assistant, id, () =>
       encodeEnvelope(
         AcknowledgedAssistantMessage({
           sessionId: this.#token.sessionId as SessionId,
-          content: message.message,
-          id: message.id,
+          content,
+          id,
         }),
       ),
     );
@@ -611,11 +620,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       );
     }
     const snapshot = this.#authorization;
-    notify(
-      this.#authorizationHandlers,
-      snapshot,
-      () => this.#authorization === snapshot,
-    );
+    notify(this.#authorizationHandlers, snapshot, () => {
+      if (snapshot.state === 'active') this.#authorityError();
+      return this.#authorization === snapshot;
+    });
   }
   #scheduleExpiry(attempt: Attempt): void {
     attempt.expiryTimer = setTimeout(
@@ -802,7 +810,18 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       attempt.resolve();
       this.#setAuthorization({ state: 'active', reason: 'valid' });
     } catch {
-      this.#fail(attempt, new CloudAdmissionError('invalid_request'));
+      if (!this.#current(attempt)) return;
+      const authorityError = this.#authorityError();
+      if (!this.#current(attempt)) return;
+      this.#fail(
+        attempt,
+        authorityError ??
+          new CloudAdmissionError(
+            performance.now() >= attempt.deadline
+              ? 'bootstrap_timeout'
+              : 'invalid_request',
+          ),
+      );
     }
   }
   #fail(attempt: Attempt, error: ConnectorError, clean = false): void {
@@ -828,6 +847,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         type: 'disconnected' as const,
         clean,
         message: error.message,
+        error,
         retryable: error.retryable !== false && !this.#expired && !this.#denied,
       });
       this.#lastDisconnect = event;
