@@ -3,6 +3,8 @@ import { mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { markdownToHtml } from 'satteri';
+
 import {
   assertSmallDocsBudget,
   htmlToMarkdown,
@@ -10,6 +12,7 @@ import {
   SMALL_DOCS_BUDGET_BYTES,
 } from './llm-docs-integration';
 import { markdownPath } from './markdown-path';
+import { mermaidDiagrams } from './mermaid-diagrams';
 
 test('a focused page keeps destinations, table relationships, warnings, code, and its version context', () => {
   const markdown = htmlToMarkdown(
@@ -39,20 +42,18 @@ test('a focused page keeps destinations, table relationships, warnings, code, an
   expect(markdown).not.toContain('Do not copy this navigation');
 });
 
-test('diagram source survives SVG hydration and keeps its Mermaid fence', () => {
-  const source = 'flowchart TD\n  A[Start] --> B[Finish]';
-  const page = (pre: string) =>
-    htmlToMarkdown(
-      '<h1>Engine</h1><div class="sl-markdown-content">' + pre + '</div>',
-      new URL('https://preview.example/engine/'),
-    );
-  const initial = page(`<pre class="mermaid">${source}</pre>`);
-  expect(initial).toContain('```mermaid\n' + source + '\n```');
-  expect(
-    page(
-      `<pre class="mermaid" data-diagram="${source}"><svg><text>Finish</text></svg></pre>`,
-    ),
-  ).toBe(initial);
+test('readers get a static SVG and Markdown exports keep the authored diagram', async () => {
+  const fence =
+    '```mermaid\nflowchart TD\n  A["Plan & apply<br/>layout"] --> B{Done?}\n```';
+  const { html } = await markdownToHtml(fence, {
+    mdastPlugins: [mermaidDiagrams],
+  });
+  expect(html).toContain('<svg');
+  const markdown = htmlToMarkdown(
+    `<h1>Engine</h1><div class="sl-markdown-content">${html}</div>`,
+    new URL('https://preview.example/engine/'),
+  );
+  expect(markdown).toContain(fence);
 });
 
 test('custom admonition titles keep severity and body boundaries', () => {

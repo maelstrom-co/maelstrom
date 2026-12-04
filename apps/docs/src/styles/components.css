@@ -244,3 +244,22 @@ site-search dialog[open]::backdrop {
     animation-duration: 0s !important;
   }
 }
+
+.docs-diagram {
+  --pele-bg: var(--sl-color-bg);
+  --pele-fg: var(--sl-color-text);
+  --pele-muted: var(--sl-color-gray-2);
+  --pele-line: var(--sl-color-gray-2);
+  --pele-surface: var(--sl-color-bg-sidebar);
+  --pele-surface-alt: var(--sl-color-gray-6);
+  --pele-border: var(--sl-color-gray-3);
+  --pele-accent: var(--sl-color-text-accent);
+  overflow-x: auto;
+}
+
+.docs-diagram > svg {
+  display: block;
+  margin-inline: auto;
+  /* Keep labels legible; wide diagrams scroll inside the article. */
+  min-width: max-content;
+}

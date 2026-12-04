@@ -1,11 +1,11 @@
 import { fileURLToPath } from 'node:url';
 
+import { satteri } from '@astrojs/markdown-satteri';
 import react from '@astrojs/react';
 import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
 import { COMMUNITY_DISCORD_URL } from '@maelstrom-co/platform-infra/community-contract';
 import tailwindcss from '@tailwindcss/vite';
-import mermaid from 'astro-mermaid';
 import { defineConfig, fontProviders } from 'astro/config';
 import starlightLlmsTxt from 'starlight-llms-txt';
 import { createStarlightTypeDocPlugin } from 'starlight-typedoc';
@@ -30,6 +30,7 @@ import {
   readDocsVersions,
 } from './src/lib/docs-versions-integration';
 import { llmDocs } from './src/lib/llm-docs-integration';
+import { mermaidDiagrams } from './src/lib/mermaid-diagrams';
 import { versionedLlmsTxt } from './src/lib/versioned-llms-integration';
 import { versionSidebar } from './src/lib/versioned-sidebar';
 
@@ -466,6 +467,9 @@ export default defineConfig({
       }),
     ),
   },
+  markdown: {
+    processor: satteri({ mdastPlugins: [mermaidDiagrams] }),
+  },
   integrations: [
     // Markdown pages exist before docsVersions copies them to bare paths.
     llmDocs(),
@@ -478,9 +482,6 @@ export default defineConfig({
       sets: llmsSets,
       optionalLinks: llmsOptionalLinks,
       details: llmsDetails,
-    }),
-    mermaid({
-      autoTheme: true,
     }),
     starlight({
       title: 'Maelstrom',
