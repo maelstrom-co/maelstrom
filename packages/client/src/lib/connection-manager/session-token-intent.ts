@@ -22,12 +22,8 @@ export function createSessionTokenIntent(
     settlement ??= Promise.resolve()
       .then(() => getSessionToken(captured))
       .then((value) => {
-        const result = readSessionTokenResult(
-          value,
-          captured.sessionId,
-          Date.now(),
-        );
-        if (!result)
+        const result = readSessionTokenResult(value, captured.sessionId, 0);
+        if (!result || result.expiresAt <= Date.now())
           throw sanitizeSessionTokenError(undefined, captured.operation);
         validated = result;
         return result;

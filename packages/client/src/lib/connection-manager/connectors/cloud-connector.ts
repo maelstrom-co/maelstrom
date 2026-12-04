@@ -44,7 +44,7 @@ export interface CloudConnectorOptions {
   sessionId: string;
   /** Retained in-memory authority; never sent through URL, subprotocol or cookie options. */
   sessionToken: Readonly<SessionTokenResult>;
-  /** Positive response-correlation timeout in milliseconds, not the fixed admission deadline. */
+  /** Positive response-correlation timeout in milliseconds, at most 2_147_483_647; not the fixed admission deadline. */
   timeout?: number;
 }
 
@@ -195,7 +195,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         throw new Error();
       const { url, projectId, sessionId, sessionToken, timeout } = options;
       const baseUrl = validateUrl(url);
-      if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0))
+      if (
+        timeout !== undefined &&
+        (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2_147_483_647)
+      )
         throw new Error();
       const token = readSessionTokenResult(sessionToken, sessionId, 0);
       if (!token) throw new Error();
@@ -469,6 +472,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     if (isErr(decoded)) {
       try {
         const value = JSON.parse(raw) as {
+          type?: unknown;
           requestId?: unknown;
           sessionId?: unknown;
         };
@@ -487,9 +491,22 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
             'invalid_response',
             'Invalid Cloud response.',
           );
-          this.#chart.reject(id, error);
-          this.#history.reject(id, error);
-          this.#assistant.reject(id, error);
+          switch (value.type) {
+            case 'engine.maelstrom.response':
+              this.#chart.reject(id, error);
+              break;
+            case 'engine.history.response':
+              this.#history.reject(id, error);
+              break;
+            case 'engine.assistant_message.result':
+              this.#assistant.reject(id, error);
+              break;
+            case 'engine.error':
+              this.#chart.reject(id, error);
+              this.#history.reject(id, error);
+              this.#assistant.reject(id, error);
+              break;
+          }
         }
       } catch {
         /* Malformed uncorrelated input is never logged or delivered. */
@@ -514,6 +531,17 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         this.#chart.resolve(envelope.requestId, envelope.response);
         return;
       case 'engine.history.response':
+        if (
+          envelope.entries.some(
+            (entry) => entry.sessionId !== this.#token.sessionId,
+          )
+        ) {
+          this.#history.reject(
+            envelope.requestId,
+            new ConnectorError('invalid_response', 'Invalid Cloud response.'),
+          );
+          return;
+        }
         this.#history.resolve(envelope.requestId, envelope.entries);
         return;
       case 'engine.assistant_message.result':
@@ -728,6 +756,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       }
       const value: unknown = JSON.parse(raw);
       if (!this.#current(attempt)) return;
+      const parsedExpiry = this.#authorityError();
+      if (!this.#current(attempt)) return;
+      if (parsedExpiry || performance.now() >= attempt.deadline) {
+        this.#fail(
+          attempt,
+          parsedExpiry ?? new CloudAdmissionError('bootstrap_timeout'),
+        );
+        return;
+      }
       if (isRejection(value)) {
         this.#fail(attempt, new CloudAdmissionError(value.code));
         return;
@@ -758,21 +795,12 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         return;
       }
       this.#ready = Object.freeze({ ...value });
-      this.#setAuthorization({ state: 'active', reason: 'valid' });
-      if (!this.#current(attempt)) return;
-      const finalExpiry = this.#authorityError();
-      if (finalExpiry || performance.now() >= attempt.deadline) {
-        this.#fail(
-          attempt,
-          finalExpiry ?? new CloudAdmissionError('bootstrap_timeout'),
-        );
-        return;
-      }
       this.#binding = this.#ready;
       attempt.admitted = true;
       if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
       attempt.bootstrapTimer = null;
       attempt.resolve();
+      this.#setAuthorization({ state: 'active', reason: 'valid' });
     } catch {
       this.#fail(attempt, new CloudAdmissionError('invalid_request'));
     }

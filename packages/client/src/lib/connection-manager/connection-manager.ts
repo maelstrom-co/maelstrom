@@ -228,9 +228,11 @@ export class ConnectionManager {
     const shouldRedial =
       status === 'connected' ||
       status === 'connecting' ||
+      this.#sleepTimeoutId !== null ||
       this.#reconnectTimeoutId !== null;
     this.#connector = next;
     const generation = ++this.#connectorGeneration;
+    this.#cancelRetrySleep();
 
     this.#cleanupConnectorSubscription();
     void this.#disconnectConnector(
@@ -737,8 +739,10 @@ export class ConnectionManager {
           ...state,
           circuitBreakerStatus: 'half_open',
         }));
+        const connector = this.#connector;
+        const generation = this.#connectorGeneration;
         this.#emitter.emit('circuit_half_open', {} as Record<string, never>);
-        this.#attemptHalfOpenProbe();
+        this.#attemptHalfOpenProbe(connector, generation);
       }
     }, this.#options.circuitBreakerTimeoutMs);
   }
@@ -754,10 +758,8 @@ export class ConnectionManager {
    * `circuitBreakerTimeoutMs`-later probe) on failure — so the breaker
    * behaves like backoff rather than a dead end.
    */
-  #attemptHalfOpenProbe(): void {
-    if (this.#isDisposed) return;
-    const connector = this.#connector;
-    const generation = this.#connectorGeneration;
+  #attemptHalfOpenProbe(connector: EngineConnector, generation: number): void {
+    if (!this.#isCurrentConnector(connector, generation)) return;
 
     this.#setConnectionStatus('connecting');
     if (!this.#isCurrentConnector(connector, generation)) return;
@@ -813,13 +815,17 @@ export class ConnectionManager {
       });
   }
 
-  #clearTimeouts(): void {
+  #cancelRetrySleep(): void {
     if (this.#sleepTimeoutId) {
       clearTimeout(this.#sleepTimeoutId);
       this.#sleepTimeoutId = null;
       this.#resolveSleep?.();
       this.#resolveSleep = null;
     }
+  }
+
+  #clearTimeouts(): void {
+    this.#cancelRetrySleep();
     if (this.#reconnectTimeoutId) {
       clearTimeout(this.#reconnectTimeoutId);
       this.#reconnectTimeoutId = null;

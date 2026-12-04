@@ -1437,7 +1437,8 @@ describe('CloudConnector admission', () => {
         sessionId: 'thread-1',
         sessionToken: original,
       };
-      const connector = create(options);
+      const connector = new CloudConnector(options);
+      connectors.push(connector);
       options.url = 'wss://other.example/connect';
       options.sessionId = 'wrong';
       original.sessionId = 'wrong';
@@ -1736,5 +1737,119 @@ describe('CloudConnector admission', () => {
     });
     expect(await connector.connect(SessionId('thread-1'))).toBeUndefined();
     expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+});
+
+describe('CloudConnector admission review regressions', () => {
+  test.each([2_147_483_648, Number.MAX_SAFE_INTEGER])(
+    'rejects overflowing response timeout %s before dialing',
+    (timeout) => {
+      expect(() => create({ timeout })).toThrow(
+        new CloudAdmissionError('invalid_request'),
+      );
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    },
+  );
+
+  test('accepts the maximum supported response timeout', () => {
+    expect(create({ timeout: 2_147_483_647 }).ready).toBeNull();
+  });
+
+  test('a malformed assistant receipt cannot reject a chart sharing its ID', async () => {
+    const connector = await admit();
+    const chart = connector.process(request('shared-malformed'));
+    const assistant = connector
+      .addAssistantMessageAcknowledged({
+        id: MessageId('shared-malformed'),
+        message: 'hello',
+      })
+      .catch((error: unknown) => error);
+    socket().emitJson({
+      type: 'engine.assistant_message.result',
+      requestId: 'shared-malformed',
+      sessionId: 'thread-1',
+      outcome: 'invalid',
+    });
+    expect(await assistant).toMatchObject({ kind: 'invalid_response' });
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId('shared-malformed'),
+        response: response('shared-malformed'),
+      }),
+    );
+    expect(await chart).toEqual(response('shared-malformed'));
+  });
+
+  test.each(['thread-1', 'foreign-session'])(
+    'history entries must belong to the admitted session: %s',
+    async (sessionId) => {
+      const connector = await admit();
+      const pending = connector
+        .getHistory(SessionId('thread-1'))
+        .catch((error: unknown) => error);
+      const id = JSON.parse(socket().sent.at(-1) as string).id as string;
+      const entries = [
+        {
+          kind: 'turn' as const,
+          id: MessageId('turn-1'),
+          sessionId: SessionId(sessionId),
+          timestamp: 10_000,
+          userIntent: 'hello',
+          assistantMessage: 'hi',
+        },
+      ];
+      emit(HistoryResponseMessage({ requestId: MessageId(id), entries }));
+      if (sessionId === 'thread-1') expect(await pending).toEqual(entries);
+      else expect(await pending).toMatchObject({ kind: 'invalid_response' });
+    },
+  );
+
+  test('a rejection parsed after the deadline is retryable rather than latched occupancy', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    socket().emitOpen();
+    const original = JSON.parse;
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+    const parse = spyOn(JSON, 'parse').mockImplementation((raw: string) => {
+      const value: unknown = original(raw);
+      monotonic.mockReturnValue(5_001);
+      return value;
+    });
+    try {
+      socket().emitJson({
+        type: 'runtime.admission.rejected',
+        protocol: 'session-token-v1',
+        code: 'session_occupied',
+      });
+    } finally {
+      parse.mockRestore();
+      monotonic.mockRestore();
+    }
+    await expect(pending).rejects.toMatchObject({
+      code: 'bootstrap_timeout',
+      retryable: true,
+    });
+    await admit(connector);
+  });
+
+  test('initial active observers can use admitted history even when they run beyond bootstrap deadline', async () => {
+    const connector = create();
+    let history: Promise<unknown> | undefined;
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+    connector.subscribeAuthorization((state) => {
+      if (state.state !== 'active') return;
+      expect(connector.ready?.connectionId).toBe('connection-1');
+      history = connector.getHistory(SessionId('thread-1'));
+      monotonic.mockReturnValue(5_001);
+    });
+    try {
+      await admit(connector);
+      expect(history).toBeDefined();
+      const id = JSON.parse(socket().sent.at(-1) as string).id as string;
+      emit(HistoryResponseMessage({ requestId: MessageId(id), entries: [] }));
+      expect(await history).toEqual([]);
+    } finally {
+      monotonic.mockRestore();
+    }
   });
 });
