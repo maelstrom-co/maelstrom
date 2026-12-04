@@ -1,0 +1,50 @@
+---
+title: 'What is Maelstrom, and when would you use it?'
+description: 'Follow one request through an incident dashboard to see what Maelstrom controls, what stays in your app, and when Tambo, CopilotKit, the Vercel AI SDK, or A2UI fits better.'
+date: '2026-12-03'
+image: /og.png
+labels: 'generative UI, frameworks, product design'
+author: Maelstrom
+authorUrl: https://maelstrom-ai.co
+keywords: [Maelstrom, intent-driven interfaces, generative UI, Tambo, CopilotKit, Vercel AI SDK, A2UI]
+---
+
+“Put last week’s errors next to our deployments.”
+
+An engineer investigating an outage might say that aloud or type it. She already knows which two views she needs. What takes time is finding them, setting the date range, and keeping one in sight while she inspects the other.
+
+Maelstrom is an open-source framework for this part of an application. It lets someone describe a task and lets a model arrange the interface from components the product team has built. A useful result in this example is an error timeline beside a deployment list. The engineer can click a spike, open a deployment, and decide for herself whether the two are related.
+
+## What the team builds, and what the model decides
+
+Suppose your monitoring app already has those two views. To use them with Maelstrom, you describe each one as a **Vessel**. A Vessel describes the views a component supports and the Actions it can perform. The timeline might support a compact summary and a detailed view. It might expose an **Action** to set its date range. Your code implements that Action and draws the timeline in either state.
+
+The **Chart** is the area of the app where these components can move. It could occupy the middle of the incident page, with navigation and account controls outside it. Maelstrom’s planner gets the size of that area, the available Vessels, and what is already on screen. It can propose a side-by-side layout and an Action to filter the timeline to last week. The **Engine** checks the layout and whether the timeline supports that Action in its current state. The client applies the layout before it calls the Action on the timeline.
+
+Now the engineer asks, “Give the errors more room. Keep the deployments visible.” The list might shrink to a compact view while the timeline expands. The useful arrangement has changed *during* the investigation. The engineer can still work directly with the controls in each view. [Maelstrom’s core concepts](https://docs.maelstrom-ai.co/getting-started/core-concepts/)
+
+## What stays in your application
+
+Maelstrom runs inside the product you ship. Designing a new screen or generating its source code is a separate job.
+
+Your team supplies the components, the data they display, and the operations they expose. Maelstrom can arrange a deployment list because the app registered one. A request for a rollback preview still needs someone to build that view. Your application also connects to the deployment service and checks who can see production data. If you expose rollback, your backend must check permission and your product can require explicit confirmation before it runs.
+
+Sometimes the best interface is a link. If every investigation starts with the same two panels at the same sizes, save that dashboard and give it a name. If the user just wants to know *when the last deployment happened*, a timestamp is a perfectly good answer. Neither case gives the model much useful layout work.
+
+## How the alternatives handle the same request
+
+These tools overlap. Several let a model use components you wrote. A more useful question is **what should change on the screen when the request arrives?**
+
+**Tambo** can select a registered React component to include in a response. Its *interactable* components also let a user change something already on screen, such as the date filter on a dashboard. You choose where those components appear, including outside a chat thread. Tambo is a good fit if “show last week” should update a chart in a place your team has already chosen. In Maelstrom, deciding how to divide the available space between the chart and the deployment list is part of the model’s job. [Tambo’s generative and interactable components](https://docs.tambo.co/concepts/generative-interfaces)
+
+**CopilotKit** connects an application to an agent, a program that can use tools to carry out a request. The app can show the agent’s progress, let the user change shared data, and pause for human approval. For an incident assistant, that could mean drafting a rollback plan, letting the engineer edit it, and asking for approval before proceeding. Choose it when keeping the user and the agent in step through a workflow is the main job. [CopilotKit’s guides](https://docs.copilotkit.ai/)
+
+**The Vercel AI SDK** gives developers tools for building model-powered experiences. In its generative UI pattern, the model can call a tool and your frontend renders a component for the result. A deployment lookup could return a release card in an assistant’s answer. That works well when seeing the release card completes the engineer’s task. With Maelstrom, the release list can remain on the Chart and take up more or less space as the next request arrives. [AI SDK UI guide](https://ai-sdk.dev/docs/ai-sdk-ui/generative-user-interfaces)
+
+**A2UI** is a protocol for describing an interface as data. An agent can describe a surface using components from a catalog, and the client renders it. For example, a service could send an incident-report form to a web app and a mobile app, each drawing it with its own widgets. Look at A2UI when the main problem is how an agent communicates a UI to different clients. Look at Maelstrom when the main problem is how to coordinate the views and actions inside your product. [How A2UI works](https://a2ui.org/concepts/overview/)
+
+## A quick way to decide
+
+Pick a real request from one of your users. Sketch the screen they need for it. Then sketch what they need for the *next* request. If the same arrangement works for both, a filter, a saved view, or a tool result may be enough. If the same familiar components need to come together in a different arrangement, you have a good first Maelstrom experiment.
+
+The [React starter](https://github.com/maelstrom-co/react-starter#run) lets you try that smaller experiment with tasks and notes.

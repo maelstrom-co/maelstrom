@@ -826,7 +826,11 @@ test('the same production article becomes playable on reload after independent r
       },
     };
     const voiceHash = await narrationVoiceHash(publication);
-    const directed = ['maelstrom-open-source', 'hello-maelstrom'];
+    const directed = [
+      'where-maelstrom-fits',
+      'maelstrom-open-source',
+      'hello-maelstrom',
+    ];
     for (const { id } of posts) {
       if (!directed.includes(id))
         await rm(join(root, 'src/content/blog', `${id}.mdx`));
