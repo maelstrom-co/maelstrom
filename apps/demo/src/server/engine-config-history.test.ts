@@ -19,6 +19,7 @@ vi.mock('@maelstrom-co/planner-llm', () => ({
 vi.mock('@maelstrom-co/planner-jev', () => ({
   jevPlanner: () => planners.run,
   jevComposedPairsPlanner: () => planners.run,
+  jevKeepLayoutPlanner: () => planners.run,
 }));
 
 import { liveLayout, liveTopicDefinition } from '../talking-points/live-plan';
@@ -26,6 +27,7 @@ import { createLiveTake } from '../talking-points/live-take';
 import { createSemanticEvidence } from '../talking-points/semantic-evidence';
 import {
   createJevPlaygroundEngine,
+  createKeepLayoutPlaygroundEngine,
   createPlaygroundEngine,
 } from './engine-config';
 
@@ -46,6 +48,11 @@ const factories = {
     createJevPlaygroundEngine({
       adapter,
       planner: 'jev-composed-pairs',
+      typesafe: { apiKey: 'test', model: 'test' },
+    }),
+  'jev-keep-layout': () =>
+    createKeepLayoutPlaygroundEngine({
+      adapter,
       typesafe: { apiKey: 'test', model: 'test' },
     }),
 };
