@@ -1,5 +1,6 @@
 ---
 import { isWaitlistProductionHostname } from '@maelstrom-co/platform-infra/waitlist-contract';
+import { Font } from 'astro:assets';
 
 import Nav from '../components/Nav.astro';
 import PostHog from '../components/PostHog.astro';
@@ -65,6 +66,16 @@ const jsonLd = JSON.stringify({
     <link rel="canonical" href={canonicalURL} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <Font cssVariable="--font-display-face" preload />
+    <Font cssVariable="--font-heading" />
+    <Font cssVariable="--font-code" />
+    <script is:inline>
+      addEventListener(
+        'load',
+        () => document.documentElement.classList.add('smooth-in-page-scroll'),
+        { once: true },
+      );
+    </script>
 
     <!-- Primary Meta -->
     <title>{title}</title>

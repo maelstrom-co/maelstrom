@@ -13,11 +13,6 @@ if (!frontmatter)
 const prompt = promptSource.slice(frontmatter[0].length);
 const skillsCommand = `bunx ${skillInstaller} add ${skillRepository} --skill '*' --copy`;
 const starterCommands = `git clone ${reactStarterRepository}.git\ncd react-starter\nbun install --frozen-lockfile\nbun run typecheck\nbun run dev`;
-const methods = [
-  { id: 'prompt', label: 'With your agent' },
-  { id: 'skills', label: 'Agent skills' },
-  { id: 'starter', label: 'React starter' },
-] as const;
 ---
 
 <section
@@ -25,108 +20,80 @@ const methods = [
   id="get-started"
   aria-labelledby="setup-heading"
   tabindex="-1"
-  data-setup-options
 >
-  <h2 id="setup-heading">Start building</h2>
-  <div class="setup-tabs" role="tablist" aria-label="Setup method" hidden>
-    {methods.map(({ id, label }, index) => (
-      <button
-        type="button"
-        role="tab"
-        id={`setup-tab-${id}`}
-        aria-controls={`setup-panel-${id}`}
-        aria-selected={index === 0 ? 'true' : 'false'}
-        tabindex={index === 0 ? 0 : -1}
-        data-setup-tab={id}
-      >
-        {label}
-      </button>
-    ))}
-  </div>
-  <noscript>
-    <p>Select the prompt or commands and copy them manually.</p>
-  </noscript>
-  <section
-    id="setup-panel-prompt"
-    data-setup-panel="prompt"
-    aria-labelledby="setup-prompt-heading"
-  >
-    <h3 id="setup-prompt-heading">Build with your coding agent</h3>
-    <p>
-      Paste the prompt into your coding agent. It instructs the agent to ask
-      what you want to build and whether this is a new or existing app, unless
-      that is already clear.
-    </p>
-    <p class="setup-hint">
-      The prompt instructs the agent to plan first. Review the plan before it
-      makes changes.
-    </p>
-    <div class="setup-copy-row">
-      <CopyButton
-        text={prompt}
-        label="Copy integration prompt"
-        method="prompt"
-        showLabel
-      />
-    </div>
-    <details>
-      <summary>Read the prompt</summary>
-      <pre>{prompt}</pre>
-    </details>
-    <a href="https://docs.maelstrom-ai.co/agents/prompts/maelstrom-project-onboarding/">
-      Prompt guide →
-    </a>
-  </section>
-  <section
-    id="setup-panel-skills"
-    data-setup-panel="skills"
-    aria-labelledby="setup-skills-heading"
-  >
-    <h3 id="setup-skills-heading">Install the Maelstrom skills</h3>
-    <p>
-      Run this in your project folder. Choose your coding agent and Project
-      scope, then ask it to use <code>maelstrom</code>.
-    </p>
-    <div class="setup-copy-row">
-      <code>{skillsCommand}</code>
-      <CopyButton
-        text={skillsCommand}
-        label="Copy skill install command"
-        method="skills"
-      />
-    </div>
-    <a href="https://docs.maelstrom-ai.co/agents/skills/">
-      Installation and supported tools →
-    </a>
-  </section>
-  <section
-    id="setup-panel-starter"
-    data-setup-panel="starter"
-    aria-labelledby="setup-starter-heading"
-  >
-    <h3 id="setup-starter-heading">Run a working React app</h3>
-    <p>
-      The starter includes a React workspace and a local Engine with a
-      deterministic planner. It answers a set of predefined requests with no
-      model call. Rearrange tasks and notes, edit the note, and run an add-task
-      action without a model API key.
-    </p>
-    <p class="setup-hint">
-      The starter takes text intents. Voice needs the optional
-      <code class="inline-code">@maelstrom-co/react-realtime</code> voice
-      integration.
-    </p>
-    <a class="setup-download" href={reactStarterRepository}>
-      Open React starter on GitHub
-    </a>
-    <ol class="setup-steps">
-      <li>
-        Create your own repository with GitHub's{' '}
-        <strong>Use this template</strong> button, or clone the example below.
-      </li>
-      <li>
-        To clone and run the example, open a terminal and run:
-        <div class="setup-copy-row">
+  <h2 id="setup-heading" class="section-h2">
+    Start building
+  </h2>
+  <div class="setup-columns">
+    <section
+      class="setup-column"
+      id="setup-prompt"
+      aria-labelledby="setup-prompt-heading"
+    >
+      <h3 id="setup-prompt-heading">With your agent</h3>
+      <p>
+        Paste the prompt into your coding agent. It instructs the agent to ask
+        what you are building and to plan first. Review the plan before it makes
+        changes.
+      </p>
+      <div class="setup-body">
+        <div class="setup-action">
+          <CopyButton
+            text={prompt}
+            label="Copy integration prompt"
+            method="prompt"
+            showLabel
+          />
+        </div>
+        <div class="setup-more">
+          <details>
+            <summary>Read the prompt</summary>
+            <pre>{prompt}</pre>
+          </details>
+          <a href="https://docs.maelstrom-ai.co/agents/prompts/maelstrom-project-onboarding/">
+            Prompt guide →
+          </a>
+        </div>
+      </div>
+    </section>
+    <section
+      class="setup-column"
+      id="setup-skills"
+      aria-labelledby="setup-skills-heading"
+    >
+      <h3 id="setup-skills-heading">Agent skills</h3>
+      <p>
+        Run this in your project folder. Choose your coding agent and Project
+        scope, then ask it to use <code>maelstrom</code>.
+      </p>
+      <div class="setup-body">
+        <div class="setup-action setup-command">
+          <pre><code>{skillsCommand}</code></pre>
+          <CopyButton
+            text={skillsCommand}
+            label="Copy skill install command"
+            method="skills"
+          />
+        </div>
+        <div class="setup-more">
+          <a href="https://docs.maelstrom-ai.co/agents/skills/">
+            Installation and supported tools →
+          </a>
+        </div>
+      </div>
+    </section>
+    <section
+      class="setup-column"
+      id="setup-starter"
+      aria-labelledby="setup-starter-heading"
+    >
+      <h3 id="setup-starter-heading">React starter</h3>
+      <p>
+        A React workspace and a local Engine with a deterministic planner. Run
+        its predefined requests without a model API key.
+      </p>
+      <div class="setup-body">
+        <div class="setup-action setup-command">
           <pre><code>{starterCommands}</code></pre>
           <CopyButton
             text={starterCommands}
@@ -134,118 +101,139 @@ const methods = [
             method="starter"
           />
         </div>
-      </li>
-      <li>
-        Open <code>http://127.0.0.1:5173</code> and choose “Rearrange the
-        workspace”.
-      </li>
-    </ol>
-    <a href={`${reactStarterRepository}#run`}>Full starter guide →</a>
-    <a href="https://docs.maelstrom-ai.co/getting-started/quick-start/">
-      Existing app quickstart →
-    </a>
+        <div class="setup-more">
+          <p>
+            Then open <code>http://127.0.0.1:5173</code> and choose “Rearrange
+            the workspace”. The starter takes text intents. Voice needs the
+            optional
+            <code class="inline-code">@maelstrom-co/react-realtime</code> voice
+            integration.
+          </p>
+          <a href={reactStarterRepository}>Open React starter on GitHub</a>
+          <a href="https://docs.maelstrom-ai.co/getting-started/quick-start/">
+            Existing app quickstart →
+          </a>
+          <p class="setup-hint">
+            Use the template button on GitHub for your own copy. The existing
+            app quickstart requires a running Engine.
+          </p>
+        </div>
+      </div>
+    </section>
+  </div>
+  <noscript>
     <p class="setup-hint">
-      The existing app quickstart requires a running Engine.
+      Select the prompt or commands and copy them manually.
     </p>
-  </section>
+  </noscript>
 </section>
-
-<script>
-  document
-    .querySelectorAll<HTMLElement>('[data-setup-options]')
-    .forEach((root) => {
-      const tabs = Array.from(
-        root.querySelectorAll<HTMLButtonElement>('[data-setup-tab]'),
-      );
-      const panels = Array.from(
-        root.querySelectorAll<HTMLElement>('[data-setup-panel]'),
-      );
-      const select = (tab: HTMLButtonElement) => {
-        for (const button of tabs) {
-          const selected = button === tab;
-          button.setAttribute('aria-selected', String(selected));
-          button.tabIndex = selected ? 0 : -1;
-        }
-        for (const panel of panels) {
-          panel.hidden = panel.dataset.setupPanel !== tab.dataset.setupTab;
-          panel.setAttribute('role', 'tabpanel');
-          panel.setAttribute(
-            'aria-labelledby',
-            `setup-tab-${panel.dataset.setupPanel}`,
-          );
-        }
-      };
-      for (const [index, tab] of tabs.entries()) {
-        tab.addEventListener('click', () => select(tab));
-        tab.addEventListener('keydown', (event) => {
-          let next: number;
-          if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-          else if (event.key === 'ArrowLeft')
-            next = (index + tabs.length - 1) % tabs.length;
-          else if (event.key === 'Home') next = 0;
-          else if (event.key === 'End') next = tabs.length - 1;
-          else return;
-          event.preventDefault();
-          select(tabs[next]);
-          tabs[next].focus();
-        });
-      }
-      if (tabs[0]) select(tabs[0]);
-      const tablist = root.querySelector<HTMLElement>('[role="tablist"]');
-      if (tablist) tablist.hidden = false;
-    });
-</script>
 
 <style>
   .setup-options {
-    margin-top: 28px;
-    max-width: 100%;
-    padding: 20px;
-    border: 1px solid var(--line-2);
-    border-radius: 12px;
-    background: rgba(5, 12, 20, 0.75);
+    margin-top: 112px;
     scroll-margin-top: 100px;
   }
-  .setup-options:target {
-    border-color: var(--brand);
+  .setup-options:focus {
+    outline: none;
   }
   h2 {
-    font-size: 17px;
-    margin: 0 0 14px;
+    font-size: 44px;
+    margin-bottom: 32px;
+  }
+  .setup-columns {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(3, auto);
+    border-top: 1px solid var(--line-2);
+  }
+  .setup-column {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    row-gap: 16px;
+    align-content: start;
+    min-width: 0;
+    padding: 28px 32px 8px;
+    border-left: 1px solid var(--line-2);
+  }
+  .setup-column:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .setup-column:last-child {
+    padding-right: 0;
   }
   h3 {
-    font-size: 14px;
-    margin: 16px 0 8px;
+    font-size: 20px;
+    letter-spacing: -0.01em;
   }
   p {
-    font-size: 13px;
+    font-size: 14px;
     line-height: 1.6;
     color: var(--text-2);
-    margin-bottom: 12px;
+    max-width: 52ch;
+    margin: 0;
   }
   .setup-hint {
-    font-size: 12px;
+    font-size: 13px;
+    color: var(--text-3);
   }
-  .setup-tabs:not([hidden]) {
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+    color: var(--text);
+  }
+  .setup-body {
     display: flex;
-    gap: 4px;
-    padding-bottom: 8px;
-    border-bottom: 1px solid var(--line-2);
+    flex-direction: column;
+    gap: 18px;
+    min-width: 0;
+    padding-top: 4px;
   }
-  .setup-tabs button {
+  .setup-action {
+    min-width: 0;
+  }
+  .inline-code {
+    white-space: nowrap;
+  }
+  .setup-command {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 12px 12px 14px;
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.35);
+  }
+  .setup-command pre {
     flex: 1;
-    padding: 9px 5px;
-    border: 0;
-    border-radius: 6px;
-    font: inherit;
-    font-size: 12px;
-    background: transparent;
-    color: var(--text-2);
-    cursor: pointer;
+    min-width: 0;
+    margin: 0;
+    padding: 4px 0;
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
   }
-  .setup-tabs button[aria-selected='true'] {
-    color: white;
-    background: rgba(59, 130, 246, 0.22);
+  .setup-command pre code {
+    font-size: inherit;
+  }
+  .setup-more {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    min-width: 0;
+  }
+  a {
+    color: var(--brand);
+    font-size: 14px;
+    text-underline-offset: 4px;
+  }
+  a:hover {
+    text-decoration: underline;
   }
   button:focus-visible,
   a:focus-visible,
@@ -253,72 +241,59 @@ const methods = [
     outline: 2px solid var(--brand);
     outline-offset: 3px;
   }
-  .setup-copy-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px;
-    margin-bottom: 12px;
-    background: rgba(0, 0, 0, 0.3);
-    border-radius: 8px;
-    font-size: 12px;
-  }
-  .setup-copy-row code,
-  .setup-copy-row span {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .setup-copy-row pre {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    padding: 0;
-    font-size: inherit;
-  }
-  a {
-    display: inline-block;
-    color: var(--brand);
-    font-size: 12px;
-    margin: 4px 12px 0 0;
-  }
-  .setup-download {
-    display: block;
-    padding: 12px;
-    margin: 0 0 16px;
-    border: 1px solid var(--line-2);
-    border-radius: 8px;
-    color: white;
-    text-align: center;
-    background: rgba(59, 130, 246, 0.22);
-  }
-  .setup-steps {
-    padding-left: 20px;
-    color: var(--text-2);
-    font-size: 13px;
-    line-height: 1.6;
-  }
-  .setup-steps li {
-    margin-bottom: 10px;
-  }
-  .setup-steps .setup-copy-row {
-    margin-top: 8px;
-    margin-bottom: 0;
+  details {
+    width: 100%;
   }
   summary {
     cursor: pointer;
     color: var(--text-2);
-    font-size: 12px;
+    font-size: 14px;
   }
-  pre {
-    max-height: 220px;
+  summary:hover {
+    color: var(--text);
+  }
+  details pre {
+    max-height: 240px;
+    margin: 10px 0 0;
+    padding: 12px 14px;
     overflow: auto;
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-size: 11px;
-    padding: 12px 0;
+    overflow-wrap: break-word;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-2);
+    border: 1px solid var(--line-2);
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.35);
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
   }
-  section[hidden] {
-    display: none;
+  noscript p {
+    margin-top: 16px;
+  }
+  @media (max-width: 900px) {
+    .setup-options {
+      margin-top: 80px;
+    }
+    h2 {
+      font-size: 34px;
+      margin-bottom: 20px;
+    }
+    .setup-columns {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: none;
+    }
+    .setup-column,
+    .setup-column:first-child,
+    .setup-column:last-child {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 28px 0;
+      border-left: 0;
+    }
+    .setup-column + .setup-column {
+      border-top: 1px solid var(--line-2);
+    }
   }
 </style>

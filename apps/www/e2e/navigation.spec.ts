@@ -44,7 +44,7 @@ test('demo presents a visible Playground call to action', async ({ page }) => {
   await page.goto('/');
 
   const playgroundCta = page.getByRole('link', {
-    name: 'Try the Playground',
+    name: 'Try it with your own key in the Playground',
     exact: true,
   });
   await expect(playgroundCta).toBeVisible();

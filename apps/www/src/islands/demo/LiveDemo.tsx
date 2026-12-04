@@ -39,10 +39,10 @@ function DemoChrome({
 
         {/* Browser chrome */}
         <div
-          className="flex items-center gap-3 px-5 py-3"
+          className="flex items-center gap-3 px-4 py-3 md:px-5"
           style={{ borderBottom: '1px solid rgba(255, 255, 255, 0.04)' }}
         >
-          <div className="flex gap-2">
+          <div className="flex shrink-0 gap-2">
             <div
               className="w-2.5 h-2.5 rounded-full"
               style={{ background: 'rgba(255, 95, 87, 0.35)' }}
@@ -56,16 +56,16 @@ function DemoChrome({
               style={{ background: 'rgba(39, 201, 63, 0.25)' }}
             />
           </div>
-          <div className="flex-1 flex justify-center">
+          <div className="flex-1 min-w-0 flex justify-center">
             <div
-              className="px-5 py-1 rounded-md text-[10px] text-text-muted/40 font-mono flex items-center gap-2"
+              className="min-w-0 px-3 md:px-5 py-1 rounded-md text-[10px] text-text-muted/40 font-mono flex items-center gap-2"
               style={{
                 background: 'rgba(255, 255, 255, 0.03)',
                 border: '1px solid rgba(255, 255, 255, 0.06)',
               }}
             >
               <svg
-                className="w-2.5 h-2.5 opacity-30"
+                className="w-2.5 h-2.5 shrink-0 opacity-30"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
@@ -74,12 +74,12 @@ function DemoChrome({
               >
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               </svg>
-              app.example.com/dashboard
+              <span className="truncate">app.example.com/dashboard</span>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 text-[9px] font-mono text-text-muted/40">
-            <span className="w-1.5 h-1.5 rounded-full bg-[#2BD46B]/60 animate-pulse" />
-            live
+          <div className="flex shrink-0 items-center gap-1.5 text-[9px] font-mono text-text-muted/40">
+            <span className="w-1.5 h-1.5 rounded-full bg-text-muted/40" />
+            scripted
           </div>
         </div>
 
