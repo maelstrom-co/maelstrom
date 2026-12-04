@@ -11,7 +11,8 @@ test('docs migration tests cannot reuse cached results after their lint contract
       'target',
       'inputs',
       '@maelstrom-co/docs:test',
-      '--json',
+      '--check',
+      '.oxlintrc.json',
     ],
     {
       cwd: resolve(import.meta.dir, '..'),
@@ -30,7 +31,5 @@ test('docs migration tests cannot reuse cached results after their lint contract
     new Response(child.stderr).text(),
     child.exited,
   ]);
-  if (exitCode !== 0) throw new Error(stderr || stdout);
-  const inputs = JSON.parse(stdout) as { files: string[] };
-  expect(inputs.files.includes('.oxlintrc.json')).toBe(true);
+  expect(exitCode, stdout + stderr).toBe(0);
 }, 60_000);
