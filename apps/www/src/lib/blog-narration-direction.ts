@@ -7,11 +7,11 @@ const warm = '[warmly]';
 
 const articles = [
   {
-    title: 'What is Maelstrom, and when would you use it?',
+    title: 'The part of JARVIS I want in Maelstrom',
     cues: [
-      ['An engineer investigating an outage', conversational],
-      ['The Chart is the area of the app', clear],
-      ['Sketch the screen they need for it.', warm],
+      ['I’d settle for a small piece of that.', conversational],
+      ['What was happening in the four minutes', curious],
+      ['Now I want to know', warm],
     ],
   },
   {

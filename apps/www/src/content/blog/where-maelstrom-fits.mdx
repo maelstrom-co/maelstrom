@@ -1,50 +1,50 @@
 ---
-title: 'What is Maelstrom, and when would you use it?'
-description: 'Follow one request through an incident dashboard to see what Maelstrom controls, what stays in your app, and when Tambo, CopilotKit, the Vercel AI SDK, or A2UI fits better.'
+title: 'The part of JARVIS I want in Maelstrom'
+description: 'Why we built Maelstrom to rearrange a live app, what stays in the hands of its developers, and when I’d choose Tambo, CopilotKit, the Vercel AI SDK, or A2UI.'
 date: '2026-12-03'
 image: /og.png
 labels: 'generative UI, frameworks, product design'
-author: Maelstrom
-authorUrl: https://maelstrom-ai.co
+author: Nacho Vazquez
+authorUrl: https://github.com/NachoVazquez
 keywords: [Maelstrom, intent-driven interfaces, generative UI, Tambo, CopilotKit, Vercel AI SDK, A2UI]
 ---
 
-“Put last week’s errors next to our deployments.”
+I want to control my system the way Iron Man talks to JARVIS. I’d settle for a small piece of that. I want to be looking at two things on a screen, say “give this one more room,” and keep my train of thought.
 
-An engineer investigating an outage might say that aloud or type it. She already knows which two views she needs. What takes time is finding them, setting the date range, and keeping one in sight while she inspects the other.
+Across several projects, we kept building AI features that understood what someone wanted and answered in paragraphs. Sometimes a paragraph was exactly right. Other times the answer amounted to “here’s how you can do that.” Open this view, set the dates, find the other view. That last part bothered me. We’d already built the chart the person needed. Why were we making them go look for it?
 
-Maelstrom is an open-source framework for this part of an application. It lets someone describe a task and lets a model arrange the interface from components the product team has built. A useful result in this example is an error timeline beside a deployment list. The engineer can click a spike, open a deployment, and decide for herself whether the two are related.
+Maelstrom is the open-source framework we built to let an app act on a request like that. You can speak or type. A model can bring the components your team has designed onto the screen, arrange them, and ask them to do the things you’ve made available.
 
-## What the team builds, and what the model decides
+## Four minutes on a Tuesday
 
-Suppose your monitoring app already has those two views. To use them with Maelstrom, you describe each one as a **Vessel**. A Vessel describes the views a component supports and the Actions it can perform. The timeline might support a compact summary and a detailed view. It might expose an **Action** to set its date range. Your code implements that Action and draws the timeline in either state.
+Suppose I’m investigating a spike in checkout errors. I suspect Tuesday’s release. “Put last week’s errors next to our deployments” seems like a reasonable thing to ask a monitoring app. With the two views side by side, I can click the spike and look straight across at the release time.
 
-The **Chart** is the area of the app where these components can move. It could occupy the middle of the incident page, with navigation and account controls outside it. Maelstrom’s planner gets the size of that area, the available Vessels, and what is already on screen. It can propose a side-by-side layout and an Action to filter the timeline to last week. The **Engine** checks the layout and whether the timeline supports that Action in its current state. The client applies the layout before it calls the Action on the timeline.
+The first checkout error was at 10:04. The deployment went out at 10:08.
 
-Now the engineer asks, “Give the errors more room. Keep the deployments visible.” The list might shrink to a compact view while the timeline expands. The useful arrangement has changed *during* the investigation. The engineer can still work directly with the controls in each view. [Maelstrom’s core concepts](https://docs.maelstrom-ai.co/getting-started/core-concepts/)
+Now I have a different question. What was happening in the four minutes *before* we deployed? “Give the timeline more room. Keep the deployments visible.” The timeline can expand and the release list can shrink to a few rows. I can open the first error and read it myself. I might spend the rest of the investigation using the mouse.
 
-## What stays in your application
+That second request is the one I care about when I explain Maelstrom. A designer could have anticipated my first request and saved those two panels as a dashboard. If that dashboard still works once I’ve seen the timestamps, I’d ship it. The case for Maelstrom gets interesting when what I need on screen changes with what I’ve just learned.
 
-Maelstrom runs inside the product you ship. Designing a new screen or generating its source code is a separate job.
+## Someone still has to build the timeline
 
-Your team supplies the components, the data they display, and the operations they expose. Maelstrom can arrange a deployment list because the app registered one. A request for a rollback preview still needs someone to build that view. Your application also connects to the deployment service and checks who can see production data. If you expose rollback, your backend must check permission and your product can require explicit confirmation before it runs.
+There’s a lot of product judgment in an error timeline. When it shrinks, should it drop the legend, shorten the labels, or switch to a count? I want the people who know the product to make that call. In Maelstrom they register the timeline as a **Vessel**. Its definition tells the planner which views it supports and which **Actions** it exposes, such as setting a date range. The team writes the code that draws each view and applies the filter.
 
-Sometimes the best interface is a link. If every investigation starts with the same two panels at the same sizes, save that dashboard and give it a name. If the user just wants to know *when the last deployment happened*, a timestamp is a perfectly good answer. Neither case gives the model much useful layout work.
+The part of the page those views share is the **Chart**. Navigation and account settings can stay outside it. The planner gets the size of the Chart and the components already there. It can propose putting the release list beside the timeline. The **Engine** checks the layout and whether the timeline supports the requested Action in its current state. The client puts the timeline in place before asking it to show last week’s errors. [Maelstrom’s core concepts](https://docs.maelstrom-ai.co/getting-started/core-concepts/)
 
-## How the alternatives handle the same request
+The JARVIS analogy has a limit. If I ask for a rollback preview, someone still has to design and implement that view. The monitoring app owns the deployment data and decides who can see it. If the team exposes an Action that rolls back production, its backend must check my permissions. I’d also want a confirmation screen that shows exactly which release I’m about to roll back.
 
-These tools overlap. Several let a model use components you wrote. A more useful question is **what should change on the screen when the request arrives?**
+## What I’d reach for in the same app
 
-**Tambo** can select a registered React component to include in a response. Its *interactable* components also let a user change something already on screen, such as the date filter on a dashboard. You choose where those components appear, including outside a chat thread. Tambo is a good fit if “show last week” should update a chart in a place your team has already chosen. In Maelstrom, deciding how to divide the available space between the chart and the deployment list is part of the model’s job. [Tambo’s generative and interactable components](https://docs.tambo.co/concepts/generative-interfaces)
+If I’d only asked “When did we last deploy?”, **10:08** would have done the job. Maybe I’d want the commit and its author too. With the **Vercel AI SDK**, the model can call a deployment lookup tool and the frontend can render the result as a release card. If that card answers the question, I’m done. [AI SDK UI guide](https://ai-sdk.dev/docs/ai-sdk-ui/generative-user-interfaces)
 
-**CopilotKit** connects an application to an agent, a program that can use tools to carry out a request. The app can show the agent’s progress, let the user change shared data, and pause for human approval. For an incident assistant, that could mean drafting a rollback plan, letting the engineer edit it, and asking for approval before proceeding. Choose it when keeping the user and the agent in step through a workflow is the main job. [CopilotKit’s guides](https://docs.copilotkit.ai/)
+If the product already has a carefully laid-out dashboard and the request is “show me Tuesday,” I’d look at **Tambo**. Its *interactable* components let conversation update something already on screen, such as the timeline’s date filter. It can also select a registered React component to include in a response, and the developer chooses where to display it, including outside chat. In this example I’d reach for Maelstrom when I also want the model to decide how much room the timeline and release list each get. [Tambo’s component guide](https://docs.tambo.co/concepts/generative-interfaces)
 
-**The Vercel AI SDK** gives developers tools for building model-powered experiences. In its generative UI pattern, the model can call a tool and your frontend renders a component for the result. A deployment lookup could return a release card in an assistant’s answer. That works well when seeing the release card completes the engineer’s task. With Maelstrom, the release list can remain on the Chart and take up more or less space as the next request arrives. [AI SDK UI guide](https://ai-sdk.dev/docs/ai-sdk-ui/generative-user-interfaces)
+Suppose the investigation leads to a rollback plan. I want to read the proposed steps, change one, and approve the plan before anything runs. **CopilotKit** makes sense here. The app and the agent can share the draft, so the agent sees my edits before it asks me to approve the plan. [CopilotKit’s guides](https://docs.copilotkit.ai/)
 
-**A2UI** is a protocol for describing an interface as data. An agent can describe a surface using components from a catalog, and the client renders it. For example, a service could send an incident-report form to a web app and a mobile app, each drawing it with its own widgets. Look at A2UI when the main problem is how an agent communicates a UI to different clients. Look at Maelstrom when the main problem is how to coordinate the views and actions inside your product. [How A2UI works](https://a2ui.org/concepts/overview/)
+**A2UI** addresses another decision a team might face after the incident. Say the same service needs to send an incident-report form to my laptop and a colleague’s phone. A2UI gives the service a protocol for describing the form using a catalog of components. Each client renders that description with its own widgets. That’s where I’d start if the hard part were getting one agent’s interface onto different clients. [How A2UI works](https://a2ui.org/concepts/overview/)
 
-## A quick way to decide
+## Would I put Maelstrom in this app?
 
-Pick a real request from one of your users. Sketch the screen they need for it. Then sketch what they need for the *next* request. If the same arrangement works for both, a filter, a saved view, or a tool result may be enough. If the same familiar components need to come together in a different arrangement, you have a good first Maelstrom experiment.
+I’d sketch the screen I need when I suspect the deployment. Then I’d sketch the screen I need after I see 10:04. If all I changed in the second sketch was a date filter, I’d build a good filter. If I need the timeline wide enough to read individual errors and the release list still within sight, I’d try Maelstrom on that one page. The [React starter](https://github.com/maelstrom-co/react-starter#run) lets you try the same idea on a smaller scale with tasks and notes.
 
-The [React starter](https://github.com/maelstrom-co/react-starter#run) lets you try that smaller experiment with tasks and notes.
+I thought I wanted to know which release broke checkout. Now I want to know what happened four minutes earlier, and I’d like to keep looking at Tuesday while I ask.

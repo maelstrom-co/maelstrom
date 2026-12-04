@@ -944,7 +944,7 @@ test('the same production article becomes playable on reload after independent r
       expect(spoken).toBe(text);
       expect(deliveries).toEqual([
         '[conversationally]',
-        '[explaining clearly]',
+        slug === 'where-maelstrom-fits' ? '[curious]' : '[explaining clearly]',
         slug === 'hello-maelstrom' ? '[curious]' : '[warmly]',
       ]);
     }
