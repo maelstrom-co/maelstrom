@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
+import type { Result } from '@maelstrom-co/protocol';
 import { err, isErr, isOk, ok } from '@maelstrom-co/protocol';
 
 import { buildGridResponse } from '../__test-helpers__/fixtures.js';
@@ -13,7 +14,12 @@ import type { PlannerCandidate } from './candidate.js';
 import type { Instrument } from './instrument.js';
 import { named } from './instrument.js';
 import { pipeline } from './pipeline.js';
-import type { PlanningInput, Stage, StageContext } from './stage.js';
+import type {
+  PlanningInput,
+  Stage,
+  StageContext,
+  StageError,
+} from './stage.js';
 import { deferred } from './stage.js';
 
 const candidate = buildGridResponse();
@@ -74,6 +80,45 @@ describe('pipeline', () => {
 
     expect(isErr(result) && result.error).toBe(deferral);
     expect(laterCalls).toBe(0);
+  });
+
+  test('a named stage deferring with only a code propagates its name as the source', async () => {
+    const select = named(
+      'select',
+      async (_input: PlanningInput): Promise<Result<string, StageError>> =>
+        err(deferred({ code: 'target_not_visible', detail: { k: 1 } })),
+    );
+    const second: Stage<string, PlannerCandidate> = async () => ok(candidate);
+
+    const result = await pipeline(select, second)(
+      makePlanningInput(),
+      makeStageContext(),
+    );
+
+    expect(isErr(result) && result.error).toStrictEqual({
+      _tag: 'Deferred',
+      reason: 'target_not_visible',
+      source: 'select',
+      code: 'target_not_visible',
+      detail: { k: 1 },
+    });
+  });
+
+  test('a stage deferral that already names its source keeps it', async () => {
+    const deferral = deferred({ source: 'jevActions', code: 'binding_failed' });
+    const select = named(
+      'select',
+      async (
+        _input: PlanningInput,
+      ): Promise<Result<PlannerCandidate, StageError>> => err(deferral),
+    );
+
+    const result = await pipeline(select)(
+      makePlanningInput(),
+      makeStageContext(),
+    );
+
+    expect(isErr(result) && result.error).toBe(deferral);
   });
 
   test('an EngineError stops the pipeline and is returned as-is', async () => {

@@ -24,7 +24,8 @@ export const STAGE_NAMES: readonly StageName[] = Object.values(STAGE_NAME);
 export type JevCaller = StageName | 'grader';
 
 /**
- * Defers from `stage` with reason `<stage>/<code>` and logs
+ * Defers from `stage` with `source: stage`, the given `code` and reason
+ * `<stage>/<code>`, and logs
  * `{ stage, reason, question }` at info, so the fallback log and the eval
  * can attribute every deferral to the stage and question that caused it.
  */
@@ -34,7 +35,7 @@ export function deferAt(
   code: string,
   question?: string,
 ): Result<never, Deferred> {
-  const reason = `${stage}/${code}`;
-  ctx.logger.info('jev.defer', { stage, reason, question });
-  return err(deferred(reason));
+  const deferral = deferred({ source: stage, code });
+  ctx.logger.info('jev.defer', { stage, reason: deferral.reason, question });
+  return err(deferral);
 }

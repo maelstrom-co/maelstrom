@@ -295,6 +295,8 @@ describe('recorded live replies', () => {
         expect(isErr(result) && result.error).toEqual({
           _tag: 'Deferred',
           reason: 'jevLayout/provider_refusal',
+          source: 'jevLayout',
+          code: 'provider_refusal',
         });
         expect(calls[0]?.outcome).toBe('provider_refusal');
         expect(calls[0]?.usage?.inputTokens).toBeGreaterThan(0);
@@ -669,6 +671,8 @@ describe('reply validation', () => {
       expect(isErr(result) && result.error).toEqual({
         _tag: 'Deferred',
         reason: 'jevSelect/provider_invalid_reply',
+        source: 'jevSelect',
+        code: 'provider_invalid_reply',
       });
       expect(recorded[0]?.outcome).toBe('provider_invalid_reply');
       expect(
@@ -692,6 +696,8 @@ describe('refusals', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevSelect/provider_refusal',
+      source: 'jevSelect',
+      code: 'provider_refusal',
     });
     expect(entries.find((entry) => entry.msg === 'jev.defer')?.data).toEqual({
       stage: 'jevSelect',
@@ -738,6 +744,8 @@ describe('refusals', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevSelect/provider_refusal',
+      source: 'jevSelect',
+      code: 'provider_refusal',
     });
     expect(recorded[0]?.outcome).toBe('provider_refusal');
     expect(recorded[0]?.usage).toEqual({ inputTokens: 11, outputTokens: 0 });
@@ -861,6 +869,8 @@ describe('createDecisionsClient', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevLayout/provider_timeout',
+      source: 'jevLayout',
+      code: 'provider_timeout',
     });
     expect(recorded[0]?.outcome).toBe('provider_timeout');
     expect(
@@ -913,6 +923,8 @@ describe('createDecisionsClient', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: `jevActions/${code}`,
+      source: 'jevActions',
+      code: code,
     });
     expect(recorded[0]?.outcome).toBe(code);
     expect(recorded[0]?.answers).toBe(undefined);
@@ -935,6 +947,8 @@ describe('createDecisionsClient', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevLayout/option_cap',
+      source: 'jevLayout',
+      code: 'option_cap',
     });
     expect(calls).toHaveLength(0);
     expect(recorded[0]?.outcome).toBe('option_cap');
@@ -1007,6 +1021,8 @@ describe('the key never leaks', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevSelect/provider_http',
+      source: 'jevSelect',
+      code: 'provider_http',
     });
     const captured = JSON.stringify({ result, entries, events, recorded });
     expect(captured).not.toContain(KEY);
