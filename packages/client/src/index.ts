@@ -138,6 +138,8 @@ export type {
   CloudReady,
   CloudAuthorization,
   CloudAdmissionErrorCode,
+  CloudRenewal,
+  CloudRenewalStatus,
 } from './lib/connection-manager/connectors/cloud-connector.js';
 export type {
   GetSessionToken,
