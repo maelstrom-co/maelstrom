@@ -387,6 +387,76 @@ describe('Provider Cloud admission', () => {
     expect(owner.callback).toHaveBeenCalledTimes(1);
   });
 
+  it('reports once per continuous refused Cloud selection despite error-driven fresh connectors', async () => {
+    const owner = await explicitIntent();
+    const disconnect = mock(async () => {});
+    const generic = createTestConnector({ disconnect });
+    const m = createMaelstrom({ vessels: [] });
+    const errors: Error[] = [];
+    const never = new Promise<void>(() => {});
+    const suspended = mock(() => {});
+    function Pending({ active }: { active: boolean }) {
+      if (active) {
+        suspended();
+        throw never;
+      }
+      return null;
+    }
+    function Application() {
+      const [selection, setSelection] = useState<
+        'generic' | 'cloud' | 'suspended'
+      >('generic');
+      const [, setError] = useState<Error>();
+      return (
+        <>
+          <button type="button" onClick={() => setSelection('cloud')}>
+            refuse
+          </button>
+          <button type="button" onClick={() => setSelection('generic')}>
+            commit
+          </button>
+          <button
+            type="button"
+            onClick={() => startTransition(() => setSelection('suspended'))}
+          >
+            suspend
+          </button>
+          <Suspense fallback={<p>pending</p>}>
+            <m.Provider
+              connector={selection === 'cloud' ? owner.connector() : generic}
+              onError={(error) => {
+                errors.push(error);
+                if (errors.length < 5) setError(error);
+              }}
+            >
+              <Status />
+              <Pending active={selection === 'suspended'} />
+            </m.Provider>
+          </Suspense>
+        </>
+      );
+    }
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const view = render(<Application />);
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    fireEvent.click(view.getByText('refuse'));
+    await waitFor(() => expect(errors).toHaveLength(1));
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    fireEvent.click(view.getByText('suspend'));
+    await waitFor(() => expect(suspended).toHaveBeenCalled());
+    fireEvent.click(view.getByText('refuse'));
+    expect(errors).toHaveLength(1);
+    fireEvent.click(view.getByText('commit'));
+    fireEvent.click(view.getByText('refuse'));
+    await waitFor(() => expect(errors).toHaveLength(2));
+    expect(disconnect).not.toHaveBeenCalled();
+  });
+
   it('rejects a Cloud swap without disposing the generic auto-ID owner', async () => {
     const owner = await explicitIntent();
     const disconnect = mock(async () => {});

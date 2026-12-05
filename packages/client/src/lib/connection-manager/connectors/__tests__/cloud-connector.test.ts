@@ -27,6 +27,7 @@ import {
 import FakeTimers from '@sinonjs/fake-timers';
 
 import {
+  connectorAttempt,
   CloudConnector,
   CloudAdmissionError,
   ConnectionManager,
@@ -2102,4 +2103,326 @@ describe('CloudConnector admission review regressions', () => {
       monotonic.mockRestore();
     }
   });
+});
+
+test('drops pushed history with a foreign inner session only', async () => {
+  const connector = await admit();
+  const events: unknown[] = [];
+  connector.onEvent((event) => events.push(event));
+  for (const [outer, session] of [
+    ['thread-1', 'foreign'],
+    ['foreign', 'thread-1'],
+    ['thread-1', 'thread-1'],
+  ] as const) {
+    emit(
+      AgentEventMessage({
+        sessionId: SessionId(outer),
+        event: {
+          type: 'history',
+          version: AGENT_WIRE_VERSION,
+          entry: {
+            kind: 'turn',
+            id: MessageId(session),
+            sessionId: SessionId(session),
+            timestamp: 1,
+            userIntent: 'hello',
+          },
+        },
+      }),
+    );
+  }
+  emit(
+    AgentEventMessage({
+      sessionId: SessionId('thread-1'),
+      event: {
+        type: 'message',
+        version: AGENT_WIRE_VERSION,
+        runId: RunId('run'),
+        turnId: 'turn',
+        delta: 'matched',
+      },
+    }),
+  );
+  expect(events).toMatchObject([
+    { type: 'history', entry: { sessionId: 'thread-1' } },
+    { type: 'message', delta: 'matched' },
+  ]);
+});
+
+test('retirement delivers old registrations once despite redial, excludes new and removed registrations', async () => {
+  const connector = await admit();
+  const delivered: string[] = [];
+  let next: Promise<void> | undefined;
+  let remove = () => {};
+  const removed = () => delivered.push('removed');
+  connector.subscribe(() => {
+    delivered.push('first');
+    next = connector.connect(SessionId('thread-1'));
+    remove();
+    connector.subscribe(removed);
+    connector.subscribe(() => delivered.push('new'));
+  });
+  connector.subscribe(() => delivered.push('second'));
+  remove = connector.subscribe(removed);
+  socket().emitClose(1006);
+  expect(delivered).toEqual(['first', 'second']);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await next;
+  expect(connector.ready?.connectionId).toBe('connection-2');
+});
+
+test('active observer retirement rejects A while B remains pending', async () => {
+  const connector = create();
+  let next: Promise<void> | undefined;
+  let once = false;
+  connector.subscribeAuthorization((state) => {
+    if (state.state !== 'active' || once) return;
+    once = true;
+    void connector.disconnect();
+    next = connector.connect(SessionId('thread-1'));
+  });
+  const manager = new ConnectionManager(connector, {
+    sessionId: SessionId('thread-1'),
+    maxRetries: 1,
+  });
+  const first = manager.connect().catch((error: unknown) => error);
+  socket().emitOpen();
+  socket().emitJson(ready());
+  expect(await first).toMatchObject({
+    message: 'Cloud connection disconnected.',
+  });
+  expect(manager.store.state.connectionStatus).not.toBe('connected');
+  expect(connector.ready).toBeNull();
+  let nextSettled = false;
+  void next?.then(() => {
+    nextSettled = true;
+  });
+  await Promise.resolve();
+  expect(nextSettled).toBe(false);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await next;
+  expect(nextSettled).toBe(true);
+  await manager.dispose();
+});
+
+test.each([
+  [1, false],
+  [2, false],
+  [1, true],
+  [2, true],
+] as const)(
+  'queued retirement across %s manager awaits with B admitted=%s retains A ownership',
+  async (depth, admitted) => {
+    const connector = create();
+    const id = SessionId('thread-1');
+    let next: Promise<void> | undefined;
+    let once = false;
+    connector.subscribeAuthorization((state) => {
+      if (state.state !== 'active' || once) return;
+      once = true;
+      const retire = () => {
+        void connector.disconnect();
+        next = connector.connect(id);
+        if (admitted) {
+          socket().emitOpen();
+          socket().emitJson(ready({ connectionId: 'connection-2' }));
+        }
+      };
+      void Promise.resolve().then(() => {
+        if (depth === 1) retire();
+        else void Promise.resolve().then(retire);
+      });
+    });
+    const manager = new ConnectionManager(connector, {
+      sessionId: id,
+      maxRetries: 1,
+    });
+    const statuses: string[] = [];
+    manager.events.on('connection_status_changed', ({ status }) =>
+      statuses.push(status),
+    );
+    const first = manager.connect().catch((error: unknown) => error);
+    socket().emitOpen();
+    socket().emitJson(ready());
+    try {
+      expect(await first).toMatchObject({
+        message: 'Cloud connection disconnected.',
+      });
+      expect(statuses).not.toContain('connected');
+      expect(connector.ready?.connectionId ?? null).toBe(
+        admitted ? 'connection-2' : null,
+      );
+      if (admitted) {
+        await manager.connect();
+        expect(manager.store.state.connectionStatus).toBe('connected');
+      }
+    } finally {
+      socket().emitOpen();
+      socket().emitJson(ready({ connectionId: 'connection-2' }));
+      await next;
+      await manager.dispose();
+    }
+  },
+);
+
+test.each(
+  (['replacement', 'reconnect', 'half-open'] as const).flatMap((path) =>
+    ([0, 1, 2] as const).flatMap((depth) =>
+      [false, true].map((admitted) => ({ path, depth, admitted })),
+    ),
+  ),
+)(
+  '$path handoff observes retirement at depth $depth without disconnecting B (admitted=$admitted)',
+  async ({ path, depth, admitted }) => {
+    let connector = create();
+    const id = SessionId('thread-1');
+    const manager = new ConnectionManager(connector, {
+      sessionId: id,
+      maxRetries: 1,
+      initialDelayMs: 10,
+      maxDelayMs: 10,
+      circuitBreakerTimeoutMs: 20,
+    });
+    let next: Promise<void> | undefined;
+    try {
+      const initial = manager.connect().catch((error: unknown) => error);
+      if (path === 'half-open') {
+        socket().emitClose(1013);
+        await initial;
+        await clock.tickAsync(21);
+      } else {
+        socket().emitOpen();
+        socket().emitJson(ready());
+        await initial;
+        if (path === 'replacement') {
+          connector = create();
+          manager.setConnector(connector);
+          await clock.tickAsync(0);
+        } else {
+          socket().emitJson(authorization('paused', 'authority_stale'));
+          socket().emitClose(1006);
+          await clock.tickAsync(11);
+        }
+      }
+      const statuses: string[] = [];
+      manager.events.on('connection_status_changed', ({ status }) =>
+        statuses.push(status),
+      );
+      let once = false;
+      connector.subscribeAuthorization((state) => {
+        if (state.state !== 'active' || once) return;
+        once = true;
+        const retire = () => {
+          void connector.disconnect();
+          next = connector.connect(id);
+          if (admitted) {
+            socket().emitOpen();
+            socket().emitJson(ready({ connectionId: 'connection-2' }));
+          }
+        };
+        if (depth === 0) retire();
+        else
+          void Promise.resolve().then(() => {
+            if (depth === 1) retire();
+            else void Promise.resolve().then(retire);
+          });
+      });
+      socket().emitOpen();
+      socket().emitJson(ready());
+      await clock.tickAsync(0);
+      expect(statuses).not.toContain('connected');
+      expect(manager.store.state.connectionStatus).not.toBe('connected');
+      expect(connector.ready?.connectionId ?? null).toBe(
+        admitted ? 'connection-2' : null,
+      );
+      if (!admitted) {
+        let settled = false;
+        void next?.then(() => {
+          settled = true;
+        });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        socket().emitOpen();
+        socket().emitJson(ready({ connectionId: 'connection-2' }));
+      }
+      await next;
+      expect(connector.ready?.connectionId).toBe('connection-2');
+    } finally {
+      await manager.dispose();
+    }
+  },
+);
+
+test('B pre-admission failure reaches only its handle and surviving live registrations once', async () => {
+  const connector = await admit();
+  const a = connector[connectorAttempt](SessionId('thread-1'));
+  await connector.disconnect();
+  const b = connector[connectorAttempt](SessionId('thread-1'));
+  const outcome = b.ready.catch((error: unknown) => error);
+  let settled = false;
+  void outcome.then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  const retiredA: unknown[] = [];
+  a.subscribe((event) => retiredA.push(event));
+  const events: unknown[] = [];
+  const live: unknown[] = [];
+  b.subscribe((event) => events.push(event));
+  connector.subscribe((event) => live.push(event));
+  expect(events).toHaveLength(0);
+  expect(live).toHaveLength(0);
+  socket().emitClose(1013);
+  expect(await outcome).toBeInstanceOf(CloudAdmissionError);
+  expect(events).toMatchObject([
+    { type: 'disconnected', error: { code: 'temporary_failure' } },
+  ]);
+  expect(live).toEqual(events);
+  expect(retiredA).toMatchObject([
+    { type: 'disconnected', message: 'Cloud connection disconnected.' },
+  ]);
+  const c = connector[connectorAttempt](SessionId('thread-1'));
+  let readyC = false;
+  void c.ready.then(() => {
+    readyC = true;
+  });
+  await Promise.resolve();
+  expect(readyC).toBe(false);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-3' }));
+  await c.ready;
+  expect(readyC).toBe(true);
+  expect(events).toHaveLength(1);
+});
+
+test('attempt retirement preserves joined handles and removed registration identities', async () => {
+  const connector = await admit();
+  const a = connector[connectorAttempt](SessionId('thread-1'));
+  const join = connector[connectorAttempt](SessionId('thread-1'));
+  expect(a.ready).toBe(join.ready);
+  const delivered: string[] = [];
+  let remove = () => {};
+  const removed = () => delivered.push('removed');
+  a.subscribe(() => {
+    delivered.push('first');
+    remove();
+  });
+  remove = join.subscribe(removed);
+  join.subscribe(() => delivered.push('second'));
+  await connector.disconnect();
+  expect(delivered).toEqual(['first', 'second']);
+  const b = connector[connectorAttempt](SessionId('thread-1'));
+  const late: unknown[] = [];
+  a.subscribe((event) => late.push(event));
+  b.subscribe(() => delivered.push('B'));
+  expect(late).toHaveLength(1);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await b.ready;
+  await connector.disconnect();
+  expect(delivered).toEqual(['first', 'second', 'B']);
+  expect(late).toHaveLength(1);
 });

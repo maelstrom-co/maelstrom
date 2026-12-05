@@ -17,6 +17,9 @@ import {
 } from './connection-manager.types.js';
 import {
   ConnectorError,
+  connectorAttempt,
+  type AttemptConnector,
+  type ConnectorAttempt,
   type ConnectionStatus,
   type EngineConnector,
 } from './connector.types.js';
@@ -77,6 +80,7 @@ export class ConnectionManager {
   readonly #emitter = new TypedEmitter<ConnectionManagerEvents>();
   readonly events: EventSubscriber<ConnectionManagerEvents> = this.#emitter;
   #connector: EngineConnector;
+  #pendingRecovery: number | null = null;
   // Swaps and explicit connects retire earlier attempts, even on the same Connector.
   #connectorGeneration = 0;
   readonly #pendingDisconnects = new Map<EngineConnector, Promise<void>>();
@@ -227,6 +231,7 @@ export class ConnectionManager {
     const status = this.store.state.connectionStatus;
     // Read before the timeout is cleared below.
     const shouldRedial =
+      this.#pendingRecovery === this.#connectorGeneration ||
       status === 'connected' ||
       status === 'connecting' ||
       this.#sleepTimeoutId !== null ||
@@ -234,6 +239,7 @@ export class ConnectionManager {
       this.#pendingHalfOpenProbe;
     this.#connector = next;
     const generation = ++this.#connectorGeneration;
+    this.#pendingRecovery = shouldRedial ? generation : null;
     this.#cancelRetrySleep();
 
     this.#cleanupConnectorSubscription();
@@ -251,7 +257,8 @@ export class ConnectionManager {
       this.#reconnectTimeoutId = null;
     }
 
-    if (!shouldRedial) return;
+    if (!shouldRedial || this.store.state.circuitBreakerStatus === 'open')
+      return;
     if (this.#pendingHalfOpenProbe) {
       // Let synchronous observers finish; an explicit connect retires this transfer.
       queueMicrotask(() => this.#attemptHalfOpenProbe(next, generation));
@@ -323,14 +330,21 @@ export class ConnectionManager {
   async #connectConnector(
     connector: EngineConnector,
     generation: number,
-  ): Promise<boolean> {
+  ): Promise<ConnectorAttempt | false> {
     const pending = this.#pendingDisconnects.get(connector);
     if (pending) await pending;
     if (!this.#isCurrentConnector(connector, generation)) return false;
     this.#cleanupConnectorSubscription();
     if (!this.#isCurrentConnector(connector, generation)) return false;
-    await connector.connect(this.#sessionId);
-    return true;
+    const handle =
+      connectorAttempt in connector
+        ? (connector as AttemptConnector)[connectorAttempt](this.#sessionId)
+        : {
+            ready: connector.connect(this.#sessionId),
+            subscribe: connector.subscribe.bind(connector),
+          };
+    await handle.ready;
+    return handle;
   }
 
   async #connectWithRetries(): Promise<void> {
@@ -363,10 +377,15 @@ export class ConnectionManager {
 
       let handoffFailed = false;
       try {
-        if (!(await this.#connectConnector(connector, generation))) return;
+        const handle = await this.#connectConnector(connector, generation);
+        if (!handle) return;
         if (!this.#isCurrentConnector(connector, generation)) return; // superseded mid-dial
 
-        const completion = this.#completeConnection(connector, generation);
+        const completion = this.#completeConnection(
+          connector,
+          generation,
+          handle,
+        );
         if (
           !completion.connected &&
           this.#isCurrentConnector(connector, generation)
@@ -455,6 +474,7 @@ export class ConnectionManager {
   #completeConnection(
     connector: EngineConnector,
     generation: number,
+    handle: ConnectorAttempt,
   ): { connected: boolean; disconnectError: ConnectorError | null } {
     const completion: {
       connected: boolean;
@@ -466,11 +486,13 @@ export class ConnectionManager {
     const current = this.#setupConnectorSubscription(
       connector,
       generation,
+      handle,
       (error) => {
         completion.disconnectError = error;
       },
     );
     if (!current()) return completion;
+    this.#pendingRecovery = null;
     this.#setConnectionStatus('connected');
     if (!current()) return completion;
     this.store.setState((state) => ({
@@ -490,6 +512,7 @@ export class ConnectionManager {
   #setupConnectorSubscription(
     connector: EngineConnector,
     generation: number,
+    handle: ConnectorAttempt,
     onDisconnect: (error: ConnectorError) => void,
   ): () => boolean {
     this.#cleanupConnectorSubscription();
@@ -502,7 +525,7 @@ export class ConnectionManager {
     let disconnected = false;
     let unsubscribe: Unsubscribe;
     try {
-      unsubscribe = connector.subscribe((event) => {
+      unsubscribe = handle.subscribe((event) => {
         if (!current() || disconnected) return;
         if (event.type === 'error') {
           handoffError = event.error;
@@ -530,6 +553,22 @@ export class ConnectionManager {
             Date.now(),
           );
           return;
+        }
+        if (this.#pendingRecovery === generation) this.#pendingRecovery = null;
+        if (!event.clean && !this.#isIntentionalDisconnect) {
+          if (
+            this.store.state.connectionRetryCount >= this.#options.maxRetries
+          ) {
+            this.#openTerminalCircuit(
+              disconnectError,
+              connector,
+              generation,
+              Date.now(),
+              false,
+            );
+            return;
+          }
+          this.#pendingRecovery = generation;
         }
         this.#setConnectionStatus('disconnected');
         if (!current()) return;
@@ -570,6 +609,7 @@ export class ConnectionManager {
 
     const connector = this.#connector;
     const generation = this.#connectorGeneration;
+    this.#pendingRecovery = generation;
     const reconnectAttempt = this.store.state.connectionRetryCount + 1;
     if (reconnectAttempt > this.#options.maxRetries) {
       this.#setConnectionStatus('error');
@@ -591,6 +631,7 @@ export class ConnectionManager {
     const delay = this.#calculateBackoffDelay(reconnectAttempt);
 
     if (!this.#isCurrentConnector(connector, generation)) return;
+    this.#pendingRecovery = null;
     this.#reconnectTimeoutId = setTimeout(async () => {
       this.#reconnectTimeoutId = null;
       if (!this.#isCurrentConnector(connector, generation)) return;
@@ -610,10 +651,11 @@ export class ConnectionManager {
       // connector THIS attempt actually dialed must not be attributed to
       // whatever connector the field points at by the time it settles.
       try {
-        if (!(await this.#connectConnector(connector, generation))) return;
+        const handle = await this.#connectConnector(connector, generation);
+        if (!handle) return;
         if (!this.#isCurrentConnector(connector, generation)) return; // superseded mid-dial
 
-        this.#completeConnection(connector, generation);
+        this.#completeConnection(connector, generation, handle);
       } catch (error) {
         // Same supersession guard as the success branch: a failure from a
         // connector setConnector has already moved past must not schedule
@@ -688,6 +730,7 @@ export class ConnectionManager {
     connector: EngineConnector,
     generation: number,
     disconnectedAt?: number,
+    terminal = true,
   ): void {
     if (!this.#isCurrentConnector(connector, generation)) return;
     this.#clearTimeouts();
@@ -713,7 +756,7 @@ export class ConnectionManager {
         status: 'error',
         previousStatus,
       });
-    if (terminalHealthIsCurrent()) this.#publishCircuitOpen(true);
+    if (terminalHealthIsCurrent()) this.#publishCircuitOpen(terminal);
   }
 
   #setConnectionStatus(status: ConnectionStatus): void {
@@ -841,8 +884,8 @@ export class ConnectionManager {
     // belated settlement must not be attributed to whatever connector the
     // field points at by the time it lands.
     this.#connectConnector(connector, generation)
-      .then((connected) => {
-        if (!connected) return;
+      .then((handle) => {
+        if (!handle) return;
         // The probe outlives a dispose() that lands mid-flight: the guard at
         // the top of this method only covers the synchronous entry. Without
         // this, a late success re-subscribes to the connector and arms a
@@ -851,7 +894,7 @@ export class ConnectionManager {
         if (this.#isDisposed) return;
         if (!this.#isCurrentConnector(connector, generation)) return; // superseded mid-dial
 
-        this.#completeConnection(connector, generation);
+        this.#completeConnection(connector, generation, handle);
       })
       .catch((error: unknown) => {
         // Same reason as the success path: a late failure would otherwise
@@ -893,6 +936,7 @@ export class ConnectionManager {
   }
 
   #clearTimeouts(): void {
+    this.#pendingRecovery = null;
     this.#pendingHalfOpenProbe = false;
     this.#cancelRetrySleep();
     if (this.#reconnectTimeoutId) {

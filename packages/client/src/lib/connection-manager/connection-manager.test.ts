@@ -85,6 +85,149 @@ describe('ConnectionManager terminal connect failures', () => {
     clock.uninstall();
   });
 
+  it.each(
+    (['live', 'replay'] as const).flatMap((kind) =>
+      (['store', 'event'] as const).map((observer) => ({ kind, observer })),
+    ),
+  )(
+    'transfers $kind unclean recovery before disconnected $observer observers',
+    async ({ kind, observer }) => {
+      const first = createMockConnector();
+      const second = createMockConnector();
+      const third = createMockConnector();
+      const close = {
+        type: 'disconnected',
+        clean: false,
+        message: 'lost',
+      } as const;
+      for (const connector of [first, second]) {
+        if (kind === 'live' && connector === first) continue;
+        connector.subscribe = (handler) => {
+          handler(close);
+          return () => {};
+        };
+      }
+      manager = new ConnectionManager(first, {
+        sessionId: SessionId('reentry'),
+        maxRetries: 3,
+      });
+      let swaps = 0;
+      let armed = false;
+      const swap = () => {
+        if (manager.store.state.connectionStatus === 'connecting') armed = true;
+        if (
+          armed &&
+          manager.store.state.connectionStatus === 'disconnected' &&
+          swaps < 2
+        )
+          manager.setConnector(++swaps === 1 ? second : third);
+      };
+      if (observer === 'store') manager.store.subscribe(swap);
+      else manager.events.on('connection_status_changed', swap);
+      await manager.connect();
+      if (kind === 'live') first.triggerEvent(close);
+      await flushMicrotasks();
+      expect(swaps).toBe(2);
+      expect(manager.store.state.connectionStatus).toBe('connected');
+      await clock.tickAsync(10_000);
+      for (const connector of [first, second, third])
+        expect(connector.connect).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('ignores a legacy connectAttempt helper without explicit capability opt-in', async () => {
+    const connector = createMockConnector();
+    const helper = mock(() => {
+      throw new Error('Unrelated helper');
+    });
+    Object.assign(connector, { connectAttempt: helper });
+    manager = new ConnectionManager(connector, {
+      sessionId: SessionId('legacy'),
+    });
+    await manager.connect();
+    expect(manager.store.state.connectionStatus).toBe('connected');
+    expect(helper).not.toHaveBeenCalled();
+  });
+
+  it.each(['retry', 'cancel'] as const)(
+    'owns exactly one replay recovery (%s)',
+    async (mode) => {
+      const connector = createMockConnector();
+      let first = true;
+      connector.subscribe = (handler) => {
+        if (first) {
+          first = false;
+          handler({ type: 'disconnected', clean: false, message: 'lost' });
+        }
+        return () => {};
+      };
+      manager = new ConnectionManager(connector, {
+        sessionId: SessionId('one'),
+        initialDelayMs: 10,
+        maxDelayMs: 10,
+      });
+      manager.events.on('connection_status_changed', ({ status }) => {
+        if (status === 'disconnected' && mode === 'cancel')
+          void manager.disconnect();
+      });
+      await manager.connect().catch(() => {});
+      await clock.tickAsync(100);
+      expect(connector.connect).toHaveBeenCalledTimes(
+        mode === 'cancel' ? 1 : 2,
+      );
+      expect(manager.store.state.connectionStatus).toBe(
+        mode === 'cancel' ? 'disconnected' : 'connected',
+      );
+    },
+  );
+
+  it.each(['store', 'event'] as const)(
+    'commits exhausted half-open retirement before %s replacement',
+    async (observer) => {
+      const first = createMockConnector();
+      const next = createMockConnector();
+      first.connect = mock()
+        .mockRejectedValueOnce(new Error('initial'))
+        .mockResolvedValue(undefined);
+      first.subscribe = (handler) => {
+        handler({
+          type: 'disconnected',
+          clean: false,
+          message: 'probe closed',
+        });
+        return () => {};
+      };
+      manager = new ConnectionManager(first, {
+        sessionId: SessionId('exhausted'),
+        maxRetries: 1,
+        circuitBreakerTimeoutMs: 10,
+      });
+      await manager.connect().catch(() => {});
+      let snapshot: unknown;
+      const swap = () => {
+        if (
+          manager.store.state.connectionStatus !== 'error' ||
+          manager.store.state.lastDisconnectedAt === null
+        )
+          return;
+        snapshot = manager.store.state;
+        manager.setConnector(next);
+      };
+      if (observer === 'store') manager.store.subscribe(swap);
+      else manager.events.on('connection_status_changed', swap);
+      await clock.tickAsync(10);
+      expect(snapshot).toMatchObject({
+        circuitBreakerStatus: 'open',
+        connectionStatus: 'error',
+        lastDisconnectedAt: 10,
+      });
+      expect(next.connect).not.toHaveBeenCalled();
+      await clock.tickAsync(10);
+      expect(next.connect).toHaveBeenCalledTimes(1);
+      expect(manager.store.state.connectionStatus).toBe('connected');
+    },
+  );
+
   it.each(['dial failure', 'synchronous subscription error'] as const)(
     'redials a replacement during %s backoff and settles retired sleep on disconnect',
     async (failure) => {

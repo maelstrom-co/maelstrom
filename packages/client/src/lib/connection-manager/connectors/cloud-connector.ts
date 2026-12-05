@@ -22,6 +22,8 @@ import type { Unsubscribe } from '../../types.js';
 import { RequestCorrelator } from '../../utils/request-correlator.js';
 import {
   ConnectorError,
+  connectorAttempt,
+  type ConnectorAttempt,
   WireEngineError,
   type ConnectorEvent,
   type AcknowledgedAssistantConnector,
@@ -128,6 +130,8 @@ export class CloudAdmissionError extends ConnectorError {
 }
 
 type Attempt = {
+  retirement: ConnectorEvent | null;
+  handlers: Set<(event: ConnectorEvent) => void>;
   socket: WebSocket | null;
   promise: Promise<void>;
   resolve: () => void;
@@ -169,6 +173,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   #expired = false;
   #denied = false;
   #terminal: ConnectorError | null = null;
+  #retiring = 0;
   #lastDisconnect: Extract<ConnectorEvent, { type: 'disconnected' }> | null =
     null;
   #handlers = new Set<(event: ConnectorEvent) => void>();
@@ -232,20 +237,27 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Replays only a current transport disconnect across the readiness/subscription handoff gap. */
   subscribe(handler: (event: ConnectorEvent) => void): Unsubscribe {
-    this.#handlers.add(handler);
-    if (this.#lastDisconnect) notify(new Set([handler]), this.#lastDisconnect);
+    const registration = (event: ConnectorEvent) => handler(event);
+    this.#handlers.add(registration);
+    if (this.#lastDisconnect && this.#retiring === 0)
+      notify(new Set([registration]), this.#lastDisconnect);
     return () => {
-      this.#handlers.delete(handler);
+      this.#handlers.delete(registration);
     };
   }
   /** Joins only this exact session's pending/admitted connection; never acquires new authority. */
   connect(sessionId: SessionId): Promise<void> {
-    if (sessionId !== this.#token.sessionId)
-      return Promise.reject(new CloudAdmissionError('invalid_request'));
-    const unusable = this.#authorityError();
-    if (unusable) return Promise.reject(unusable);
-    if (this.#terminal) return Promise.reject(this.#terminal);
-    if (this.#attempt) return this.#attempt.promise;
+    return this[connectorAttempt](sessionId).ready;
+  }
+  /** Captures one dial; its retirement remains observable after replacement admission. */
+  [connectorAttempt](sessionId: SessionId): ConnectorAttempt {
+    const invalid =
+      sessionId !== this.#token.sessionId
+        ? new CloudAdmissionError('invalid_request')
+        : (this.#authorityError() ?? this.#terminal);
+    if (invalid)
+      return { ready: Promise.reject(invalid), subscribe: () => () => {} };
+    if (this.#attempt) return this.#attemptHandle(this.#attempt);
     let resolve!: () => void;
     let reject!: (error: Error) => void;
     const promise = new Promise<void>((done, fail) => {
@@ -253,6 +265,8 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       reject = fail;
     });
     const attempt: Attempt = {
+      retirement: null,
+      handlers: new Set(),
       socket: null,
       promise,
       resolve,
@@ -306,7 +320,21 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
             }),
         );
     }
-    return promise;
+    return this.#attemptHandle(attempt);
+  }
+  #attemptHandle(attempt: Attempt): ConnectorAttempt {
+    return {
+      ready: attempt.promise,
+      subscribe: (handler) => {
+        const registration = (event: ConnectorEvent) => handler(event);
+        attempt.handlers.add(registration);
+        if (attempt.retirement)
+          notify(new Set([registration]), attempt.retirement);
+        return () => {
+          attempt.handlers.delete(registration);
+        };
+      },
+    };
   }
   /** Retires local ownership and pending admission; this is not remote termination/vacancy evidence. */
   async disconnect(): Promise<void> {
@@ -571,7 +599,11 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         return;
       }
       case 'engine.agent.event':
-        if (envelope.sessionId === this.#token.sessionId)
+        if (
+          envelope.sessionId === this.#token.sessionId &&
+          (envelope.event.type !== 'history' ||
+            envelope.event.entry.sessionId === this.#token.sessionId)
+        )
           notify(this.#agentHandlers, envelope.event, () =>
             this.#deliverable(attempt),
           );
@@ -811,8 +843,8 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       attempt.admitted = true;
       if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
       attempt.bootstrapTimer = null;
-      attempt.resolve();
       this.#setAuthorization({ state: 'active', reason: 'valid' });
+      if (this.#current(attempt)) attempt.resolve();
     } catch {
       if (!this.#current(attempt)) return;
       const authorityError = this.#authorityError();
@@ -830,6 +862,18 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   #fail(attempt: Attempt, error: ConnectorError, clean = false): void {
     if (!this.#current(attempt)) return;
+    this.#retiring++;
+    const registrations = [...this.#handlers];
+    const attemptRegistrations = [...attempt.handlers];
+    const event = Object.freeze({
+      type: 'disconnected' as const,
+      clean,
+      message: error.message,
+      error,
+      retryable: error.retryable !== false && !this.#expired && !this.#denied,
+    });
+    attempt.retirement = event;
+    this.#lastDisconnect = event;
     this.#attempt = null;
     this.#ready = null;
     if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
@@ -846,21 +890,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     } catch {
       /* Native close errors carry no authority evidence. */
     }
-    if (attempt.admitted) {
-      const event = Object.freeze({
-        type: 'disconnected' as const,
-        clean,
-        message: error.message,
-        error,
-        retryable: error.retryable !== false && !this.#expired && !this.#denied,
-      });
-      this.#lastDisconnect = event;
-      notify(
-        this.#handlers,
-        event,
-        () => this.#lastDisconnect === event && this.#attempt === null,
-      );
+    for (const registration of registrations) {
+      if (this.#handlers.has(registration))
+        notify(new Set([registration]), event);
     }
+    for (const registration of attemptRegistrations) {
+      if (attempt.handlers.has(registration))
+        notify(new Set([registration]), event);
+    }
+    this.#retiring--;
   }
 }
 
