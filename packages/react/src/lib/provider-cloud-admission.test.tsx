@@ -31,6 +31,7 @@ import {
   VariantName,
   VesselId,
 } from '@maelstrom-co/protocol';
+import FakeTimers from '@sinonjs/fake-timers';
 import {
   act,
   cleanup,
@@ -43,6 +44,7 @@ import {
   StrictMode,
   Suspense,
   startTransition,
+  useEffect,
   useRef,
   useState,
 } from 'react';
@@ -369,6 +371,10 @@ describe('Provider Cloud admission', () => {
         view.rerender(tree());
         window.dispatchEvent(new window.Event('pageshow'));
       });
+      expect(connector.ready).toMatchObject({
+        expiresAt: 550_000,
+        bindingRevision: 2,
+      });
       expect(observed).toBe(context);
       expect(observed!.orchestrator).toBe(orchestrator);
       expect(orchestrator.chartManager).toBe(chart);
@@ -436,6 +442,103 @@ describe('Provider Cloud admission', () => {
       time.mockRestore();
     }
   });
+  it('clears only admission failure after automatic recovery and genuine remount without another token intent', async () => {
+    const clock = FakeTimers.install({
+      toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'],
+    });
+    const owner = await explicitIntent();
+    const m = createMaelstrom({ vessels: [] });
+    const connector = owner.connector();
+    function AdmissionStatus({ clearError }: { clearError: () => void }) {
+      const status = m.useMaelstrom((state) => state.connectionStatus);
+      useEffect(() => {
+        if (status === 'connected') clearError();
+      }, [status, clearError]);
+      return <span>{status}</span>;
+    }
+    function Application() {
+      const [visible, setVisible] = useState(true);
+      const [preparationFailure, setPreparationFailure] = useState<
+        string | null
+      >(null);
+      const [admissionFailure, setAdmissionFailure] = useState<string | null>(
+        null,
+      );
+      return (
+        <>
+          <button type="button" onClick={() => setVisible((value) => !value)}>
+            Toggle view
+          </button>
+          <button
+            type="button"
+            onClick={() => setPreparationFailure('Preparation failure')}
+          >
+            Fail separate preparation
+          </button>
+          {preparationFailure && <p>{preparationFailure}</p>}
+          {admissionFailure && <p>{admissionFailure}</p>}
+          {visible && (
+            <m.Provider
+              connector={connector}
+              sessionId={owner.sessionId}
+              onError={() =>
+                setAdmissionFailure('Session admission unavailable.')
+              }
+            >
+              <AdmissionStatus clearError={() => setAdmissionFailure(null)} />
+            </m.Provider>
+          )}
+        </>
+      );
+    }
+    try {
+      const view = render(<Application />);
+      await act(async () => {
+        await clock.tickAsync(50_000);
+      });
+      expect(AdmissionSocket.instances).toHaveLength(5);
+      expect(view.getByText('Session admission unavailable.')).toBeDefined();
+      expect(view.getByText('error')).toBeDefined();
+      // Stop immediately when the half-open probe has a socket, before its deadline.
+      while (AdmissionSocket.instances.length === 5) {
+        await act(async () => {
+          await clock.tickAsync(1_000);
+        });
+      }
+      fireEvent.click(view.getByText('Fail separate preparation'));
+      await act(async () => {
+        lastSocket().open();
+        lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+      });
+      expect(view.queryByText('Session admission unavailable.')).toBeNull();
+      expect(view.getByText('Preparation failure')).toBeDefined();
+      expect(view.getByText('connected')).toBeDefined();
+      expect(owner.callback).toHaveBeenCalledTimes(1);
+      fireEvent.click(view.getByText('Toggle view'));
+      await act(async () => {});
+      expect(view.queryByText('connected')).toBeNull();
+      fireEvent.click(view.getByText('Toggle view'));
+      await act(async () => {});
+      expect(AdmissionSocket.instances).toHaveLength(7);
+      await act(async () => {
+        lastSocket().open();
+        lastSocket().receive(
+          ready(owner.sessionId, owner.authority.expiresAt, 'connection-2'),
+        );
+      });
+      expect(view.getByText('connected')).toBeDefined();
+      expect(view.getByText('Preparation failure')).toBeDefined();
+      expect(view.queryByText('Session admission unavailable.')).toBeNull();
+      expect(owner.callback).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      await act(async () => {
+        await connector.disconnect();
+      });
+      clock.uninstall();
+    }
+  });
+
   it('lets an explicit action display synchronous preparation failure without calling the backend', async () => {
     const callback = mock(async () => ({
       sessionId: '',
@@ -488,13 +591,23 @@ describe('Provider Cloud admission', () => {
       token: 'A'.repeat(43),
       expiresAt: Date.now() + 300_000,
     }));
-    function Application({ projectId }: { projectId?: string }) {
+    function Application({
+      projectId,
+      runtimeUrl = 'ws://127.0.0.1/connect',
+    }: {
+      projectId?: string;
+      runtimeUrl?: string;
+    }) {
       const prepared = useRef<ReturnType<typeof prepareSessionToken> | null>(
         null,
       );
+      const preparing = useRef(false);
+      const [connected, setConnected] = useState(false);
       const [failure, setFailure] = useState<string | null>(null);
       async function createExplicitly() {
-        if (prepared.current) return;
+        if (connected || preparing.current) return;
+        preparing.current = true;
+        setFailure(null);
         try {
           if (
             typeof projectId !== 'string' ||
@@ -502,24 +615,29 @@ describe('Provider Cloud admission', () => {
             projectId.length > 256
           )
             throw new Error('Public Cloud project configuration is required.');
-          const intent = prepareSessionToken(
-            { operation: 'create', sessionId: 'caller-session' },
-            callback,
-          );
+          const intent =
+            prepared.current ??
+            prepareSessionToken(
+              { operation: 'create', sessionId: 'caller-session' },
+              callback,
+            );
           prepared.current = intent;
           const authority = await intent;
           connectors.push(
             new CloudConnector({
-              url: 'ws://127.0.0.1/connect',
+              url: runtimeUrl,
               projectId,
               sessionId: 'caller-session',
               sessionToken: authority,
             }),
           );
+          setConnected(true);
         } catch {
           setFailure(
             'Explicit session creation did not produce usable authority.',
           );
+        } finally {
+          preparing.current = false;
         }
       }
       return (
@@ -527,6 +645,7 @@ describe('Provider Cloud admission', () => {
           <button type="button" onClick={createExplicitly}>
             Create native session
           </button>
+          {connected && <p role="status">prepared</p>}
           {failure && <p role="alert">{failure}</p>}
         </>
       );
@@ -539,6 +658,24 @@ describe('Provider Cloud admission', () => {
       ),
     );
     expect(callback).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    view.rerender(
+      <Application
+        projectId="project-1"
+        runtimeUrl="ws://127.0.0.1/connect?invalid=query"
+      />,
+    );
+    fireEvent.click(view.getByText('Create native session'));
+    await waitFor(() => expect(callback).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.getByRole('alert')).toBeDefined());
+    view.rerender(<Application projectId="project-1" />);
+    fireEvent.click(view.getByText('Create native session'));
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('prepared'),
+    );
+    expect(view.queryByRole('alert')).toBeNull();
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(connectors).toHaveLength(1);
     expect(AdmissionSocket.instances).toHaveLength(0);
   });
 
@@ -558,6 +695,76 @@ describe('Provider Cloud admission', () => {
     expect(view.queryByText('admission owner')).toBeNull();
     expect(AdmissionSocket.instances).toHaveLength(0);
     expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports once per continuous refused Cloud selection despite error-driven fresh connectors', async () => {
+    const owner = await explicitIntent();
+    const disconnect = mock(async () => {});
+    const generic = createTestConnector({ disconnect });
+    const m = createMaelstrom({ vessels: [] });
+    const errors: Error[] = [];
+    const never = new Promise<void>(() => {});
+    const suspended = mock(() => {});
+    function Pending({ active }: { active: boolean }) {
+      if (active) {
+        suspended();
+        throw never;
+      }
+      return null;
+    }
+    function Application() {
+      const [selection, setSelection] = useState<
+        'generic' | 'cloud' | 'suspended'
+      >('generic');
+      const [, setError] = useState<Error>();
+      return (
+        <>
+          <button type="button" onClick={() => setSelection('cloud')}>
+            refuse
+          </button>
+          <button type="button" onClick={() => setSelection('generic')}>
+            commit
+          </button>
+          <button
+            type="button"
+            onClick={() => startTransition(() => setSelection('suspended'))}
+          >
+            suspend
+          </button>
+          <Suspense fallback={<p>pending</p>}>
+            <m.Provider
+              connector={selection === 'cloud' ? owner.connector() : generic}
+              onError={(error) => {
+                errors.push(error);
+                if (errors.length < 5) setError(error);
+              }}
+            >
+              <Status />
+              <Pending active={selection === 'suspended'} />
+            </m.Provider>
+          </Suspense>
+        </>
+      );
+    }
+    function Status() {
+      return <output>{m.useMaelstrom().connectionStatus}</output>;
+    }
+    const view = render(<Application />);
+    await waitFor(() =>
+      expect(view.getByRole('status').textContent).toBe('connected'),
+    );
+    fireEvent.click(view.getByText('refuse'));
+    await waitFor(() => expect(errors).toHaveLength(1));
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(AdmissionSocket.instances).toHaveLength(0);
+    fireEvent.click(view.getByText('suspend'));
+    await waitFor(() => expect(suspended).toHaveBeenCalled());
+    fireEvent.click(view.getByText('refuse'));
+    expect(errors).toHaveLength(1);
+    fireEvent.click(view.getByText('commit'));
+    fireEvent.click(view.getByText('refuse'));
+    await waitFor(() => expect(errors).toHaveLength(2));
+    expect(disconnect).not.toHaveBeenCalled();
   });
 
   it('rejects a Cloud swap without disposing the generic auto-ID owner', async () => {
@@ -1018,6 +1225,7 @@ describe('Provider Cloud admission', () => {
       lastSocket().open();
       lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
     });
+    expect(connector.ready?.connectionId).toBe('connection-1');
     const sent = lastSocket().sent.length;
     const now = spyOn(Date, 'now').mockReturnValue(owner.authority.expiresAt);
     try {

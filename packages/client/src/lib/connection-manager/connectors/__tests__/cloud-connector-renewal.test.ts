@@ -116,7 +116,35 @@ async function firstReplacement(
   return { connector, getSessionToken, handle, ws };
 }
 
-test('same-function disconnect re-registration receives the committed receipt only once', async () => {
+test('active admission observers can read history before a waiting renewal binds', async () => {
+  const connector = create();
+  const callback = mock(async () => candidate());
+  const renewal = connector.startRenewal(callback);
+  let history: Promise<readonly unknown[]> | undefined;
+  connector.subscribeAuthorization((status) => {
+    if (status.state !== 'active') return;
+    expect(renewal.status.state).toBe('waiting');
+    history = connector.getHistory(SessionId('thread-1'));
+  });
+  const ws = await admit(connector);
+  const request = ws.sent
+    .map((raw) => JSON.parse(raw as string))
+    .find((frame) => frame.type === 'client.history.get');
+  expect(request).toBeDefined();
+  ws.emitJson(
+    HistoryResponseMessage({ requestId: MessageId(request.id), entries: [] }),
+  );
+  expect(await history).toEqual([]);
+  expect(renewal.status.state).toBe('scheduled');
+  expect(callback).not.toHaveBeenCalled();
+  await clock.tickAsync(240_000);
+  for (let i = 0; i < 100 && ws.sent.length < 3; i++) await Bun.sleep(1);
+  expect(callback).toHaveBeenCalledTimes(1);
+  expect(ws.sent).toHaveLength(3);
+  expect(renewal.status.state).toBe('pending');
+});
+
+test('same-function disconnect re-registration during retirement waits for explicit later replay', async () => {
   const { connector, ws } = await firstReplacement();
   const handler = mock();
   let unsubscribe = connector.subscribe(handler);
@@ -128,9 +156,12 @@ test('same-function disconnect re-registration receives the committed receipt on
     replayedDuringAuthorization = handler.mock.calls.length;
   });
   ws.emitClose(4403);
-  expect(replayedDuringAuthorization).toBe(1);
-  expect(handler).toHaveBeenCalledTimes(1);
-  expect(handler.mock.calls[0]?.[0]).toMatchObject({
+  expect(replayedDuringAuthorization).toBe(0);
+  expect(handler).not.toHaveBeenCalled();
+  const replay = mock();
+  connector.subscribe(replay);
+  expect(replay).toHaveBeenCalledTimes(1);
+  expect(replay.mock.calls[0]?.[0]).toMatchObject({
     type: 'disconnected',
     retryable: false,
   });
@@ -142,7 +173,7 @@ test('same-function disconnect re-registration receives the committed receipt on
   unsubscribe();
 });
 
-test('same active disconnect function replay replaces its pending captured registration', async () => {
+test('same-function registration during retirement does not replace the original registration', async () => {
   const { connector, ws } = await firstReplacement();
   const handler = mock();
   const unchanged = mock();
@@ -155,13 +186,13 @@ test('same active disconnect function replay replaces its pending captured regis
     replayedDuringAuthorization = handler.mock.calls.length;
   });
   ws.emitClose(4403);
-  expect(replayedDuringAuthorization).toBe(1);
+  expect(replayedDuringAuthorization).toBe(0);
   expect(handler).toHaveBeenCalledTimes(1);
   expect(unchanged).toHaveBeenCalledTimes(1);
   expect(handler.mock.calls[0]?.[0]).toBe(unchanged.mock.calls[0]?.[0]);
 });
 
-test('disconnect registration preserves deduplication, unsubscription and explicit receipt replay', async () => {
+test('disconnect registrations are independent and preserve unsubscription and explicit receipt replay', async () => {
   const { connector, ws } = await firstReplacement();
   const repeated = mock();
   const removed = mock();
@@ -172,7 +203,7 @@ test('disconnect registration preserves deduplication, unsubscription and explic
   connector.subscribe(retained);
   remove();
   ws.emitClose(1013);
-  expect(repeated).toHaveBeenCalledTimes(1);
+  expect(repeated).toHaveBeenCalledTimes(2);
   expect(removed).not.toHaveBeenCalled();
   expect(retained).toHaveBeenCalledTimes(1);
   unsubscribe();
@@ -181,14 +212,14 @@ test('disconnect registration preserves deduplication, unsubscription and explic
   expect(late).toHaveBeenCalledTimes(1);
   const next = await admit(connector, { connectionId: 'connection-2' });
   next.emitClose(1013);
-  expect(repeated).toHaveBeenCalledTimes(1);
+  expect(repeated).toHaveBeenCalledTimes(3);
   expect(removed).not.toHaveBeenCalled();
   expect(retained).toHaveBeenCalledTimes(2);
   expect(late).toHaveBeenCalledTimes(2);
   connector.subscribe(repeated);
-  expect(repeated).toHaveBeenCalledTimes(2);
+  expect(repeated).toHaveBeenCalledTimes(4);
   connector.subscribe(repeated);
-  expect(repeated).toHaveBeenCalledTimes(3);
+  expect(repeated).toHaveBeenCalledTimes(5);
 });
 
 test('terminal replacement failure is committed before a stopped observer reconnects', async () => {
@@ -227,6 +258,10 @@ test('terminal replacement failure is committed before a stopped observer reconn
         type: 'disconnected',
         clean: false,
         message: 'Invalid session admission.',
+        error: expect.objectContaining({
+          code: 'invalid_request',
+          retryable: false,
+        }),
         retryable: false,
       },
     ],
@@ -363,11 +398,14 @@ test('native denial commits event and authority state before authorization and s
     state: 'denied',
     reason: 'denied',
   });
-  expect(replayedDuringAuthorization).toBe(1);
+  expect(replayedDuringAuthorization).toBe(0);
   expect(renewalDuringAuthorization).toBe('stopped');
   expect(existing).toHaveBeenCalledTimes(1);
-  expect(late).toHaveBeenCalledTimes(1);
-  expect(existing.mock.calls[0]?.[0]).toBe(late.mock.calls[0]?.[0]);
+  expect(late).not.toHaveBeenCalled();
+  const replay = mock();
+  connector.subscribe(replay);
+  expect(replay).toHaveBeenCalledTimes(1);
+  expect(existing.mock.calls[0]?.[0]).toBe(replay.mock.calls[0]?.[0]);
   expect(FakeWebSocket.instances).toHaveLength(1);
 });
 
@@ -1321,4 +1359,214 @@ test('old exchange controls cannot change candidate expiry state before a matchi
   expect(connector.ready?.expiresAt).toBe(310_000);
   handle.resume();
   expect(handle.status.state).toBe('backoff');
+});
+
+test('acquiring clock rollback waits until due without multiplying workers', async () => {
+  const connector = create();
+  const callback = mock(async () => candidate());
+  const handle = connector.startRenewal(callback);
+  let rolledBack = false;
+  handle.subscribe((status) => {
+    if (status.state === 'acquiring' && !rolledBack) {
+      rolledBack = true;
+      clock.setSystemTime(249_500);
+      handle.resume();
+    }
+  });
+  const ws = await admit(connector);
+  await clock.tickAsync(240_000);
+  expect(callback).not.toHaveBeenCalled();
+  expect(handle.status.state).toBe('scheduled');
+  expect(clock.countTimers()).toBe(2);
+  await clock.tickAsync(499);
+  expect(callback).not.toHaveBeenCalled();
+  await clock.tickAsync(1);
+  for (let i = 0; i < 100 && ws.sent.length < 2; i++) await Bun.sleep(1);
+  expect(callback).toHaveBeenCalledTimes(1);
+  expect(ws.sent).toHaveLength(2);
+});
+
+test('pending retry clock rollback preserves due, immutable bytes and actual-send ACK deadline', async () => {
+  const { ws, handle, getSessionToken } = await firstReplacement();
+  let rolledBack = false;
+  handle.subscribe((status) => {
+    if (status.state === 'pending' && !rolledBack) {
+      rolledBack = true;
+      clock.setSystemTime(255_500);
+      handle.resume();
+    }
+  });
+  await clock.tickAsync(6_000);
+  expect(ws.sent).toHaveLength(2);
+  await clock.tickAsync(499);
+  expect(ws.sent).toHaveLength(2);
+  await clock.tickAsync(1);
+  expect(ws.sent).toHaveLength(3);
+  expect(ws.sent[2]).toBe(ws.sent[1]);
+  expect(getSessionToken).toHaveBeenCalledTimes(1);
+  await clock.tickAsync(4_999);
+  expect(handle.status.state).toBe('pending');
+  await clock.tickAsync(1);
+  expect(handle.status.state).toBe('backoff');
+});
+
+test.each([undefined, {}, { subtle: {} }, { subtle: { digest: null } }])(
+  'unavailable Web Crypto stops before backend acquisition: %j',
+  async (cryptoValue) => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!;
+    const connector = create();
+    const callback = mock(async () => candidate());
+    const handle = connector.startRenewal(callback);
+    const ws = await admit(connector);
+    try {
+      Object.defineProperty(globalThis, 'crypto', {
+        configurable: true,
+        value: cryptoValue,
+      });
+      await clock.tickAsync(240_000);
+      expect(handle.status).toEqual({
+        state: 'stopped',
+        error: 'invalid_request',
+      });
+      handle.resume();
+      handle.retry();
+      await clock.tickAsync(30_000);
+      expect(callback).not.toHaveBeenCalled();
+      expect(ws.sent).toHaveLength(1);
+      expect(connector.ready?.expiresAt).toBe(310_000);
+      expect(connector.authorization?.state).toBe('active');
+      await clock.tickAsync(30_000);
+      expect(connector.authorization?.reason).toBe('expired');
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', descriptor);
+    }
+  },
+);
+
+test.each([false, true])(
+  'explicit disconnect retires before stopped observer reconnects (nested disconnect %s)',
+  async (nested) => {
+    const { connector, ws, handle } = await firstReplacement();
+    let reconnect: Promise<void> | undefined;
+    handle.subscribe((status) => {
+      if (status.state !== 'stopped') return;
+      if (nested) void connector.disconnect();
+      reconnect = connector.connect(SessionId('thread-1'));
+    });
+    await connector.disconnect();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const next = FakeWebSocket.instances.at(-1)!;
+    expect(next).not.toBe(ws);
+    next.emitOpen();
+    next.emitJson(ready({ connectionId: 'connection-2' }));
+    await reconnect;
+    expect(connector.ready?.connectionId).toBe('connection-2');
+    expect(next.closeCodes).toHaveLength(0);
+  },
+);
+
+const incumbentDenial = {
+  type: 'runtime.authorization',
+  protocol: 'session-token-v1',
+  connectionId: 'connection-1',
+  state: 'denied',
+  reason: 'denied',
+};
+
+test('incumbent denial commits pending outcomes and authorization before renewal observer disconnects', async () => {
+  const { connector, ws, handle } = await firstReplacement();
+  const pending = [
+    connector.getHistory(SessionId('thread-1')),
+    connector.process({
+      ...buildEnvelope(MessageId('denied-chart')),
+      sessionId: SessionId('thread-1'),
+    }),
+    connector.addAssistantMessageAcknowledged({
+      message: 'pending',
+      id: MessageId('denied-assistant'),
+    }),
+  ].map((promise) => promise.catch((error: unknown) => error));
+  let observed: unknown;
+  handle.subscribe((status) => {
+    if (status.state !== 'denied') return;
+    observed = connector.authorization;
+    void connector.disconnect();
+  });
+  ws.emitJson(incumbentDenial);
+  expect(observed).toEqual({ state: 'denied', reason: 'denied' });
+  for (const result of pending)
+    expect(await result).toMatchObject({ code: 'denied' });
+});
+
+test('authorization observer retirement suppresses stale renewal denial notification', async () => {
+  const { connector, ws, handle } = await firstReplacement();
+  const statuses = mock();
+  handle.subscribe(statuses);
+  connector.subscribeAuthorization((status) => {
+    if (status.state === 'denied') handle.stop();
+  });
+  ws.emitJson(incumbentDenial);
+  expect(statuses.mock.calls.map((call) => call[0].state)).toEqual(['stopped']);
+  expect(handle.status.state).toBe('stopped');
+});
+
+test('active admission observer replacement leaves waiting renewal for the new attempt', async () => {
+  const connector = create();
+  const retiredCallback = mock(async () => candidate());
+  const retired = connector.startRenewal(retiredCallback);
+  const callback = mock(async () => candidate());
+  let replacement: Promise<void> | undefined;
+  let next: FakeWebSocket | undefined;
+  let replaced = false;
+  connector.subscribeAuthorization((status) => {
+    if (status.state !== 'active' || replaced) return;
+    replaced = true;
+    void connector.disconnect();
+    connector.startRenewal(callback);
+    replacement = connector.connect(SessionId('thread-1'));
+    next = FakeWebSocket.instances.at(-1)!;
+  });
+  const original = connector.connect(SessionId('thread-1'));
+  const originalSocket = FakeWebSocket.instances.at(-1)!;
+  originalSocket.emitOpen();
+  originalSocket.emitJson(ready());
+  await expect(original).rejects.toMatchObject({
+    kind: 'cancelled',
+    message: 'Cloud connection disconnected.',
+  });
+  expect(retired.status.state).toBe('stopped');
+  expect(callback).not.toHaveBeenCalled();
+  next!.emitOpen();
+  next!.emitJson(ready({ connectionId: 'connection-2' }));
+  await replacement;
+  await clock.tickAsync(240_000);
+  for (let i = 0; i < 100 && next!.sent.length < 2; i++) await Bun.sleep(1);
+  expect(retiredCallback).not.toHaveBeenCalled();
+  expect(callback).toHaveBeenCalledTimes(1);
+  expect(next!.sent).toHaveLength(2);
+  expect(connector.ready?.connectionId).toBe('connection-2');
+});
+
+test('merged renewal ACK preserves an outstanding recovery read on the incumbent dial', async () => {
+  const { connector, ws } = await firstReplacement();
+  const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+  const { id } = JSON.parse(ws.sent.at(-1) as string);
+  ws.emitJson(ack());
+  ws.emitJson({
+    type: 'engine.recovery.response',
+    sessionId: 'thread-1',
+    requestId: id,
+    entries: [],
+    unknownAttempts: [{ inputId: MessageId('lost-input'), outcome: 'unknown' }],
+  });
+  expect(await pending).toEqual({
+    entries: [],
+    unknownAttempts: [{ inputId: MessageId('lost-input'), outcome: 'unknown' }],
+  });
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  expect(ws.sent.map((raw) => JSON.parse(raw as string).type)).toEqual([
+    'runtime.authenticate',
+    'runtime.token.replace',
+    'client.recovery.get',
+  ]);
 });

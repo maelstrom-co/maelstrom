@@ -1224,20 +1224,41 @@ export class Orchestrator {
     }
     if (Object.is(next, this.#connector)) return;
 
-    this.#unsubPush?.();
-    this.#unsubPush = null;
-
     this.#connector = next;
-    this.#connectorEpoch += 1;
-    this.#intentScheduler.retire('connector_replaced');
-    this.#requestCoordinator.resolveFlushPromises(null);
-    this.#connectionManager.setConnector(next);
+    const epoch = ++this.#connectorEpoch;
     this.#requestCoordinator.setConnector(next);
-
+    const current = () => !this.#isDisposed && this.#connectorEpoch === epoch;
+    const release = this.#unsubPush;
+    this.#unsubPush = null;
+    release?.();
+    if (!current()) return;
+    this.#intentScheduler.retire('connector_replaced');
+    if (!current()) return;
+    this.#requestCoordinator.resolveFlushPromises(null);
+    if (!current()) return;
+    this.#connectionManager.setConnector(next);
+    if (!current()) return;
     this.#attachPushSubscription();
+    if (!current()) return;
     this.#agentConversation.replaceConnector();
+    if (!current()) return;
     this.#agentHistory.reset();
+    if (!current()) return;
     this.#refreshDiagnosticConnector();
+  }
+
+  /**
+   * Captures conditional retirement for a matching installation. Later replacement
+   * leaves the current runtime intact; restoring the captured connector retires it.
+   * @throws If the connector does not match at capture time.
+   * @internal
+   */
+  captureSessionRetirement(connector: EngineConnector): () => void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    return () => {
+      if (connector === this.#connector) this.retireSession(connector);
+    };
   }
 
   /** Permanently fences work and output for the exact installation before remote close dispatch. */
@@ -1375,7 +1396,8 @@ export class Orchestrator {
   #attachPushSubscription(): void {
     if (!('onPushMessage' in this.#connector)) return;
     const isFenced = this.#captureFence('Push message');
-    this.#unsubPush = (this.#connector as PushConnector).onPushMessage(
+    const epoch = this.#connectorEpoch;
+    const release = (this.#connector as PushConnector).onPushMessage(
       (response: MaelstromResponse) => {
         // Logged before the fence, not after: the discarded case drops an
         // entire engine-authored layout, so it must be at least as visible as
@@ -1395,6 +1417,9 @@ export class Orchestrator {
         this.#dispatchResponse(response, requestId);
       },
     );
+    if (!this.#isDisposed && this.#connectorEpoch === epoch)
+      this.#unsubPush = release;
+    else release();
   }
 
   // A response can outlive the state it was meant to update: the transport has
