@@ -12,6 +12,7 @@ import {
   CloudConnector,
   prepareSessionToken,
   SessionId,
+  type SessionRecoverySnapshot,
 } from '@maelstrom-co/client';
 import {
   agentAcceptedEvent,
@@ -21,14 +22,14 @@ import {
 import {
   AgentEventMessage,
   defineVessel,
-  InstanceId,
-  VesselId,
-  VariantName,
-  tilingLeafToken,
   HistoryResponseMessage,
+  InstanceId,
   MaelstromResponseMessage,
   MessageId,
   RunId,
+  tilingLeafToken,
+  VariantName,
+  VesselId,
 } from '@maelstrom-co/protocol';
 import FakeTimers from '@sinonjs/fake-timers';
 import {
@@ -40,9 +41,9 @@ import {
 } from '@testing-library/react';
 import {
   Activity,
-  startTransition,
   StrictMode,
   Suspense,
+  startTransition,
   useEffect,
   useRef,
   useState,
@@ -149,6 +150,108 @@ function ready(
 }
 
 describe('Provider Cloud admission', () => {
+  it('renders saved completions separately from recorded unknown outcomes across repeated reads and real remount', async () => {
+    const owner = await explicitIntent();
+    const m = createMaelstrom({ vessels: [] }).with((context) => ({
+      useRecoveryContext: context.useMaelstromContext,
+    }));
+    function Recovery() {
+      const { orchestrator } = m.useRecoveryContext();
+      const [snapshot, setSnapshot] = useState<SessionRecoverySnapshot | null>(
+        null,
+      );
+      return (
+        <>
+          <button
+            type="button"
+            onClick={async () =>
+              setSnapshot(
+                await orchestrator.getRecoverySnapshot(
+                  SessionId(owner.sessionId),
+                ),
+              )
+            }
+          >
+            Restore
+          </button>
+          <ol aria-label="Completed history">
+            {snapshot?.entries.map((entry) => (
+              <li key={entry.id}>
+                {entry.kind === 'turn' ? entry.assistantMessage : entry.content}
+              </li>
+            ))}
+          </ol>
+          <aside aria-label="Unknown outcomes">
+            {snapshot?.unknownAttempts.map((attempt) => (
+              <p key={attempt.inputId}>Outcome unknown</p>
+            ))}
+          </aside>
+        </>
+      );
+    }
+    const tree = () => (
+      <StrictMode>
+        <m.Provider connector={owner.connector()} sessionId={owner.sessionId}>
+          <Recovery />
+        </m.Provider>
+      </StrictMode>
+    );
+    const snapshot = {
+      entries: [
+        {
+          kind: 'turn',
+          id: 'completed-input',
+          sessionId: owner.sessionId,
+          timestamp: 1,
+          userIntent: 'saved',
+          assistantMessage: 'Saved reply',
+        },
+      ],
+      unknownAttempts: [{ inputId: 'interrupted-input', outcome: 'unknown' }],
+    };
+    for (let mount = 0; mount < 2; mount++) {
+      const view = render(tree());
+      await waitFor(() => expect(lastSocket().readyState).toBe(0));
+      const socket = lastSocket();
+      await act(async () => {
+        socket.open();
+        socket.receive(ready(owner.sessionId, owner.authority.expiresAt));
+      });
+      for (let read = 0; read < 2; read++) {
+        fireEvent.click(view.getByText('Restore'));
+        await waitFor(() =>
+          expect(JSON.parse(socket.sent.at(-1)!).type).toBe(
+            'client.recovery.get',
+          ),
+        );
+        const request = JSON.parse(socket.sent.at(-1)!);
+        await act(async () =>
+          socket.receive({
+            type: 'engine.recovery.response',
+            requestId: request.id,
+            sessionId: owner.sessionId,
+            ...snapshot,
+          }),
+        );
+        await waitFor(() =>
+          expect(view.getByLabelText('Completed history').textContent).toBe(
+            'Saved reply',
+          ),
+        );
+        expect(view.getByLabelText('Unknown outcomes').textContent).toBe(
+          'Outcome unknown',
+        );
+        expect(view.queryAllByText('Outcome unknown')).toHaveLength(1);
+      }
+      expect(socket.sent.map((raw) => JSON.parse(raw).type)).toEqual([
+        'runtime.authenticate',
+        'client.recovery.get',
+        'client.recovery.get',
+      ]);
+      view.unmount();
+    }
+    expect(owner.callback).toHaveBeenCalledTimes(1);
+  });
   it('renews above Provider while retaining the actual Orchestrator, Chart, context and outstanding text/voice correlations', async () => {
     let now = 10_000;
     const time = spyOn(Date, 'now').mockImplementation(() => now);

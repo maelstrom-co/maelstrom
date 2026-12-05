@@ -1467,6 +1467,35 @@ describe('Orchestrator', () => {
   // getHistory
   // --------------------------------------------------------------------------
 
+  describe('getRecoverySnapshot', () => {
+    it('exposes separate unknown outcomes without invoking history or execution fallback', async () => {
+      const snapshot = {
+        entries: [],
+        unknownAttempts: [
+          { inputId: MessageId('original-input'), outcome: 'unknown' as const },
+        ],
+      };
+      const getRecoverySnapshot = mock(async () => snapshot);
+      const { orchestrator } = createTestOrchestrator(
+        createMockConnector({ getRecoverySnapshot }),
+      );
+      expect(
+        await orchestrator.getRecoverySnapshot(SessionId('persisted-session')),
+      ).toEqual(snapshot);
+      orchestrator.dispose();
+      await expect(
+        orchestrator.getRecoverySnapshot(SessionId('persisted-session')),
+      ).rejects.toThrow(/disposed/i);
+    });
+    it('refuses unsupported recovery rather than synthesizing an empty snapshot', async () => {
+      const { orchestrator } = createTestOrchestrator();
+      await expect(
+        orchestrator.getRecoverySnapshot(SessionId('persisted-session')),
+      ).rejects.toThrow(/unavailable/i);
+      orchestrator.dispose();
+    });
+  });
+
   describe('getHistory', () => {
     it('should delegate to the connector and pass through non-empty entries', async () => {
       const entries: readonly SessionHistoryEntry[] = [

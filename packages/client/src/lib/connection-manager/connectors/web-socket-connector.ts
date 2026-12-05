@@ -797,6 +797,8 @@ export class WebSocketConnector implements AcknowledgedAssistantConnector {
         return;
       }
 
+      case 'engine.recovery.response':
+        return;
       default: {
         const unhandled: never = envelope;
         console.warn(
