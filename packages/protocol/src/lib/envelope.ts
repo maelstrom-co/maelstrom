@@ -26,7 +26,75 @@ import type { MaelstromResponse } from './response.ts';
 import { err, ok, type Result } from './result.ts';
 import type { SessionHistoryEntry } from './session-history-entry.ts';
 import { SessionHistoryEntryArraySchema } from './session-history-entry.ts';
+import {
+  type SessionRecoverySnapshot,
+  SessionRecoverySnapshotSchema,
+} from './session-recovery.ts';
 import { type SessionId, SessionIdSchema } from './session.ts';
+
+/** Cloud-only recovery request; not dispatched by the generic Engine envelope. */
+export interface RecoveryGetMessage {
+  /** Recovery read discriminator. */
+  readonly type: 'client.recovery.get';
+  /** Fresh one-shot request correlation. */
+  readonly id: MessageId;
+  /** Exact bound session identity. */
+  readonly sessionId: SessionId;
+}
+/** Constructs a fresh recovery read without any lifecycle or execution intent. */
+export const RecoveryGetMessage = (args: {
+  sessionId: SessionId;
+  id?: MessageId;
+}): RecoveryGetMessage => ({
+  type: 'client.recovery.get',
+  sessionId: args.sessionId,
+  id: args.id ?? MessageId(),
+});
+/** Validates the exact recovery read shape. */
+export const RecoveryGetMessageSchema = z
+  .object({
+    type: z.literal('client.recovery.get'),
+    id: MessageIdSchema,
+    sessionId: SessionIdSchema,
+  })
+  .strict();
+/** Correlated, session-bound authorized recovery result. */
+export interface RecoveryResponseMessage extends SessionRecoverySnapshot {
+  /** Recovery result discriminator. */
+  readonly type: 'engine.recovery.response';
+  /** Echoes the one-shot request identity. */
+  readonly requestId: MessageId;
+  /** Exact session whose evidence was read. */
+  readonly sessionId: SessionId;
+}
+/** Constructs a recovery result from a single validated storage observation. */
+export const RecoveryResponseMessage = (
+  args: SessionRecoverySnapshot & {
+    requestId: MessageId;
+    sessionId: SessionId;
+  },
+): RecoveryResponseMessage => ({
+  type: 'engine.recovery.response',
+  requestId: args.requestId,
+  sessionId: args.sessionId,
+  entries: args.entries,
+  unknownAttempts: args.unknownAttempts,
+});
+/** Strict session-bound recovery response validator. */
+export const RecoveryResponseMessageSchema =
+  SessionRecoverySnapshotSchema.safeExtend({
+    type: z.literal('engine.recovery.response'),
+    requestId: MessageIdSchema,
+    sessionId: SessionIdSchema,
+  })
+    .strict()
+    .superRefine((frame, context) => {
+      if (frame.entries.some((entry) => entry.sessionId !== frame.sessionId))
+        context.addIssue({
+          code: 'custom',
+          message: 'Conflicting recovery session.',
+        });
+    });
 
 // ---------------------------------------------------------------------------
 // Client → engine-host envelopes
@@ -469,6 +537,7 @@ export const AgentEventMessage = (args: {
 export type ServerEnvelope =
   | MaelstromResponseMessage
   | HistoryResponseMessage
+  | RecoveryResponseMessage
   | AssistantMessageResultMessage
   | EngineErrorMessage
   | DiagnosticMessage
@@ -481,6 +550,7 @@ export type ServerEnvelope =
 export const ServerEnvelopeSchema = z.discriminatedUnion('type', [
   MaelstromResponseMessageSchema,
   HistoryResponseMessageSchema,
+  RecoveryResponseMessageSchema,
   AssistantMessageResultMessageSchema,
   EngineErrorMessageSchema,
   DiagnosticMessageSchema,
@@ -525,8 +595,9 @@ export class EnvelopeError extends MaelstromError {
  * ws.send(encodeEnvelope(EngineErrorMessage({ error: 'boom', requestId })));
  * ```
  */
-export const encodeEnvelope = (env: ClientEnvelope | ServerEnvelope): string =>
-  JSON.stringify(env);
+export const encodeEnvelope = (
+  env: ClientEnvelope | RecoveryGetMessage | ServerEnvelope,
+): string => JSON.stringify(env);
 
 const decodeJson = (text: string): Result<unknown, EnvelopeError> => {
   try {

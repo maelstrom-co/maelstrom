@@ -300,6 +300,10 @@ export type {
   VoiceSessionState,
 } from './lib/voice-session/voice-session.types.js';
 
+export type {
+  SessionRecoverySnapshot,
+  SessionUnknownAttempt,
+} from '@maelstrom-co/protocol';
 export {
   connectorAttempt,
   type ConnectorAttempt,

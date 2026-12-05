@@ -9,27 +9,28 @@ import {
 } from 'bun:test';
 
 import {
-  SessionId,
-  MessageId,
-  RunId,
   AGENT_WIRE_VERSION,
   AgentEventMessage,
-  MaelstromResponseMessage,
-  HistoryResponseMessage,
+  type AgentInput,
+  type SessionRecoverySnapshot,
   AssistantMessageResultMessage,
-  EngineErrorMessage,
   decodeServerEnvelope,
+  EngineErrorMessage,
   encodeEnvelope,
+  HistoryResponseMessage,
   isErr,
   type MaelstromResponse,
-  type AgentInput,
+  MaelstromResponseMessage,
+  MessageId,
+  RunId,
+  SessionId,
 } from '@maelstrom-co/protocol';
 import FakeTimers from '@sinonjs/fake-timers';
 
 import {
   connectorAttempt,
-  CloudConnector,
   CloudAdmissionError,
+  CloudConnector,
   ConnectionManager,
   prepareSessionToken,
 } from '../../../../index.js';
@@ -387,6 +388,116 @@ describe('CloudConnector admission boundary regressions', () => {
 });
 
 describe('CloudConnector routing', () => {
+  test('merged recovery routing isolates malformed response kinds with a shared chart ID', async () => {
+    const connector = await admit();
+    const recovery = connector.getRecoverySnapshot(SessionId('thread-1'));
+    const { id } = JSON.parse(socket().sent.at(-1) as string);
+    const chart = connector.process(request(id));
+    socket().emitJson({ type: 'engine.history.response', requestId: id });
+    const rejected = recovery.catch((error: unknown) => error);
+    socket().emitJson({
+      type: 'engine.recovery.response',
+      sessionId: 'thread-1',
+      requestId: id,
+    });
+    expect(await rejected).toMatchObject({ kind: 'invalid_response' });
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId(id),
+        response: response(id),
+      }),
+    );
+    expect(await chart).toEqual(response(id));
+  });
+
+  test.each(['engine.error', 'engine.history.response'])(
+    'merged recovery routing handles malformed %s without cross-kind rejection',
+    async (type) => {
+      const connector = await admit();
+      const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+      const { id } = JSON.parse(socket().sent.at(-1) as string);
+      const result = pending.catch((error: unknown) => error);
+      socket().emitJson({ type, requestId: id, sessionId: 'thread-1' });
+      socket().emitJson({
+        type: 'engine.recovery.response',
+        requestId: id,
+        sessionId: 'thread-1',
+        entries: [],
+        unknownAttempts: [],
+      });
+      if (type === 'engine.error')
+        expect(await result).toMatchObject({ kind: 'invalid_response' });
+      else expect(await result).toEqual({ entries: [], unknownAttempts: [] });
+    },
+  );
+
+  test('merged recovery read ignores foreign and retired dial responses without replay', async () => {
+    const connector = await admit();
+    const oldSocket = socket();
+    const oldDelivery = oldSocket.onmessage;
+    const first = connector
+      .getRecoverySnapshot(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+    await connector.disconnect();
+    expect(await first).toBeInstanceOf(Error);
+    await admit(connector);
+    const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+    const { id } = JSON.parse(socket().sent.at(-1) as string);
+    const frame = {
+      type: 'engine.recovery.response',
+      requestId: id,
+      sessionId: 'thread-1',
+      entries: [],
+      unknownAttempts: [],
+    };
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    oldDelivery?.({ data: JSON.stringify(frame) });
+    socket().emitJson({ ...frame, sessionId: 'foreign' });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    socket().emitJson(frame);
+    expect(await pending).toEqual({ entries: [], unknownAttempts: [] });
+    expect(socket().sent.map((raw) => JSON.parse(raw as string).type)).toEqual([
+      'runtime.authenticate',
+      'client.recovery.get',
+    ]);
+  });
+
+  test('reads recorded unknown outcomes without replay and retires pending recovery on disconnect', async () => {
+    const connector = await admit();
+    const snapshot: SessionRecoverySnapshot = {
+      entries: [],
+      unknownAttempts: [{ inputId: MessageId('input-1'), outcome: 'unknown' }],
+    };
+    for (let read = 0; read < 2; read++) {
+      const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+      const frame = JSON.parse(socket().sent.at(-1) as string);
+      expect(frame.type).toBe('client.recovery.get');
+      socket().emitJson({
+        type: 'engine.recovery.response',
+        sessionId: 'thread-1',
+        requestId: frame.id,
+        ...snapshot,
+      });
+      await expect(pending).resolves.toEqual(snapshot);
+    }
+    const interrupted = connector
+      .getRecoverySnapshot(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+    await connector.disconnect();
+    expect(await interrupted).toBeInstanceOf(Error);
+    expect(
+      socket().sent.map((frame) => JSON.parse(frame as string).type),
+    ).toEqual([
+      'runtime.authenticate',
+      'client.recovery.get',
+      'client.recovery.get',
+      'client.recovery.get',
+    ]);
+  });
   test.each([
     {
       label: 'ASCII controls and quoting',

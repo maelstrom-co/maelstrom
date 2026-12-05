@@ -536,7 +536,7 @@ describe('EngineMessage ↔ ClientEnvelope', () => {
     // Guards against a member silently dropping out of a union: the schema a
     // host would safeParse against must accept exactly what the codec accepts.
     expect(ClientEnvelopeSchema.options).toHaveLength(6);
-    expect(ServerEnvelopeSchema.options).toHaveLength(6);
+    expect(ServerEnvelopeSchema.options).toHaveLength(7);
   });
 
   test('diagnostic subscriptions remain transport control and diagnostic events retain request correlation', () => {

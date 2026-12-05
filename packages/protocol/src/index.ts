@@ -230,3 +230,16 @@ export {
 } from './lib/vessel.ts';
 export { VesselId } from './lib/vessel-id.ts';
 export { vesselOnlyShows } from './lib/vessel-only-shows.ts';
+
+export {
+  RecoveryGetMessage,
+  RecoveryGetMessageSchema,
+  RecoveryResponseMessage,
+  RecoveryResponseMessageSchema,
+} from './lib/envelope.ts';
+export {
+  SessionUnknownAttemptSchema,
+  SessionRecoverySnapshotSchema,
+  type SessionUnknownAttempt,
+  type SessionRecoverySnapshot,
+} from './lib/session-recovery.ts';
