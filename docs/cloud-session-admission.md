@@ -2,7 +2,34 @@
 
 `CloudConnector` and `prepareSessionToken` are plain exports from
 `@maelstrom-co/client`. Use the existing `createMaelstrom` export from
-`@maelstrom-co/react`; there is no separate Cloud provider or session owner API.
+`@maelstrom-co/react`; there is no separate Cloud provider.
+
+## Explicit deletion
+
+`createSessionDeleteOwner(binding, { connector, orchestrator }, deleteSession)`
+prepares an explicit deletion owner. Retain it above React renders. Capture the
+customer backend's authoritative project/session, original UUID,
+`operation: 'delete'`, and the application's lifecycle generation once. Never
+refresh the capture or create a replacement owner to reset an unknown outcome.
+
+Call `owner.delete()` only on an explicit customer action. It retires local work,
+output and renewal before one backend callback, never from mounting, unmounting,
+reconnecting, renewing or token acquisition. The callback requires separate
+customer delete authorization: read access and session tokens are insufficient.
+The SDK imports no Cloud package and holds no backend secret.
+
+The validated immutable receipt preserves independent lifecycle, access-fence
+and `history: 'deleted'` facts. Pending/unknown do not prove completion. Lost or
+malformed replies stay unknown without replay or remount reset. Retirement,
+inaccessibility, expiry and permanent reservation are not original completion.
+Read original status separately through a backend authorizing both
+original-delete-status and delete under the trusted association. Status never
+dispatches removal or remints tokens.
+
+Deletion ends retained conversation history and permanently reserves the
+project-scoped ID: create conflicts; reopen/renew cannot resurrect it. This is
+not provider cancellation, physical-memory/backup erasure, garbage collection,
+hibernation support, production activation or a live-data guarantee.
 
 Create one prepared promise from an **explicit application action**, above the
 Provider's lifetime. Retain that promise/result in memory. Neither constructing a
