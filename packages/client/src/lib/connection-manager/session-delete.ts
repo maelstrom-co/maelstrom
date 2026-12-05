@@ -127,7 +127,15 @@ function receipt(
  * installation and a separately authorized customer backend callback. Never call
  * from mount/unmount, renewal, reconnect or token-acquisition callbacks. Retain
  * the owner across renders; pending/unknown outcomes cannot reset local authority.
- * @throws If the immutable capture or callback is invalid.
+ *
+ * Later connector replacement does not retarget or invalidate this deletion.
+ * Delete retires the captured connector, and the Orchestrator only if it still
+ * owns that connector, including after restoring it. A replacement remains
+ * locally alive, but this deletion may permanently delete shared remote history
+ * and remotely fence that replacement. Local preservation does not promise
+ * remote survival or history preservation. Backend authorization and the captured
+ * generation remain authoritative; uncertainty never authorizes replay.
+ * @throws If the immutable capture, initial installation, or callback is invalid.
  */
 export function createSessionDeleteOwner(
   input: SessionDeleteBinding,
@@ -155,8 +163,9 @@ export function createSessionDeleteOwner(
   )
     throw Error('Invalid delete intent');
   const binding = Object.freeze({ ...input });
-  const connector = local.connector,
-    orchestrator = local.orchestrator;
+  const connector = local.connector;
+  const retireOrchestrator =
+    local.orchestrator.captureSessionRetirement(connector);
   let outcome: Promise<Readonly<SessionDeleteReceipt>> | undefined;
   function unknown(): Readonly<SessionDeleteReceipt> {
     return Object.freeze({
@@ -182,7 +191,7 @@ export function createSessionDeleteOwner(
       });
       try {
         connector.retireSession(binding.sessionId);
-        orchestrator.retireSession(connector);
+        retireOrchestrator();
       } catch (error) {
         reject(error);
         return outcome;

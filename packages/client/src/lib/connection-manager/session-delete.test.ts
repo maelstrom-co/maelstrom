@@ -1,4 +1,4 @@
-import { expect, test, mock } from 'bun:test';
+import { expect, test, mock, spyOn } from 'bun:test';
 
 import { SessionId } from '@maelstrom-co/protocol';
 
@@ -187,3 +187,160 @@ test.each([
   await owner.delete();
   expect(callback).toHaveBeenCalledTimes(1);
 });
+
+test('captured delete survives connector replacement without retiring the replacement', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => deleted);
+  const owner = createSessionDeleteOwner(binding, a, callback);
+  a.orchestrator.setConnector(b.connector);
+  const dispose = spyOn(a.orchestrator, 'dispose');
+  const disconnectB = spyOn(b.connector, 'disconnect');
+  const result = owner.delete();
+  expect(await result).toEqual(deleted);
+  expect(owner.delete()).toBe(result);
+  expect(callback).toHaveBeenCalledTimes(1);
+  expect(callback).toHaveBeenCalledWith(binding);
+  await expect(a.connector.connect(SessionId('session'))).rejects.toThrow();
+  expect(dispose).not.toHaveBeenCalled();
+  expect(disconnectB).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+  await b.orchestrator.dispose();
+});
+
+test('restoring the captured connector before delete retires the current runtime', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => deleted);
+  const owner = createSessionDeleteOwner(binding, a, callback);
+  a.orchestrator.setConnector(b.connector);
+  a.orchestrator.setConnector(a.connector);
+  expect(await owner.delete()).toEqual(deleted);
+  await expect(a.orchestrator.processIntent('late')).rejects.toThrow(
+    'disposed',
+  );
+  expect(callback).toHaveBeenCalledTimes(1);
+  await b.orchestrator.dispose();
+});
+
+test('replacement and reentrant delete during captured connector retirement preserve B', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => {
+    expect(owner.delete()).toBe(result);
+    return deleted;
+  });
+  const owner = createSessionDeleteOwner(binding, a, callback);
+  const retire = a.connector.retireSession.bind(a.connector);
+  let reentrant: ReturnType<typeof owner.delete> | undefined;
+  spyOn(a.connector, 'retireSession').mockImplementation((sessionId) => {
+    retire(sessionId);
+    a.orchestrator.setConnector(b.connector);
+    reentrant = owner.delete();
+  });
+  const dispose = spyOn(a.orchestrator, 'dispose');
+  const disconnectB = spyOn(b.connector, 'disconnect');
+  const result = owner.delete();
+  expect(reentrant).toBe(result);
+  expect(await result).toEqual(deleted);
+  expect(callback).toHaveBeenCalledTimes(1);
+  expect(dispose).not.toHaveBeenCalled();
+  expect(disconnectB).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+  await b.orchestrator.dispose();
+});
+
+test('invalid initial installation rejects capture without a backend callback', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => deleted);
+  const retireA = spyOn(a.connector, 'retireSession');
+  const retireB = spyOn(b.connector, 'retireSession');
+  const retireRuntime = spyOn(b.orchestrator, 'retireSession');
+  const disposeA = spyOn(a.orchestrator, 'dispose');
+  const disposeB = spyOn(b.orchestrator, 'dispose');
+  expect(() =>
+    createSessionDeleteOwner(
+      binding,
+      {
+        connector: a.connector,
+        orchestrator: b.orchestrator,
+      },
+      callback,
+    ),
+  ).toThrow('Session installation mismatch');
+  expect(retireA).not.toHaveBeenCalled();
+  expect(retireB).not.toHaveBeenCalled();
+  expect(retireRuntime).not.toHaveBeenCalled();
+  expect(disposeA).not.toHaveBeenCalled();
+  expect(disposeB).not.toHaveBeenCalled();
+  expect(callback).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+  await b.orchestrator.dispose();
+});
+
+test('invalid captured session rejects delete without a backend callback', async () => {
+  const a = local();
+  const callback = mock(async () => deleted);
+  const owner = createSessionDeleteOwner(
+    { ...binding, sessionId: 'other' },
+    a,
+    callback,
+  );
+  const result = owner.delete();
+  await expect(result).rejects.toThrow();
+  expect(owner.delete()).toBe(result);
+  expect(callback).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+});
+
+test.each([
+  'pending',
+  'unknown',
+  'stale-generation',
+  'malformed',
+  'lost',
+  'throw',
+] as const)(
+  'replacement retains %s outcome without refreshing or replaying delete',
+  async (kind) => {
+    const a = local();
+    const b = local();
+    const rejected = {
+      ...binding,
+      resultLifecycleGeneration: null,
+      state: 'rejected' as const,
+      effects: {
+        lifecycle: 'not_started' as const,
+        token: 'not_applicable' as const,
+        accessFence: 'not_applicable' as const,
+        history: 'unknown' as const,
+      },
+    };
+    const callback = mock(() => {
+      if (kind === 'throw') throw Error('synchronous failure');
+      if (kind === 'lost') return Promise.reject(Error('lost'));
+      if (kind === 'stale-generation') return Promise.resolve(rejected);
+      if (kind === 'malformed')
+        return Promise.resolve({ ...deleted, operationId: 'foreign' });
+      return Promise.resolve({ ...deleted, state: kind });
+    });
+    const input = { ...binding };
+    const owner = createSessionDeleteOwner(input, a, callback);
+    input.expectedLifecycleGeneration = 99;
+    a.orchestrator.setConnector(b.connector);
+    const result = owner.delete();
+    expect(await result).toEqual(
+      kind === 'stale-generation'
+        ? rejected
+        : kind === 'pending' || kind === 'unknown'
+          ? { ...deleted, state: kind }
+          : canonicalUnknown,
+    );
+    expect(owner.delete()).toBe(result);
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback).toHaveBeenCalledWith(binding);
+    await a.orchestrator.dispose();
+    await b.orchestrator.dispose();
+  },
+);
