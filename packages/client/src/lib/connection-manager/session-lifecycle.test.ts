@@ -1,4 +1,4 @@
-import { expect, test, mock } from 'bun:test';
+import { expect, test, mock, spyOn } from 'bun:test';
 
 import { SessionId } from '@maelstrom-co/protocol';
 
@@ -173,3 +173,152 @@ test('preserves a primitive rejected receipt without claiming vacancy', async ()
   const close = createSessionCloseOwner(binding, local(), async () => value);
   expect(await close.close()).toEqual(value);
 });
+
+test('captured close survives connector replacement without retiring the replacement', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => closed);
+  const owner = createSessionCloseOwner(binding, a, callback);
+  a.orchestrator.setConnector(b.connector);
+  const dispose = spyOn(a.orchestrator, 'dispose');
+  const disconnectB = spyOn(b.connector, 'disconnect');
+  const result = owner.close();
+  expect(await result).toEqual(closed);
+  expect(owner.close()).toBe(result);
+  expect(callback).toHaveBeenCalledTimes(1);
+  expect(callback).toHaveBeenCalledWith(binding);
+  await expect(a.connector.connect(SessionId('session'))).rejects.toThrow();
+  expect(dispose).not.toHaveBeenCalled();
+  expect(disconnectB).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+  await b.orchestrator.dispose();
+});
+
+test('restoring the captured connector before close retires the current runtime', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => closed);
+  const owner = createSessionCloseOwner(binding, a, callback);
+  a.orchestrator.setConnector(b.connector);
+  a.orchestrator.setConnector(a.connector);
+  expect(await owner.close()).toEqual(closed);
+  await expect(a.orchestrator.processIntent('late')).rejects.toThrow(
+    'disposed',
+  );
+  expect(callback).toHaveBeenCalledTimes(1);
+  await b.orchestrator.dispose();
+});
+
+test('replacement and reentrant close during captured connector retirement preserve B', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => {
+    expect(owner.close()).toBe(result);
+    return closed;
+  });
+  const owner = createSessionCloseOwner(binding, a, callback);
+  const retire = a.connector.retireSession.bind(a.connector);
+  let reentrant: ReturnType<typeof owner.close> | undefined;
+  spyOn(a.connector, 'retireSession').mockImplementation((sessionId) => {
+    retire(sessionId);
+    a.orchestrator.setConnector(b.connector);
+    reentrant = owner.close();
+  });
+  const dispose = spyOn(a.orchestrator, 'dispose');
+  const disconnectB = spyOn(b.connector, 'disconnect');
+  const result = owner.close();
+  expect(reentrant).toBe(result);
+  expect(await result).toEqual(closed);
+  expect(callback).toHaveBeenCalledTimes(1);
+  expect(dispose).not.toHaveBeenCalled();
+  expect(disconnectB).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+  await b.orchestrator.dispose();
+});
+
+test('invalid initial installation rejects capture without a backend callback', async () => {
+  const a = local();
+  const b = local();
+  const callback = mock(async () => closed);
+  expect(() =>
+    createSessionCloseOwner(
+      binding,
+      {
+        connector: a.connector,
+        orchestrator: b.orchestrator,
+      },
+      callback,
+    ),
+  ).toThrow('Session installation mismatch');
+  expect(callback).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+  await b.orchestrator.dispose();
+});
+
+test('invalid captured session rejects close without a backend callback', async () => {
+  const a = local();
+  const callback = mock(async () => closed);
+  const owner = createSessionCloseOwner(
+    { ...binding, sessionId: 'other' },
+    a,
+    callback,
+  );
+  const result = owner.close();
+  await expect(result).rejects.toThrow();
+  expect(owner.close()).toBe(result);
+  expect(callback).not.toHaveBeenCalled();
+  await a.orchestrator.dispose();
+});
+
+test.each([
+  'pending',
+  'unknown',
+  'stale-generation',
+  'malformed',
+  'lost',
+  'throw',
+] as const)(
+  'replacement retains %s outcome without refreshing or replaying close',
+  async (kind) => {
+    const a = local();
+    const b = local();
+    const rejected = {
+      ...binding,
+      resultLifecycleGeneration: null,
+      state: 'rejected' as const,
+      effects: {
+        lifecycle: 'not_started' as const,
+        token: 'not_applicable' as const,
+        accessFence: 'not_applicable' as const,
+        history: 'retained' as const,
+      },
+    };
+    const callback = mock(() => {
+      if (kind === 'throw') throw Error('synchronous failure');
+      if (kind === 'lost') return Promise.reject(Error('lost'));
+      if (kind === 'stale-generation') return Promise.resolve(rejected);
+      if (kind === 'malformed')
+        return Promise.resolve({ ...closed, operationId: 'foreign' });
+      return Promise.resolve({ ...closed, state: kind });
+    });
+    const input = { ...binding };
+    const owner = createSessionCloseOwner(input, a, callback);
+    input.expectedLifecycleGeneration = 99;
+    a.orchestrator.setConnector(b.connector);
+    const result = owner.close();
+    expect(await result).toMatchObject({
+      ...binding,
+      state:
+        kind === 'stale-generation'
+          ? 'rejected'
+          : kind === 'pending'
+            ? 'pending'
+            : 'unknown',
+    });
+    expect(owner.close()).toBe(result);
+    expect(callback).toHaveBeenCalledTimes(1);
+    expect(callback).toHaveBeenCalledWith(binding);
+    await a.orchestrator.dispose();
+    await b.orchestrator.dispose();
+  },
+);

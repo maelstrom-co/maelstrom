@@ -38,7 +38,7 @@ export interface SessionCloseReceipt extends SessionCloseBinding {
 }
 /** Retain this owner above renders; each new owner represents a new explicit intent. */
 export interface SessionCloseOwner {
-  /** Fences local work immediately and invokes the customer callback at most once. */
+  /** Retires the captured installation and invokes the customer callback at most once. */
   close(): Promise<Readonly<SessionCloseReceipt>>;
 }
 const positive = (v: unknown): v is number =>
@@ -123,7 +123,13 @@ function receipt(
  * connector/orchestrator installation and a separately authorized backend close
  * callback. Retain the owner across renders; neither teardown nor reconnect calls it.
  * A fresh reopen needs a new token intent and new installation.
- * @throws If the immutable close capture or callback is invalid.
+ *
+ * Later connector replacement does not retarget or invalidate this intent. Close
+ * retires the captured connector, and the Orchestrator only if it still owns that
+ * connector. A replacement remains locally alive but may be remotely fenced if it
+ * shares the captured lifecycle; browser credentials cannot prove lifecycle
+ * equivalence. Backend authorization and generation checks remain authoritative.
+ * @throws If the immutable close capture, initial installation, or callback is invalid.
  */
 export function createSessionCloseOwner(
   input: SessionCloseBinding,
@@ -152,7 +158,8 @@ export function createSessionCloseOwner(
     throw Error('Invalid close intent');
   const binding = Object.freeze({ ...input });
   const connector = local.connector;
-  const orchestrator = local.orchestrator;
+  const retireOrchestrator =
+    local.orchestrator.captureSessionRetirement(connector);
   let outcome: Promise<Readonly<SessionCloseReceipt>> | undefined;
   return Object.freeze({
     close() {
@@ -169,7 +176,7 @@ export function createSessionCloseOwner(
       outcome = promise;
       try {
         connector.retireSession(binding.sessionId);
-        orchestrator.retireSession(connector);
+        retireOrchestrator();
       } catch (error) {
         pending.reject(error);
         return outcome;
