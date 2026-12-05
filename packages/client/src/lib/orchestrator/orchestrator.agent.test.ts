@@ -2179,3 +2179,154 @@ async function waitUntil(
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
 }
+
+it.each([false, true])(
+  'routes push-cleanup submissions under their reserved epoch (nested C: %s)',
+  async (nested) => {
+    const calls: string[] = [];
+    const actions: string[] = [];
+    const replies = new Map<
+      string,
+      ReturnType<typeof Promise.withResolvers<MaelstromResponse>>
+    >();
+    const requests = new Map<string, MessageId>();
+    const boards = { A: orphanBoard, B: mainBoard, C: newBoard };
+    const agents = (['A', 'B', 'C'] as const).map((name) => {
+      const reply = Promise.withResolvers<MaelstromResponse>();
+      replies.set(name, reply);
+      return createMockAgentConnector({
+        process: (message) => {
+          calls.push(name);
+          requests.set(name, message.id);
+          return reply.promise;
+        },
+      });
+    });
+    const [first, second, third] = agents;
+    if (!first || !second || !third) throw new Error('Missing connector');
+    let cleanup = () => {};
+    Object.assign(first.connector, { onPushMessage: () => () => cleanup() });
+    const orchestrator = await connectedOrchestrator(first.connector);
+    let submitted: Promise<MaelstromResponse> | undefined;
+    for (const [name, instanceId] of Object.entries(boards)) {
+      orchestrator.commandProcessor.registerRunner(instanceId, {
+        record: () => {
+          actions.push(name);
+          return Promise.resolve(ok(undefined));
+        },
+      });
+    }
+    cleanup = () => {
+      if (nested) orchestrator.setConnector(third.connector);
+      submitted = orchestrator.processIntent('issued by outgoing push cleanup');
+    };
+    try {
+      orchestrator.setConnector(second.connector);
+      for (const [name, instanceId] of Object.entries(boards)) {
+        replies.get(name)?.resolve({
+          ...createMockEmptyResponse(
+            requests.get(name) ?? MessageId(`unused-${name}`),
+          ),
+          layout: boardLayout([{ instanceId, variant: 'collapsed' }]),
+          executionPlan: [step(instanceId, 'record')],
+        });
+        // Resolve A first and let its actual Layout/Action settle before B/C.
+        await drainMicrotasks();
+      }
+      if (!submitted) throw new Error('Cleanup did not submit');
+      await submitted;
+      await orchestrator.commandProcessor.waitForIdle();
+      expect(actions).toEqual([nested ? 'C' : 'B']);
+      expect(
+        orchestrator.commandProcessor.store.state.instances.has(orphanBoard),
+      ).toBe(false);
+      expect(orchestrator.commandProcessor.store.state.layout).toEqual(
+        boardLayout([
+          { instanceId: nested ? newBoard : mainBoard, variant: 'collapsed' },
+        ]),
+      );
+      expect(calls).toEqual([nested ? 'C' : 'B']);
+    } finally {
+      cleanup = () => {};
+      await orchestrator.dispose();
+    }
+  },
+);
+
+it.each([false, true])(
+  'routes recovery replacement to the winning connector (nested C: %s)',
+  async (nested) => {
+    const calls: string[] = [];
+    const actions: string[] = [];
+    const layoutsAtAction: boolean[] = [];
+    const first = createMockAgentConnector();
+    first.connector.subscribe = (handler) => {
+      handler({ type: 'error', error: new Error('subscription failure') });
+      return () => {};
+    };
+    const make = (name: string) =>
+      createMockAgentConnector({
+        process: async (message) => {
+          calls.push(name);
+          return {
+            ...createMockEmptyResponse(message.id),
+            layout: boardLayout([
+              { instanceId: mainBoard, variant: 'collapsed' },
+            ]),
+            executionPlan: [step(mainBoard, 'record')],
+          };
+        },
+      });
+    const second = make('B');
+    const third = make('C');
+    const released: string[] = [];
+    Object.assign(second.connector, {
+      onPushMessage: () => () => released.push('B'),
+    });
+    Object.assign(third.connector, {
+      onPushMessage: () => () => released.push('C'),
+    });
+    const orchestrator = new Orchestrator(first.connector, {
+      vessels: [boardVessel],
+      connection: { initialDelayMs: 10000, maxDelayMs: 10000 },
+    });
+    orchestrator.commandProcessor.registerRunner(mainBoard, {
+      record: () => {
+        actions.push('record');
+        layoutsAtAction.push(
+          orchestrator.commandProcessor.store.state.instances.has(mainBoard),
+        );
+        return Promise.resolve(ok(undefined));
+      },
+    });
+    const initial = orchestrator.connect();
+    await drainMicrotasks();
+    let replaced = false;
+    const release = orchestrator.diagnostics.subscribe(({ event }) => {
+      if (
+        event.kind === 'client.connection.changed' &&
+        event.metadata.status === 'connecting' &&
+        nested &&
+        !replaced
+      ) {
+        replaced = true;
+        orchestrator.setConnector(third.connector);
+      }
+    });
+    try {
+      orchestrator.setConnector(second.connector);
+      await drainMicrotasks();
+      await initial;
+      await orchestrator.processIntent('winning route');
+      await orchestrator.commandProcessor.waitForIdle();
+      expect(calls).toEqual([nested ? 'C' : 'B']);
+      expect(actions).toEqual(['record']);
+      expect(layoutsAtAction).toEqual([true]);
+      expect(released).toEqual([]);
+    } finally {
+      release();
+      await orchestrator.dispose();
+    }
+    expect(released).toEqual([nested ? 'C' : 'B']);
+  },
+);

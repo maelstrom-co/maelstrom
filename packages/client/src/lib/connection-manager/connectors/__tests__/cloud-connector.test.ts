@@ -28,6 +28,7 @@ import {
 import FakeTimers from '@sinonjs/fake-timers';
 
 import {
+  connectorAttempt,
   CloudAdmissionError,
   CloudConnector,
   ConnectionManager,
@@ -138,7 +139,333 @@ const agentFrame = () =>
     },
   });
 
+describe('CloudConnector admission boundary regressions', () => {
+  test('snapshots chart identity once and ignores caller top-level toJSON', async () => {
+    const connector = await admit();
+    let sessionReads = 0;
+    let idReads = 0;
+    const toJSON = mock(() => ({ ...request('forged'), sessionId: 'wrong' }));
+    const pending = connector.process({
+      ...request(),
+      get sessionId() {
+        return SessionId(++sessionReads === 1 ? 'thread-1' : 'wrong');
+      },
+      get id() {
+        return MessageId(++idReads === 1 ? 'captured' : 'changed');
+      },
+      ...{ toJSON },
+    });
+    expect(sessionReads).toBe(1);
+    expect(idReads).toBe(1);
+    expect(toJSON).not.toHaveBeenCalled();
+    expect(JSON.parse(socket().sent.at(-1) as string)).toMatchObject({
+      sessionId: 'thread-1',
+      id: 'captured',
+      type: 'chart_request',
+    });
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId('captured'),
+        response: response('captured'),
+      }),
+    );
+    expect(await pending).toEqual(response('captured'));
+    const sent = socket().sent.length;
+    await expect(
+      connector.process({ ...request(), sessionId: SessionId('wrong') }),
+    ).rejects.toBeDefined();
+    expect(socket().sent).toHaveLength(sent);
+  });
+
+  test.each(['pause', 'retire'] as const)(
+    'rechecks authority and socket ownership after nested chart serialization can %s them',
+    async (action) => {
+      const connector = await admit();
+      const chart = request();
+      const payload = chart.request;
+      chart.request = {
+        ...payload,
+        ...{
+          toJSON() {
+            if (action === 'pause')
+              socket().emitJson(authorization('paused', 'authority_stale'));
+            else void connector.disconnect();
+            return payload;
+          },
+        },
+      };
+      await expect(connector.process(chart)).rejects.toBeDefined();
+      expect(socket().sent).toHaveLength(1);
+    },
+  );
+
+  test.each(['inserted', 'deduped'] as const)(
+    'uses the captured assistant ID for a %s receipt',
+    async (outcome) => {
+      const connector = await admit();
+      let reads = 0;
+      const pending = connector.addAssistantMessageAcknowledged({
+        get id() {
+          return MessageId(
+            ++reads === 1 ? 'captured-assistant' : 'changed-assistant',
+          );
+        },
+        message: 'hello',
+      });
+      const frame = JSON.parse(socket().sent.at(-1) as string);
+      expect(reads).toBe(1);
+      expect(frame.id).toBe('captured-assistant');
+      emit(
+        AssistantMessageResultMessage({
+          requestId: MessageId(frame.id),
+          sessionId: SessionId('thread-1'),
+          outcome,
+        }),
+      );
+      expect(await pending).toBe(outcome);
+      expect(socket().sent).toHaveLength(2);
+    },
+  );
+
+  test.each(['initial', 'reactivation'] as const)(
+    'expires active authority between observers during %s publication',
+    async (path) => {
+      const connector = create();
+      if (path === 'reactivation') {
+        await admit(connector);
+        socket().emitJson(authorization('paused', 'authority_stale'));
+      }
+      connector.subscribeAuthorization((state) => {
+        if (state.state === 'active') clock.setSystemTime(310_001);
+      });
+      const observed: string[] = [];
+      connector.subscribeAuthorization((state) => {
+        observed.push(`${state.state}:${state.reason}`);
+      });
+      if (path === 'initial') await admit(connector);
+      else socket().emitJson(authorization('active', 'valid'));
+      expect(observed).toEqual(['paused:expired']);
+      expect(connector.authorization).toEqual({
+        state: 'paused',
+        reason: 'expired',
+      });
+      expect(socket().readyState).toBe(FakeWebSocket.OPEN);
+      const sent = socket().sent.length;
+      await expect(connector.process(request())).rejects.toMatchObject({
+        message: 'Session authority expired.',
+      });
+      expect(socket().sent).toHaveLength(sent);
+    },
+  );
+
+  test.each(['late', 'timely', 'expired'] as const)(
+    'classifies a %s throwing bootstrap parse against current authority and deadline',
+    async (path) => {
+      const connector = create();
+      const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+      const pending = connector.connect(SessionId('thread-1'));
+      socket().emitOpen();
+      const parse = spyOn(JSON, 'parse').mockImplementation(() => {
+        if (path === 'late') monotonic.mockReturnValue(5_001);
+        if (path === 'expired') clock.setSystemTime(310_001);
+        throw new SyntaxError('Malformed');
+      });
+      try {
+        socket().onmessage?.({ data: '{' });
+      } finally {
+        parse.mockRestore();
+        monotonic.mockRestore();
+      }
+      await expect(pending).rejects.toMatchObject(
+        path === 'expired'
+          ? { message: 'Session authority expired.', retryable: false }
+          : {
+              code: path === 'late' ? 'bootstrap_timeout' : 'invalid_request',
+              retryable: path === 'late',
+            },
+      );
+      if (path === 'late') await admit(connector);
+      else
+        await expect(
+          connector.connect(SessionId('thread-1')),
+        ).rejects.toBeDefined();
+    },
+  );
+
+  test.each(
+    (['invalid', 'rejection', 'ready'] as const).flatMap((frame) =>
+      (['late', 'timely', 'expired'] as const).map((path) => ({ frame, path })),
+    ),
+  )(
+    'rechecks authority and deadline after $path bootstrap validation of $frame',
+    async ({ frame, path }) => {
+      const connector = create();
+      const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+      const pending = connector.connect(SessionId('thread-1'));
+      socket().emitOpen();
+      const data =
+        frame === 'ready'
+          ? ready()
+          : frame === 'rejection'
+            ? {
+                type: 'runtime.admission.rejected',
+                protocol: 'session-token-v1',
+                code: 'session_occupied',
+              }
+            : { type: 'invalid' };
+      const originalKeys = Object.keys;
+      let validationCalls = 0;
+      const keys = spyOn(Object, 'keys').mockImplementation((value: object) => {
+        if ((value as { type?: unknown }).type === data.type) {
+          validationCalls++;
+          if (path === 'late') monotonic.mockReturnValue(5_001);
+          if (path === 'expired') clock.setSystemTime(310_001);
+        }
+        return originalKeys(value);
+      });
+      try {
+        socket().emitJson(data);
+      } finally {
+        keys.mockRestore();
+        monotonic.mockRestore();
+      }
+      expect(validationCalls).toBeGreaterThan(0);
+      if (frame === 'ready' && path === 'timely') {
+        await pending;
+        expect(connector.ready?.connectionId).toBe('connection-1');
+      } else {
+        await expect(pending).rejects.toMatchObject(
+          path === 'expired'
+            ? { message: 'Session authority expired.', retryable: false }
+            : {
+                code:
+                  path === 'late'
+                    ? 'bootstrap_timeout'
+                    : frame === 'rejection'
+                      ? 'session_occupied'
+                      : 'invalid_request',
+                retryable: path === 'late',
+              },
+        );
+        if (path === 'late') await admit(connector);
+        else
+          await expect(
+            connector.connect(SessionId('thread-1')),
+          ).rejects.toBeDefined();
+      }
+    },
+  );
+
+  test('preserves sanitized occupancy error across the ready/subscription gap', async () => {
+    const connector = create();
+    const manager = new ConnectionManager(connector, {
+      sessionId: SessionId('thread-1'),
+      initialDelayMs: 10,
+      maxRetries: 3,
+    });
+    const closed = mock(() => {});
+    manager.events.on('circuit_closed', closed);
+    try {
+      const result = manager.connect().catch((error: unknown) => error);
+      socket().emitOpen();
+      socket().emitJson(ready());
+      socket().emitClose(4409, 'untrusted reason');
+      const error = await result;
+      expect(error).toBeInstanceOf(CloudAdmissionError);
+      expect(error).toMatchObject({
+        code: 'session_occupied',
+        retryable: false,
+        message: 'Session connection is occupied.',
+      });
+      expect(closed).not.toHaveBeenCalled();
+      expect(error).toBe(manager.store.state.connectionError);
+      await clock.tickAsync(120_000);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+});
+
 describe('CloudConnector routing', () => {
+  test('merged recovery routing isolates malformed response kinds with a shared chart ID', async () => {
+    const connector = await admit();
+    const recovery = connector.getRecoverySnapshot(SessionId('thread-1'));
+    const { id } = JSON.parse(socket().sent.at(-1) as string);
+    const chart = connector.process(request(id));
+    socket().emitJson({ type: 'engine.history.response', requestId: id });
+    const rejected = recovery.catch((error: unknown) => error);
+    socket().emitJson({
+      type: 'engine.recovery.response',
+      sessionId: 'thread-1',
+      requestId: id,
+    });
+    expect(await rejected).toMatchObject({ kind: 'invalid_response' });
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId(id),
+        response: response(id),
+      }),
+    );
+    expect(await chart).toEqual(response(id));
+  });
+
+  test.each(['engine.error', 'engine.history.response'])(
+    'merged recovery routing handles malformed %s without cross-kind rejection',
+    async (type) => {
+      const connector = await admit();
+      const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+      const { id } = JSON.parse(socket().sent.at(-1) as string);
+      const result = pending.catch((error: unknown) => error);
+      socket().emitJson({ type, requestId: id, sessionId: 'thread-1' });
+      socket().emitJson({
+        type: 'engine.recovery.response',
+        requestId: id,
+        sessionId: 'thread-1',
+        entries: [],
+        unknownAttempts: [],
+      });
+      if (type === 'engine.error')
+        expect(await result).toMatchObject({ kind: 'invalid_response' });
+      else expect(await result).toEqual({ entries: [], unknownAttempts: [] });
+    },
+  );
+
+  test('merged recovery read ignores foreign and retired dial responses without replay', async () => {
+    const connector = await admit();
+    const oldSocket = socket();
+    const oldDelivery = oldSocket.onmessage;
+    const first = connector
+      .getRecoverySnapshot(SessionId('thread-1'))
+      .catch((error: unknown) => error);
+    await connector.disconnect();
+    expect(await first).toBeInstanceOf(Error);
+    await admit(connector);
+    const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+    const { id } = JSON.parse(socket().sent.at(-1) as string);
+    const frame = {
+      type: 'engine.recovery.response',
+      requestId: id,
+      sessionId: 'thread-1',
+      entries: [],
+      unknownAttempts: [],
+    };
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    oldDelivery?.({ data: JSON.stringify(frame) });
+    socket().emitJson({ ...frame, sessionId: 'foreign' });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    socket().emitJson(frame);
+    expect(await pending).toEqual({ entries: [], unknownAttempts: [] });
+    expect(socket().sent.map((raw) => JSON.parse(raw as string).type)).toEqual([
+      'runtime.authenticate',
+      'client.recovery.get',
+    ]);
+  });
+
   test('reads recorded unknown outcomes without replay and retires pending recovery on disconnect', async () => {
     const connector = await admit();
     const snapshot: SessionRecoverySnapshot = {
@@ -556,6 +883,7 @@ describe('CloudConnector authorization gate', () => {
       connector.subscribe(events);
       ws.emitClose(1013, 'raw-secret');
       expect(events).toHaveBeenCalledWith({
+        error: expect.any(Error),
         type: 'disconnected',
         clean: false,
         retryable: false,
@@ -644,6 +972,7 @@ describe('CloudConnector authorization gate', () => {
       socket().emitJson(control);
       expect(connector.ready).toBeNull();
       expect(events).toHaveBeenCalledWith({
+        error: expect.any(Error),
         type: 'disconnected',
         clean: false,
         retryable: false,
@@ -1470,7 +1799,8 @@ describe('CloudConnector admission', () => {
         sessionId: 'thread-1',
         sessionToken: original,
       };
-      const connector = create(options);
+      const connector = new CloudConnector(options);
+      connectors.push(connector);
       options.url = 'wss://other.example/connect';
       options.sessionId = 'wrong';
       original.sessionId = 'wrong';
@@ -1770,4 +2100,440 @@ describe('CloudConnector admission', () => {
     expect(await connector.connect(SessionId('thread-1'))).toBeUndefined();
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
+});
+
+describe('CloudConnector admission review regressions', () => {
+  test.each([2_147_483_648, Number.MAX_SAFE_INTEGER])(
+    'rejects overflowing response timeout %s before dialing',
+    (timeout) => {
+      expect(() => create({ timeout })).toThrow(
+        new CloudAdmissionError('invalid_request'),
+      );
+      expect(FakeWebSocket.instances).toHaveLength(0);
+    },
+  );
+
+  test('accepts the maximum supported response timeout', () => {
+    expect(create({ timeout: 2_147_483_647 }).ready).toBeNull();
+  });
+
+  test('a malformed assistant receipt cannot reject a chart sharing its ID', async () => {
+    const connector = await admit();
+    const chart = connector.process(request('shared-malformed'));
+    const assistant = connector
+      .addAssistantMessageAcknowledged({
+        id: MessageId('shared-malformed'),
+        message: 'hello',
+      })
+      .catch((error: unknown) => error);
+    socket().emitJson({
+      type: 'engine.assistant_message.result',
+      requestId: 'shared-malformed',
+      sessionId: 'thread-1',
+      outcome: 'invalid',
+    });
+    expect(await assistant).toMatchObject({ kind: 'invalid_response' });
+    emit(
+      MaelstromResponseMessage({
+        requestId: MessageId('shared-malformed'),
+        response: response('shared-malformed'),
+      }),
+    );
+    expect(await chart).toEqual(response('shared-malformed'));
+  });
+
+  test.each(['thread-1', 'foreign-session'])(
+    'history entries must belong to the admitted session: %s',
+    async (sessionId) => {
+      const connector = await admit();
+      const pending = connector
+        .getHistory(SessionId('thread-1'))
+        .catch((error: unknown) => error);
+      const id = JSON.parse(socket().sent.at(-1) as string).id as string;
+      const entries = [
+        {
+          kind: 'turn' as const,
+          id: MessageId('turn-1'),
+          sessionId: SessionId(sessionId),
+          timestamp: 10_000,
+          userIntent: 'hello',
+          assistantMessage: 'hi',
+        },
+      ];
+      emit(HistoryResponseMessage({ requestId: MessageId(id), entries }));
+      if (sessionId === 'thread-1') expect(await pending).toEqual(entries);
+      else expect(await pending).toMatchObject({ kind: 'invalid_response' });
+    },
+  );
+
+  test('a rejection parsed after the deadline is retryable rather than latched occupancy', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    socket().emitOpen();
+    const original = JSON.parse;
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+    const parse = spyOn(JSON, 'parse').mockImplementation((raw: string) => {
+      const value: unknown = original(raw);
+      monotonic.mockReturnValue(5_001);
+      return value;
+    });
+    try {
+      socket().emitJson({
+        type: 'runtime.admission.rejected',
+        protocol: 'session-token-v1',
+        code: 'session_occupied',
+      });
+    } finally {
+      parse.mockRestore();
+      monotonic.mockRestore();
+    }
+    await expect(pending).rejects.toMatchObject({
+      code: 'bootstrap_timeout',
+      retryable: true,
+    });
+    await admit(connector);
+  });
+
+  test('initial active observers can use admitted history even when they run beyond bootstrap deadline', async () => {
+    const connector = create();
+    let history: Promise<unknown> | undefined;
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+    connector.subscribeAuthorization((state) => {
+      if (state.state !== 'active') return;
+      expect(connector.ready?.connectionId).toBe('connection-1');
+      history = connector.getHistory(SessionId('thread-1'));
+      monotonic.mockReturnValue(5_001);
+    });
+    try {
+      await admit(connector);
+      expect(history).toBeDefined();
+      const id = JSON.parse(socket().sent.at(-1) as string).id as string;
+      emit(HistoryResponseMessage({ requestId: MessageId(id), entries: [] }));
+      expect(await history).toEqual([]);
+    } finally {
+      monotonic.mockRestore();
+    }
+  });
+});
+
+test('drops pushed history with a foreign inner session only', async () => {
+  const connector = await admit();
+  const events: unknown[] = [];
+  connector.onEvent((event) => events.push(event));
+  for (const [outer, session] of [
+    ['thread-1', 'foreign'],
+    ['foreign', 'thread-1'],
+    ['thread-1', 'thread-1'],
+  ] as const) {
+    emit(
+      AgentEventMessage({
+        sessionId: SessionId(outer),
+        event: {
+          type: 'history',
+          version: AGENT_WIRE_VERSION,
+          entry: {
+            kind: 'turn',
+            id: MessageId(session),
+            sessionId: SessionId(session),
+            timestamp: 1,
+            userIntent: 'hello',
+          },
+        },
+      }),
+    );
+  }
+  emit(
+    AgentEventMessage({
+      sessionId: SessionId('thread-1'),
+      event: {
+        type: 'message',
+        version: AGENT_WIRE_VERSION,
+        runId: RunId('run'),
+        turnId: 'turn',
+        delta: 'matched',
+      },
+    }),
+  );
+  expect(events).toMatchObject([
+    { type: 'history', entry: { sessionId: 'thread-1' } },
+    { type: 'message', delta: 'matched' },
+  ]);
+});
+
+test('retirement delivers old registrations once despite redial, excludes new and removed registrations', async () => {
+  const connector = await admit();
+  const delivered: string[] = [];
+  let next: Promise<void> | undefined;
+  let remove = () => {};
+  const removed = () => delivered.push('removed');
+  connector.subscribe(() => {
+    delivered.push('first');
+    next = connector.connect(SessionId('thread-1'));
+    remove();
+    connector.subscribe(removed);
+    connector.subscribe(() => delivered.push('new'));
+  });
+  connector.subscribe(() => delivered.push('second'));
+  remove = connector.subscribe(removed);
+  socket().emitClose(1006);
+  expect(delivered).toEqual(['first', 'second']);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await next;
+  expect(connector.ready?.connectionId).toBe('connection-2');
+});
+
+test('active observer retirement rejects A while B remains pending', async () => {
+  const connector = create();
+  let next: Promise<void> | undefined;
+  let once = false;
+  connector.subscribeAuthorization((state) => {
+    if (state.state !== 'active' || once) return;
+    once = true;
+    void connector.disconnect();
+    next = connector.connect(SessionId('thread-1'));
+  });
+  const manager = new ConnectionManager(connector, {
+    sessionId: SessionId('thread-1'),
+    maxRetries: 1,
+  });
+  const first = manager.connect().catch((error: unknown) => error);
+  socket().emitOpen();
+  socket().emitJson(ready());
+  expect(await first).toMatchObject({
+    message: 'Cloud connection disconnected.',
+  });
+  expect(manager.store.state.connectionStatus).not.toBe('connected');
+  expect(connector.ready).toBeNull();
+  let nextSettled = false;
+  void next?.then(() => {
+    nextSettled = true;
+  });
+  await Promise.resolve();
+  expect(nextSettled).toBe(false);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await next;
+  expect(nextSettled).toBe(true);
+  await manager.dispose();
+});
+
+test.each([
+  [1, false],
+  [2, false],
+  [1, true],
+  [2, true],
+] as const)(
+  'queued retirement across %s manager awaits with B admitted=%s retains A ownership',
+  async (depth, admitted) => {
+    const connector = create();
+    const id = SessionId('thread-1');
+    let next: Promise<void> | undefined;
+    let once = false;
+    connector.subscribeAuthorization((state) => {
+      if (state.state !== 'active' || once) return;
+      once = true;
+      const retire = () => {
+        void connector.disconnect();
+        next = connector.connect(id);
+        if (admitted) {
+          socket().emitOpen();
+          socket().emitJson(ready({ connectionId: 'connection-2' }));
+        }
+      };
+      void Promise.resolve().then(() => {
+        if (depth === 1) retire();
+        else void Promise.resolve().then(retire);
+      });
+    });
+    const manager = new ConnectionManager(connector, {
+      sessionId: id,
+      maxRetries: 1,
+    });
+    const statuses: string[] = [];
+    manager.events.on('connection_status_changed', ({ status }) =>
+      statuses.push(status),
+    );
+    const first = manager.connect().catch((error: unknown) => error);
+    socket().emitOpen();
+    socket().emitJson(ready());
+    try {
+      expect(await first).toMatchObject({
+        message: 'Cloud connection disconnected.',
+      });
+      expect(statuses).not.toContain('connected');
+      expect(connector.ready?.connectionId ?? null).toBe(
+        admitted ? 'connection-2' : null,
+      );
+      if (admitted) {
+        await manager.connect();
+        expect(manager.store.state.connectionStatus).toBe('connected');
+      }
+    } finally {
+      socket().emitOpen();
+      socket().emitJson(ready({ connectionId: 'connection-2' }));
+      await next;
+      await manager.dispose();
+    }
+  },
+);
+
+test.each(
+  (['replacement', 'reconnect', 'half-open'] as const).flatMap((path) =>
+    ([0, 1, 2] as const).flatMap((depth) =>
+      [false, true].map((admitted) => ({ path, depth, admitted })),
+    ),
+  ),
+)(
+  '$path handoff observes retirement at depth $depth without disconnecting B (admitted=$admitted)',
+  async ({ path, depth, admitted }) => {
+    let connector = create();
+    const id = SessionId('thread-1');
+    const manager = new ConnectionManager(connector, {
+      sessionId: id,
+      maxRetries: 1,
+      initialDelayMs: 10,
+      maxDelayMs: 10,
+      circuitBreakerTimeoutMs: 20,
+    });
+    let next: Promise<void> | undefined;
+    try {
+      const initial = manager.connect().catch((error: unknown) => error);
+      if (path === 'half-open') {
+        socket().emitClose(1013);
+        await initial;
+        await clock.tickAsync(21);
+      } else {
+        socket().emitOpen();
+        socket().emitJson(ready());
+        await initial;
+        if (path === 'replacement') {
+          connector = create();
+          manager.setConnector(connector);
+          await clock.tickAsync(0);
+        } else {
+          socket().emitJson(authorization('paused', 'authority_stale'));
+          socket().emitClose(1006);
+          await clock.tickAsync(11);
+        }
+      }
+      const statuses: string[] = [];
+      manager.events.on('connection_status_changed', ({ status }) =>
+        statuses.push(status),
+      );
+      let once = false;
+      connector.subscribeAuthorization((state) => {
+        if (state.state !== 'active' || once) return;
+        once = true;
+        const retire = () => {
+          void connector.disconnect();
+          next = connector.connect(id);
+          if (admitted) {
+            socket().emitOpen();
+            socket().emitJson(ready({ connectionId: 'connection-2' }));
+          }
+        };
+        if (depth === 0) retire();
+        else
+          void Promise.resolve().then(() => {
+            if (depth === 1) retire();
+            else void Promise.resolve().then(retire);
+          });
+      });
+      socket().emitOpen();
+      socket().emitJson(ready());
+      await clock.tickAsync(0);
+      expect(statuses).not.toContain('connected');
+      expect(manager.store.state.connectionStatus).not.toBe('connected');
+      expect(connector.ready?.connectionId ?? null).toBe(
+        admitted ? 'connection-2' : null,
+      );
+      if (!admitted) {
+        let settled = false;
+        void next?.then(() => {
+          settled = true;
+        });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        socket().emitOpen();
+        socket().emitJson(ready({ connectionId: 'connection-2' }));
+      }
+      await next;
+      expect(connector.ready?.connectionId).toBe('connection-2');
+    } finally {
+      await manager.dispose();
+    }
+  },
+);
+
+test('B pre-admission failure reaches only its handle and surviving live registrations once', async () => {
+  const connector = await admit();
+  const a = connector[connectorAttempt](SessionId('thread-1'));
+  await connector.disconnect();
+  const b = connector[connectorAttempt](SessionId('thread-1'));
+  const outcome = b.ready.catch((error: unknown) => error);
+  let settled = false;
+  void outcome.then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  const retiredA: unknown[] = [];
+  a.subscribe((event) => retiredA.push(event));
+  const events: unknown[] = [];
+  const live: unknown[] = [];
+  b.subscribe((event) => events.push(event));
+  connector.subscribe((event) => live.push(event));
+  expect(events).toHaveLength(0);
+  expect(live).toHaveLength(0);
+  socket().emitClose(1013);
+  expect(await outcome).toBeInstanceOf(CloudAdmissionError);
+  expect(events).toMatchObject([
+    { type: 'disconnected', error: { code: 'temporary_failure' } },
+  ]);
+  expect(live).toEqual(events);
+  expect(retiredA).toMatchObject([
+    { type: 'disconnected', message: 'Cloud connection disconnected.' },
+  ]);
+  const c = connector[connectorAttempt](SessionId('thread-1'));
+  let readyC = false;
+  void c.ready.then(() => {
+    readyC = true;
+  });
+  await Promise.resolve();
+  expect(readyC).toBe(false);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-3' }));
+  await c.ready;
+  expect(readyC).toBe(true);
+  expect(events).toHaveLength(1);
+});
+
+test('attempt retirement preserves joined handles and removed registration identities', async () => {
+  const connector = await admit();
+  const a = connector[connectorAttempt](SessionId('thread-1'));
+  const join = connector[connectorAttempt](SessionId('thread-1'));
+  expect(a.ready).toBe(join.ready);
+  const delivered: string[] = [];
+  let remove = () => {};
+  const removed = () => delivered.push('removed');
+  a.subscribe(() => {
+    delivered.push('first');
+    remove();
+  });
+  remove = join.subscribe(removed);
+  join.subscribe(() => delivered.push('second'));
+  await connector.disconnect();
+  expect(delivered).toEqual(['first', 'second']);
+  const b = connector[connectorAttempt](SessionId('thread-1'));
+  const late: unknown[] = [];
+  a.subscribe((event) => late.push(event));
+  b.subscribe(() => delivered.push('B'));
+  expect(late).toHaveLength(1);
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await b.ready;
+  await connector.disconnect();
+  expect(delivered).toEqual(['first', 'second', 'B']);
+  expect(late).toHaveLength(1);
 });
