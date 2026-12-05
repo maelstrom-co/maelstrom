@@ -230,7 +230,7 @@ describe('demo Live credential boundaries', () => {
         expect(new Headers(init?.headers).get('authorization')).toBe(
           'Bearer fixture-server-key',
         );
-        expect(init?.redirect).toBe('error');
+        expect(init?.redirect).toBe('manual');
         expect(JSON.parse(String(init?.body)).session.model).toBe(model);
         return Response.json(answer, { status: 201 });
       });
