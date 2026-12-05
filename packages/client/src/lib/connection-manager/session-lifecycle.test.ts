@@ -118,3 +118,58 @@ test('lost callback stays unknown, is not replayed and never restores local auth
   expect(callback).toHaveBeenCalledTimes(1);
   await expect(owner.connector.connect(SessionId('session'))).rejects.toThrow();
 });
+
+for (const field of ['state', 'lifecycle', 'accessFence', 'history'] as const) {
+  test.each(['array', 'boxed', 'coercible'] as const)(
+    `rejects ${field} as a %s instead of a primitive enum`,
+    async (shape) => {
+      const value = structuredClone(closed);
+      if (field !== 'state') Object.assign(value, { state: 'pending' });
+      if (field === 'lifecycle') {
+        Object.assign(value, { resultLifecycleGeneration: null });
+        Object.assign(value.effects, {
+          lifecycle: 'not_started',
+          accessFence: 'not_applicable',
+        });
+      }
+      const target = field === 'state' ? value : value.effects;
+      const primitive = field === 'state' ? value.state : value.effects[field];
+      const malformed =
+        shape === 'array'
+          ? [primitive]
+          : shape === 'boxed'
+            ? new String(primitive)
+            : { toString: () => primitive };
+      Object.assign(target, { [field]: malformed });
+      const callback = mock(async () => value);
+      const close = createSessionCloseOwner(binding, local(), callback);
+      expect(await close.close()).toMatchObject({
+        state: 'unknown',
+        resultLifecycleGeneration: null,
+        effects: {
+          lifecycle: 'unknown',
+          accessFence: 'unknown',
+          history: 'unknown',
+        },
+      });
+      await close.close();
+      expect(callback).toHaveBeenCalledTimes(1);
+    },
+  );
+}
+
+test('preserves a primitive rejected receipt without claiming vacancy', async () => {
+  const value = {
+    ...binding,
+    resultLifecycleGeneration: null,
+    state: 'rejected' as const,
+    effects: {
+      lifecycle: 'not_started' as const,
+      token: 'not_applicable' as const,
+      accessFence: 'not_applicable' as const,
+      history: 'retained' as const,
+    },
+  };
+  const close = createSessionCloseOwner(binding, local(), async () => value);
+  expect(await close.close()).toEqual(value);
+});

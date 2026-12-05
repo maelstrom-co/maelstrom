@@ -6,7 +6,11 @@ export interface SessionTokenRequest {
   sessionId: string;
 }
 
-/** Ephemeral session authority returned by the customer's backend. */
+/**
+ * Ephemeral session authority with exactly three own enumerable fields:
+ * `sessionId`, `token`, and `expiresAt`. Extra fields are rejected at runtime;
+ * backend adapters must project these fields rather than return a larger response.
+ */
 export interface SessionTokenResult {
   /** Exact identity supplied in the corresponding request. */
   sessionId: string;
@@ -16,7 +20,10 @@ export interface SessionTokenResult {
   expiresAt: number;
 }
 
-/** Customer backend boundary for operation-specific authorization and token acquisition. */
+/**
+ * Customer backend boundary for operation-specific authorization and token acquisition.
+ * Return only the exact three-field {@link SessionTokenResult} shape.
+ */
 export type GetSessionToken = (
   request: SessionTokenRequest,
 ) => Promise<SessionTokenResult>;
@@ -33,11 +40,13 @@ export function readSessionTokenResult(
       expectedSessionId.trim().length === 0 ||
       !value ||
       typeof value !== 'object' ||
-      Array.isArray(value) ||
-      Object.keys(value).length !== 3 ||
-      !['sessionId', 'token', 'expiresAt'].every((key) =>
-        Object.hasOwn(value, key),
-      )
+      Array.isArray(value)
+    )
+      return null;
+    const keys = Object.keys(value);
+    if (
+      keys.length !== 3 ||
+      !['sessionId', 'token', 'expiresAt'].every((key) => keys.includes(key))
     )
       return null;
     const { sessionId, token, expiresAt } = value as SessionTokenResult;

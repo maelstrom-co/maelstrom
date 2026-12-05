@@ -214,6 +214,7 @@ export function createProvider(
       connector instanceof CloudConnector && !hasExplicitSessionId;
     // An abandoned render must never become the fallback for a refused swap.
     const committedConnectorRef = useRef(connector);
+    const cloudRefusalEpisodeRef = useRef(false);
     const activeConnector = rejectedCloudConnector
       ? committedConnectorRef.current
       : connector;
@@ -406,6 +407,8 @@ export function createProvider(
     useEffect(() => {
       if (!orchestrator) return;
       if (rejectedCloudConnector) {
+        if (cloudRefusalEpisodeRef.current) return;
+        cloudRefusalEpisodeRef.current = true;
         onErrorRef.current?.(
           new Error('CloudConnector requires an explicit sessionId.'),
         );
@@ -413,6 +416,7 @@ export function createProvider(
       }
       orchestrator.setConnector(connector);
       committedConnectorRef.current = connector;
+      cloudRefusalEpisodeRef.current = false;
     }, [orchestrator, connector, rejectedCloudConnector, onErrorRef]);
 
     // Same reasoning as the setConnector effect above, for layoutMode — with

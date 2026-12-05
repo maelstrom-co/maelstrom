@@ -310,3 +310,8 @@ export type {
   SessionRecoverySnapshot,
   SessionUnknownAttempt,
 } from '@maelstrom-co/protocol';
+export {
+  connectorAttempt,
+  type ConnectorAttempt,
+  type AttemptConnector,
+} from './lib/connection-manager/connector.types.js';
