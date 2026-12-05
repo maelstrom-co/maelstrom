@@ -299,3 +299,9 @@ export type {
   VoiceSession,
   VoiceSessionState,
 } from './lib/voice-session/voice-session.types.js';
+
+export {
+  connectorAttempt,
+  type ConnectorAttempt,
+  type AttemptConnector,
+} from './lib/connection-manager/connector.types.js';

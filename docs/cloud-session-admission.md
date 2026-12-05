@@ -13,9 +13,17 @@ create, reopen, or renewal operation.
 import { CloudConnector, prepareSessionToken } from '@maelstrom-co/client';
 import type { GetSessionToken } from '@maelstrom-co/client';
 import { createMaelstrom } from '@maelstrom-co/react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const m = createMaelstrom({ vessels: [] });
+
+function AdmissionStatus({ clearError }: { clearError: () => void }) {
+  const status = m.useMaelstrom((state) => state.connectionStatus);
+  useEffect(() => {
+    if (status === 'connected') clearError();
+  }, [status, clearError]);
+  return null;
+}
 
 function Application({
   sessionId,
@@ -34,7 +42,8 @@ function Application({
     sessionId: string;
     connector: CloudConnector;
   } | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [preparationFailure, setPreparationFailure] = useState<string | null>(null);
+  const [admissionFailure, setAdmissionFailure] = useState<string | null>(null);
   const [visible, setVisible] = useState(true);
 
   async function createExplicitly() {
@@ -42,7 +51,7 @@ function Application({
     preparing.current = true;
     // Capture the customer's exact ID for this intent, without normalization.
     const requestedId = sessionId;
-    setFailure(null);
+    setPreparationFailure(null);
     try {
       if (
         typeof projectId !== 'string' ||
@@ -70,7 +79,7 @@ function Application({
       });
     } catch {
       // Unknown outcomes may have had a server-side effect. Do not replay.
-      setFailure('Explicit session creation did not produce usable authority.');
+      setPreparationFailure('Explicit session creation did not produce usable authority.');
     } finally {
       preparing.current = false;
     }
@@ -78,15 +87,17 @@ function Application({
 
   return (
     <>
-      <button onClick={createExplicitly}>Create session explicitly</button>
-      <button onClick={() => setVisible((value) => !value)}>Toggle view</button>
-      {failure && <p>{failure}</p>}
+      <button type="button" onClick={createExplicitly}>Create session explicitly</button>
+      <button type="button" onClick={() => setVisible((value) => !value)}>Toggle view</button>
+      {preparationFailure && <p>{preparationFailure}</p>}
+      {admissionFailure && <p>{admissionFailure}</p>}
       {visible && connection && (
         <m.Provider
           connector={connection.connector}
           sessionId={connection.sessionId}
-          onError={() => setFailure('Session admission unavailable.')}
+          onError={() => setAdmissionFailure('Session admission unavailable.')}
         >
+          <AdmissionStatus clearError={() => setAdmissionFailure(null)} />
           <p>Application content</p>
         </m.Provider>
       )}
@@ -96,8 +107,11 @@ function Application({
 ```
 
 If connector construction fails on local configuration, correct that configuration
-and click again to reuse the retained preparation. A rejected or ambiguous
-preparation remains retained too; the click never repeats its backend operation.
+and click again to reuse the retained preparation **only while its authority
+remains usable**. Otherwise the application must explicitly authorize/acquire
+appropriate new authority, never automatically replay create or reopen.
+A rejected or ambiguous preparation remains retained too; the click never repeats
+its backend operation.
 
 For native Cloud admission, obtain `projectId` and the query-free `/connect`
 `runtimeUrl` from explicit public application configuration. For example, the
@@ -114,10 +128,30 @@ omitted/blank original Provider ID; generic connectors retain their historical
 optional-ID behavior. A later `sessionId` prop cannot change the Provider's
 original identity: use a keyed remount for a different session.
 
+Project backend responses to the exact result shape, without extra fields:
+
+```ts
+const getSessionToken: GetSessionToken = async (request) => {
+  const value = await backend(request);
+  return {
+    sessionId: value.sessionId,
+    token: value.token,
+    expiresAt: value.expiresAt,
+  };
+};
+```
+
+In this no-work example, `onError` displays startup/admission failures. In an
+application that submits work, that hook also reports processing failures;
+route those separately rather than labeling every error an admission failure.
+The child observes the current Provider and clears only admission errors when
+it connects, including after an automatic half-open probe or a genuine remount.
+It does not prepare another token intent.
+
 Keep `Application` above any keyed/Activity subtree that remounts the Provider.
 The toggle demonstrates a genuine Provider unmount/remount without reauthorizing
 creation. StrictMode effect reactivation and transport retry reuse retained
-authority too. Disposal or a browser close event is **not** server-side slot
+authority too, while it remains usable. Disposal or a browser close event is **not** server-side slot
 release evidence: rapid remount may truthfully fail with `session_occupied`.
 Do not evict the incumbent or acquire new authority to conceal that outcome.
 

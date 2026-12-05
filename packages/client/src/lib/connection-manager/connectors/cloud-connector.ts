@@ -22,6 +22,8 @@ import type { Unsubscribe } from '../../types.js';
 import { RequestCorrelator } from '../../utils/request-correlator.js';
 import {
   ConnectorError,
+  connectorAttempt,
+  type ConnectorAttempt,
   WireEngineError,
   type ConnectorEvent,
   type AcknowledgedAssistantConnector,
@@ -187,6 +189,8 @@ type Renewal = {
 
 type Attempt = {
   nextExchangeId: number | null;
+  retirement: ConnectorEvent | null;
+  handlers: Set<(event: ConnectorEvent) => void>;
   socket: WebSocket | null;
   promise: Promise<void>;
   resolve: () => void;
@@ -232,9 +236,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   #expired = false;
   #denied = false;
   #terminal: ConnectorError | null = null;
+  #retiring = 0;
   #lastDisconnect: Extract<ConnectorEvent, { type: 'disconnected' }> | null =
     null;
-  #handlers = new Map<(event: ConnectorEvent) => void, symbol>();
+  #handlers = new Set<(event: ConnectorEvent) => void>();
   #authorizationHandlers = new Set<
     (authorization: Readonly<CloudAuthorization>) => void
   >();
@@ -640,20 +645,27 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Replays only a current transport disconnect across the readiness/subscription handoff gap. */
   subscribe(handler: (event: ConnectorEvent) => void): Unsubscribe {
-    this.#handlers.set(handler, Symbol());
-    if (this.#lastDisconnect) notify(new Set([handler]), this.#lastDisconnect);
+    const registration = (event: ConnectorEvent) => handler(event);
+    this.#handlers.add(registration);
+    if (this.#lastDisconnect && this.#retiring === 0)
+      notify(new Set([registration]), this.#lastDisconnect);
     return () => {
-      this.#handlers.delete(handler);
+      this.#handlers.delete(registration);
     };
   }
   /** Joins only this exact session's pending/admitted connection; never acquires new authority. */
   connect(sessionId: SessionId): Promise<void> {
-    if (sessionId !== this.#token.sessionId)
-      return Promise.reject(new CloudAdmissionError('invalid_request'));
-    const unusable = this.#authorityError();
-    if (unusable) return Promise.reject(unusable);
-    if (this.#terminal) return Promise.reject(this.#terminal);
-    if (this.#attempt) return this.#attempt.promise;
+    return this[connectorAttempt](sessionId).ready;
+  }
+  /** Captures one dial; its retirement remains observable after replacement admission. */
+  [connectorAttempt](sessionId: SessionId): ConnectorAttempt {
+    const invalid =
+      sessionId !== this.#token.sessionId
+        ? new CloudAdmissionError('invalid_request')
+        : (this.#authorityError() ?? this.#terminal);
+    if (invalid)
+      return { ready: Promise.reject(invalid), subscribe: () => () => {} };
+    if (this.#attempt) return this.#attemptHandle(this.#attempt);
     let resolve!: () => void;
     let reject!: (error: Error) => void;
     const promise = new Promise<void>((done, fail) => {
@@ -662,6 +674,8 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     });
     const attempt: Attempt = {
       nextExchangeId: 1,
+      retirement: null,
+      handlers: new Set(),
       socket: null,
       promise,
       resolve,
@@ -715,7 +729,21 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
             }),
         );
     }
-    return promise;
+    return this.#attemptHandle(attempt);
+  }
+  #attemptHandle(attempt: Attempt): ConnectorAttempt {
+    return {
+      ready: attempt.promise,
+      subscribe: (handler) => {
+        const registration = (event: ConnectorEvent) => handler(event);
+        attempt.handlers.add(registration);
+        if (attempt.retirement)
+          notify(new Set([registration]), attempt.retirement);
+        return () => {
+          attempt.handlers.delete(registration);
+        };
+      },
+    };
   }
   /** Retires local ownership and pending admission; this is not remote termination/vacancy evidence. */
   async disconnect(): Promise<void> {
@@ -730,9 +758,17 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Sends one chart request and waits for its validated response, not settled UI/Action application. */
   async process(message: ChartRequestMessage): Promise<MaelstromResponse> {
-    const attempt = this.#gate(message.sessionId);
-    return this.#correlate(attempt, this.#chart, message.id, () =>
-      encodeEnvelope(message),
+    const { sessionId, id, timestamp, request } = message;
+    const envelope: ChartRequestMessage = {
+      type: 'chart_request',
+      sessionId,
+      id,
+      timestamp,
+      request,
+    };
+    const attempt = this.#gate(sessionId);
+    return this.#correlate(attempt, this.#chart, id, () =>
+      encodeEnvelope(envelope),
     );
   }
   /** Fetches only this bound session's authoritative history; no empty history is synthesized. */
@@ -764,12 +800,13 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     message: AssistantMessage,
   ): Promise<AssistantMessageOutcome> {
     const attempt = this.#gate();
-    return this.#correlate(attempt, this.#assistant, message.id, () =>
+    const { id, message: content } = message;
+    return this.#correlate(attempt, this.#assistant, id, () =>
       encodeEnvelope(
         AcknowledgedAssistantMessage({
           sessionId: this.#token.sessionId as SessionId,
-          content: message.message,
-          id: message.id,
+          content,
+          id,
         }),
       ),
     );
@@ -972,7 +1009,11 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         return;
       }
       case 'engine.agent.event':
-        if (envelope.sessionId === this.#token.sessionId)
+        if (
+          envelope.sessionId === this.#token.sessionId &&
+          (envelope.event.type !== 'history' ||
+            envelope.event.entry.sessionId === this.#token.sessionId)
+        )
           notify(this.#agentHandlers, envelope.event, () =>
             this.#deliverable(attempt),
           );
@@ -1021,11 +1062,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       );
     }
     const snapshot = this.#authorization;
-    notify(
-      this.#authorizationHandlers,
-      snapshot,
-      () => this.#authorization === snapshot,
-    );
+    notify(this.#authorizationHandlers, snapshot, () => {
+      if (snapshot.state === 'active') this.#authorityError();
+      return this.#authorization === snapshot;
+    });
   }
   #scheduleExpiry(attempt: Attempt): void {
     attempt.expiryTimer = setTimeout(
@@ -1289,26 +1329,23 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         );
         return;
       }
-      if (isRejection(value)) {
-        this.#fail(attempt, new CloudAdmissionError(value.code));
-        return;
-      }
-      if (
-        !attempt.sent ||
-        !isReady(value) ||
-        value.sessionId !== this.#token.sessionId ||
-        (this.#projectId !== undefined &&
-          value.projectId !== this.#projectId) ||
-        value.expiresAt !== this.#token.expiresAt ||
-        (this.#binding &&
-          (value.projectId !== this.#binding.projectId ||
-            value.lifecycleGeneration !== this.#binding.lifecycleGeneration ||
-            value.tokenGeneration !== this.#binding.tokenGeneration ||
-            value.expiresAt !== this.#binding.expiresAt))
-      ) {
-        this.#fail(attempt, new CloudAdmissionError('invalid_request'));
-        return;
-      }
+      const rejection = isRejection(value)
+        ? new CloudAdmissionError(value.code)
+        : null;
+      const validReady =
+        !rejection &&
+        attempt.sent &&
+        isReady(value) &&
+        value.sessionId === this.#token.sessionId &&
+        (this.#projectId === undefined ||
+          value.projectId === this.#projectId) &&
+        value.expiresAt === this.#token.expiresAt &&
+        (!this.#binding ||
+          (value.projectId === this.#binding.projectId &&
+            value.lifecycleGeneration === this.#binding.lifecycleGeneration &&
+            value.tokenGeneration === this.#binding.tokenGeneration &&
+            value.expiresAt === this.#binding.expiresAt));
+      if (!this.#current(attempt)) return;
       const expired = this.#authorityError();
       if (!this.#current(attempt)) return;
       if (expired || performance.now() >= attempt.deadline) {
@@ -1318,13 +1355,19 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         );
         return;
       }
+      if (rejection || !validReady) {
+        this.#fail(
+          attempt,
+          rejection ?? new CloudAdmissionError('invalid_request'),
+        );
+        return;
+      }
       this.#ready = Object.freeze({ ...value });
       this.#remotePause = null;
       this.#binding = this.#ready;
       attempt.admitted = true;
       if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
       attempt.bootstrapTimer = null;
-      attempt.resolve();
       this.#setAuthorization({ state: 'active', reason: 'valid' });
       if (!this.#current(attempt)) return;
       const owner = this.#renewal;
@@ -1334,12 +1377,36 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         owner.due = this.#token.expiresAt - 60_000;
         this.#renewalTick(owner);
       }
+      if (this.#current(attempt)) attempt.resolve();
     } catch {
-      this.#fail(attempt, new CloudAdmissionError('invalid_request'));
+      if (!this.#current(attempt)) return;
+      const authorityError = this.#authorityError();
+      if (!this.#current(attempt)) return;
+      this.#fail(
+        attempt,
+        authorityError ??
+          new CloudAdmissionError(
+            performance.now() >= attempt.deadline
+              ? 'bootstrap_timeout'
+              : 'invalid_request',
+          ),
+      );
     }
   }
   #fail(attempt: Attempt, error: ConnectorError, clean = false): void {
     if (!this.#current(attempt)) return;
+    this.#retiring++;
+    const registrations = [...this.#handlers];
+    const attemptRegistrations = [...attempt.handlers];
+    const event = Object.freeze({
+      type: 'disconnected' as const,
+      clean,
+      message: error.message,
+      error,
+      retryable: error.retryable !== false && !this.#expired && !this.#denied,
+    });
+    attempt.retirement = event;
+    this.#lastDisconnect = event;
     this.#attempt = null;
     this.#ready = null;
     const notifyRenewal = this.#renewal
@@ -1353,18 +1420,6 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       error instanceof CloudAdmissionError && error.code === 'denied';
     if (denied) this.#denied = true;
     if (error.retryable === false) this.#terminal = error;
-    const event = attempt.admitted
-      ? Object.freeze({
-          type: 'disconnected' as const,
-          clean,
-          message: error.message,
-          retryable:
-            error.retryable !== false && !this.#expired && !this.#denied,
-        })
-      : null;
-    // Later subscribers replay the committed disconnect and must not receive it twice.
-    const handlers = [...this.#handlers];
-    if (event) this.#lastDisconnect = event;
     attempt.reject(error);
     this.#rejectPending(error);
     if (denied) this.#setAuthorization({ state: 'denied', reason: 'denied' });
@@ -1373,18 +1428,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     } catch {
       /* Native close errors carry no authority evidence. */
     }
-    if (event) {
-      for (const [handler, registration] of handlers) {
-        notify(
-          new Set([handler]),
-          event,
-          () =>
-            this.#lastDisconnect === event &&
-            this.#attempt === null &&
-            this.#handlers.get(handler) === registration,
-        );
-      }
+    for (const registration of registrations) {
+      if (this.#handlers.has(registration))
+        notify(new Set([registration]), event);
     }
+    for (const registration of attemptRegistrations) {
+      if (attempt.handlers.has(registration))
+        notify(new Set([registration]), event);
+    }
+    this.#retiring--;
     notifyRenewal?.();
   }
 }
