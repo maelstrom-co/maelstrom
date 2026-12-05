@@ -149,6 +149,12 @@ export type {
 } from './lib/connection-manager/session-token.js';
 export { SessionTokenError } from './lib/connection-manager/session-token.js';
 export { prepareSessionToken } from './lib/connection-manager/session-token-preparation.js';
+export {
+  createSessionCloseOwner,
+  type SessionCloseBinding,
+  type SessionCloseReceipt,
+  type SessionCloseOwner,
+} from './lib/connection-manager/session-lifecycle.js';
 export type {
   DiagnosticMetadataObserver,
   DiagnosticObservation,
