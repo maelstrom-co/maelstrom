@@ -155,6 +155,12 @@ export {
   type SessionCloseReceipt,
   type SessionCloseOwner,
 } from './lib/connection-manager/session-lifecycle.js';
+export {
+  createSessionDeleteOwner,
+  type SessionDeleteBinding,
+  type SessionDeleteReceipt,
+  type SessionDeleteOwner,
+} from './lib/connection-manager/session-delete.js';
 export type {
   DiagnosticMetadataObserver,
   DiagnosticObservation,
