@@ -1247,6 +1247,14 @@ export class Orchestrator {
     this.#refreshDiagnosticConnector();
   }
 
+  /** Permanently fences work and output for the exact installation before remote close dispatch. */
+  retireSession(connector: EngineConnector): void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    void this.dispose().catch(() => {});
+    this.#commandProcessor.dispose();
+  }
+
   // ==========================================================================
   // Disposal
   // ==========================================================================

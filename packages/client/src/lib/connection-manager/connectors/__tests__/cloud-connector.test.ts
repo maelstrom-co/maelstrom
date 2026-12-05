@@ -116,6 +116,18 @@ function emit(frame: Parameters<typeof encodeEnvelope>[0], ws = socket()) {
   ws.onmessage?.({ data: encodeEnvelope(frame) });
 }
 
+test('explicit retirement fences reentrant renewal observers before any late chart frame', async () => {
+  const connector = await admit();
+  const renewal = connector.startRenewal(async () => token());
+  const before = socket().sent.length;
+  renewal.subscribe((status) => {
+    if (status.state === 'stopped')
+      void connector.process(request('retired')).catch(() => {});
+  });
+  connector.retireSession('thread-1');
+  expect(socket().sent.length).toBe(before);
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toThrow();
+});
 const authorization = (
   state: string,
   reason: string,
