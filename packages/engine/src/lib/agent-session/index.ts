@@ -12,6 +12,14 @@ export type {
 } from './connection.js';
 export { createAgentConnection } from './connection.js';
 export type {
+  ScreenChangeAuthority,
+  ScreenChangeAuthorityContext,
+  ScreenChangeAuthorityFactory,
+  ScreenChangeAuthorization,
+  ScreenChangePermit,
+} from './screen-change-authority.js';
+export type { ScreenChangeResult } from './screen-change-result.js';
+export type {
   ServerTool,
   ServerToolContext,
   ServerToolDefinition,
