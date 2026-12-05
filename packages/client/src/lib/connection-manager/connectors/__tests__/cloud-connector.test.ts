@@ -116,6 +116,46 @@ function emit(frame: Parameters<typeof encodeEnvelope>[0], ws = socket()) {
   ws.onmessage?.({ data: encodeEnvelope(frame) });
 }
 
+test('explicit retirement fences reentrant renewal observers before any late chart frame', async () => {
+  const connector = await admit();
+  const renewal = connector.startRenewal(async () => token());
+  const before = socket().sent.length;
+  renewal.subscribe((status) => {
+    if (status.state === 'stopped')
+      void connector.process(request('retired')).catch(() => {});
+  });
+  connector.retireSession('thread-1');
+  expect(socket().sent.length).toBe(before);
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toThrow();
+});
+test('close retirement preserves independent attempt observers and rejects recovery before deferred teardown', async () => {
+  const connector = await admit();
+  const attempt = connector[connectorAttempt](SessionId('thread-1'));
+  const renewal = connector.startRenewal(async () => token());
+  const order: string[] = [];
+  const observer = mock(() => {
+    order.push('attempt');
+  });
+  attempt.subscribe(observer);
+  attempt.subscribe(observer);
+  renewal.subscribe((status) => {
+    if (status.state === 'stopped') order.push('renewal');
+  });
+  const pendingRecovery = connector.getRecoverySnapshot(SessionId('thread-1'));
+  const pendingOutcome = pendingRecovery.catch((error: unknown) => error);
+  const before = socket().sent.length;
+  connector.retireSession('thread-1');
+  const lateRecovery = connector.getRecoverySnapshot(SessionId('thread-1'));
+  expect(socket().sent.length).toBe(before);
+  await expect(lateRecovery).rejects.toThrow();
+  expect(await pendingOutcome).toBeInstanceOf(Error);
+  expect(observer).toHaveBeenCalledTimes(2);
+  expect(order).toEqual(['attempt', 'attempt', 'renewal']);
+  const lateObserver = mock(() => {});
+  attempt.subscribe(lateObserver);
+  expect(lateObserver).toHaveBeenCalledTimes(1);
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toThrow();
+});
 const authorization = (
   state: string,
   reason: string,

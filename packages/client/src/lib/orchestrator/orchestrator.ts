@@ -1247,6 +1247,28 @@ export class Orchestrator {
     this.#refreshDiagnosticConnector();
   }
 
+  /**
+   * Captures conditional retirement for a matching installation. Later replacement
+   * leaves the current runtime intact; restoring the captured connector retires it.
+   * @throws If the connector does not match at capture time.
+   * @internal
+   */
+  captureSessionRetirement(connector: EngineConnector): () => void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    return () => {
+      if (connector === this.#connector) this.retireSession(connector);
+    };
+  }
+
+  /** Permanently fences work and output for the exact installation before remote close dispatch. */
+  retireSession(connector: EngineConnector): void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    void this.dispose().catch(() => {});
+    this.#commandProcessor.dispose();
+  }
+
   // ==========================================================================
   // Disposal
   // ==========================================================================
