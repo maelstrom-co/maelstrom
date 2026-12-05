@@ -116,6 +116,8 @@ export type ConnectorEvent =
       clean: boolean;
       message: string;
       retryable?: boolean;
+      /** Sanitized disconnect failure, when available; legacy connectors may omit it. */
+      error?: ConnectorError;
     }
   | { type: 'error'; error: Error };
 
@@ -636,16 +638,19 @@ export type ConnectorFailureKind =
 export class ConnectorError extends Error {
   /** Established failure origin; arbitrary error messages are never used for classification. */
   readonly kind: ConnectorFailureKind;
+  /** Explicit false stops automatic transport retry; omission preserves generic retry behavior. */
+  readonly retryable?: boolean;
 
   /** Creates a classified connector failure while retaining its message and optional cause. */
   constructor(
     kind: ConnectorFailureKind,
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { retryable?: boolean },
   ) {
     super(message, options);
     this.name = 'ConnectorError';
     this.kind = kind;
+    if (options?.retryable !== undefined) this.retryable = options.retryable;
   }
 }
 
@@ -666,4 +671,24 @@ export function connectorFailureKind(
     : error instanceof ConnectorError
       ? error.kind
       : undefined;
+}
+
+/** Explicit opt-in key for attempt-bound admission; unrelated helper names are ignored. */
+export const connectorAttempt = Symbol('maelstrom.connectorAttempt');
+
+/** Readiness and retirement evidence for one dial, retained across later dials. */
+export interface ConnectorAttempt {
+  /** Settles only this dial's admission, rejecting if it retires before readiness settles. */
+  readonly ready: Promise<void>;
+  /**
+   * Registers independently for this dial only. Late subscribers synchronously
+   * receive its retirement, including pre-admission failure, even after a later dial starts.
+   */
+  subscribe(handler: (event: ConnectorEvent) => void): Unsubscribe;
+}
+
+/** Optional capability; the required EngineConnector contract remains unchanged. */
+export interface AttemptConnector extends EngineConnector {
+  /** Starts or joins the exact current dial, including its pre-admission retirement. */
+  [connectorAttempt](sessionId: SessionId): ConnectorAttempt;
 }
