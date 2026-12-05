@@ -129,6 +129,24 @@ export type { HttpConnectorOptions } from './lib/connection-manager/connectors/h
 export { HttpConnector } from './lib/connection-manager/connectors/http-connector.js';
 export type { WebSocketConnectorOptions } from './lib/connection-manager/connectors/web-socket-connector.js';
 export { WebSocketConnector } from './lib/connection-manager/connectors/web-socket-connector.js';
+export {
+  CloudConnector,
+  CloudAdmissionError,
+} from './lib/connection-manager/connectors/cloud-connector.js';
+export type {
+  CloudConnectorOptions,
+  CloudReady,
+  CloudAuthorization,
+  CloudAdmissionErrorCode,
+} from './lib/connection-manager/connectors/cloud-connector.js';
+export type {
+  GetSessionToken,
+  SessionTokenErrorCode,
+  SessionTokenRequest,
+  SessionTokenResult,
+} from './lib/connection-manager/session-token.js';
+export { SessionTokenError } from './lib/connection-manager/session-token.js';
+export { prepareSessionToken } from './lib/connection-manager/session-token-preparation.js';
 export type {
   DiagnosticMetadataObserver,
   DiagnosticObservation,
@@ -279,3 +297,9 @@ export type {
   VoiceSession,
   VoiceSessionState,
 } from './lib/voice-session/voice-session.types.js';
+
+export {
+  connectorAttempt,
+  type ConnectorAttempt,
+  type AttemptConnector,
+} from './lib/connection-manager/connector.types.js';
