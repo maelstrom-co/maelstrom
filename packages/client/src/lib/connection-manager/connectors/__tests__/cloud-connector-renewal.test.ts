@@ -1546,3 +1546,27 @@ test('active admission observer replacement leaves waiting renewal for the new a
   expect(next!.sent).toHaveLength(2);
   expect(connector.ready?.connectionId).toBe('connection-2');
 });
+
+test('merged renewal ACK preserves an outstanding recovery read on the incumbent dial', async () => {
+  const { connector, ws } = await firstReplacement();
+  const pending = connector.getRecoverySnapshot(SessionId('thread-1'));
+  const { id } = JSON.parse(ws.sent.at(-1) as string);
+  ws.emitJson(ack());
+  ws.emitJson({
+    type: 'engine.recovery.response',
+    sessionId: 'thread-1',
+    requestId: id,
+    entries: [],
+    unknownAttempts: [{ inputId: MessageId('lost-input'), outcome: 'unknown' }],
+  });
+  expect(await pending).toEqual({
+    entries: [],
+    unknownAttempts: [{ inputId: MessageId('lost-input'), outcome: 'unknown' }],
+  });
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  expect(ws.sent.map((raw) => JSON.parse(raw as string).type)).toEqual([
+    'runtime.authenticate',
+    'runtime.token.replace',
+    'client.recovery.get',
+  ]);
+});

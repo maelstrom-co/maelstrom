@@ -1,11 +1,12 @@
 import type {
-  SessionId,
-  AgentInput,
   AgentEvent,
+  AgentInput,
   ChartRequestMessage,
   MaelstromResponse,
-  SessionHistoryEntry,
   MessageId as MessageIdType,
+  SessionHistoryEntry,
+  SessionId,
+  SessionRecoverySnapshot,
 } from '@maelstrom-co/protocol';
 import {
   AcknowledgedAssistantMessage,
@@ -16,29 +17,30 @@ import {
   HistoryGetMessage,
   isErr,
   MessageId,
+  RecoveryGetMessage,
 } from '@maelstrom-co/protocol';
 
 import type { Unsubscribe } from '../../types.js';
 import { RequestCorrelator } from '../../utils/request-correlator.js';
 import {
-  ConnectorError,
   connectorAttempt,
   type ConnectorAttempt,
-  WireEngineError,
-  type ConnectorEvent,
   type AcknowledgedAssistantConnector,
   type AssistantMessage,
   type AssistantMessageOutcome,
+  ConnectorError,
+  type ConnectorEvent,
+  WireEngineError,
 } from '../connector.types.js';
 import { prepareSessionToken } from '../session-token-preparation.js';
 import {
-  sanitizeSessionTokenError,
+  type GetSessionToken,
+  readSessionTokenResult,
   SessionTokenError,
   type SessionTokenErrorCode,
-  readSessionTokenResult,
-  serializeSessionAuthentication,
   type SessionTokenResult,
-  type GetSessionToken,
+  sanitizeSessionTokenError,
+  serializeSessionAuthentication,
 } from '../session-token.js';
 import {
   isReplacementExchangeId,
@@ -220,6 +222,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   readonly #timeout: number;
   readonly #chart = new RequestCorrelator();
   readonly #history = new RequestCorrelator<readonly SessionHistoryEntry[]>();
+  readonly #recovery = new RequestCorrelator<SessionRecoverySnapshot>();
   readonly #assistant = new RequestCorrelator<AssistantMessageOutcome>();
   readonly #agentHandlers = new Set<(event: AgentEvent) => void>();
   readonly #url: string;
@@ -781,6 +784,16 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       encodeEnvelope(HistoryGetMessage({ sessionId, id })),
     );
   }
+  /** Reads retained history and recorded interruptions only; never resumes or resubmits work. */
+  async getRecoverySnapshot(
+    sessionId: SessionId,
+  ): Promise<SessionRecoverySnapshot> {
+    const attempt = this.#gate(sessionId);
+    const id = MessageId();
+    return this.#correlate(attempt, this.#recovery, id, () =>
+      encodeEnvelope(RecoveryGetMessage({ sessionId, id })),
+    );
+  }
   /** Sends legacy assistant insertion once; acceptance by the socket is not persistence evidence. */
   async addAssistantMessage(message: AssistantMessage): Promise<void> {
     const attempt = this.#gate();
@@ -899,6 +912,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   #rejectPending(error: Error): void {
     this.#chart.rejectAll(error);
     this.#history.rejectAll(error);
+    this.#recovery.rejectAll(error);
     this.#assistant.rejectAll(error);
   }
   #deliverable(attempt: Attempt): boolean {
@@ -942,6 +956,9 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
             case 'engine.maelstrom.response':
               this.#chart.reject(id, error);
               break;
+            case 'engine.recovery.response':
+              this.#recovery.reject(id, error);
+              break;
             case 'engine.history.response':
               this.#history.reject(id, error);
               break;
@@ -951,6 +968,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
             case 'engine.error':
               this.#chart.reject(id, error);
               this.#history.reject(id, error);
+              this.#recovery.reject(id, error);
               this.#assistant.reject(id, error);
               break;
           }
@@ -976,6 +994,13 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
           return;
         }
         this.#chart.resolve(envelope.requestId, envelope.response);
+        return;
+      case 'engine.recovery.response':
+        if (envelope.sessionId === this.#token.sessionId)
+          this.#recovery.resolve(envelope.requestId, {
+            entries: envelope.entries,
+            unknownAttempts: envelope.unknownAttempts,
+          });
         return;
       case 'engine.history.response':
         if (
@@ -1005,6 +1030,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         const error = new WireEngineError(envelope.error, envelope.code);
         this.#chart.reject(envelope.requestId, error);
         this.#history.reject(envelope.requestId, error);
+        this.#recovery.reject(envelope.requestId, error);
         this.#assistant.reject(envelope.requestId, error);
         return;
       }
