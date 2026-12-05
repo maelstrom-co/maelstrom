@@ -11,8 +11,11 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "test/*.test.ts",
+    "test/*-driver.ts",
+    "test/workspace-test-ledger.ts",
     "test/independent-host.ts",
     "../demo/src/shop/send-shop-input.ts",
+    "../demo/e2e/fixtures/goal-voice-wire.ts",
     "scripts/*.ts",
     "vite.config.ts"
   ],

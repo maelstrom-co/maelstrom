@@ -44,9 +44,9 @@ match the server-owned history.
 The inner `/api/workspace/exchange` transport uses `AguiWorkspaceClient` and
 `AguiWorkspaceSession`. Its custom `demo.agui.run` plan and acknowledgment runs
 follow the [workspace wire contract](../../packages/agui-protocol/CONTRACT.md).
-They are Maelstrom-specific operations with their own session identities. They do not define
-general AG-UI mid-run input semantics. Compatibility requires both the outer
-continuation interface and this inner application contract.
+They are Maelstrom-specific operations with their own session identities.
+The dedicated app uses both interfaces. An independent goal host only needs
+the outer frontend-tool contract.
 
 Each plan allows one application-effect Action plus supported view-only Actions.
 Dependent writes require successive continuations. Automatic Chart resize
@@ -62,13 +62,70 @@ their transitions afterward, and continuation observes the settled Variants.
 | --- | --- | --- |
 | Application `applied` | The matching Layout and Actions settled and their evidence was accepted | The goal runtime may inspect the result and plan another step |
 | Goal `completed` | Every declared mutation passed verification, and the goal model reports the work complete or answers an authorized read | A new goal may start |
-| Goal `incomplete` | Some requested work remains unavailable or needs clarification | A new goal may start; earlier confirmed writes remain saved |
+| Goal `incomplete`, binding still active | Some requested work remains unavailable or needs clarification | Answer the clarification or start a new goal on the current binding |
+| Goal `incomplete` after external command refusal | The app knows the refused operation did not go through; earlier confirmed writes remain saved | The host can explain the refusal, but the binding stops. Reconcile and continue on a fresh binding |
 | Workspace error | Transport or application uncertainty prevents confirmation | The binding stops and requires explicit reconciliation |
 
-A visible Chart establishes structure and variants. It does not prove loaded
-weather values, Map tiles, or a durable business write. This app proves writes
-with server-owned records and receipts. A factual read-only goal needs no UI
-application.
+A client-observed Chart can confirm a view's structure and variants. It
+cannot attest to loaded weather values, Map tiles, or a durable write. This
+app proves writes with server-owned records and receipts. A factual read-only
+goal needs no UI application.
+
+## Create a Journal entry, then append to it
+
+Both paths can create the entry `旅` on `2026-11-09`, then append `旅`.
+The two paths differ in who chooses the next tool call and where that owner
+gets proof of the write.
+
+### Native Agent Session
+
+The [native fixture](./test/native-workspace-driver.ts) configures
+`createEngine` with an `AgentConfig` whose `screenChangeAuthority` comes from
+the [app's authority factory](./src/server/native-workspace-authority.ts).
+The connection uses an authenticated workspace principal. The optional
+factory checks the live binding and session; the SDK does not implement
+Journal or its authorization policy.
+
+The original `change_screen` goal declares
+`referents.expectedMutation: { kind: 'journal.create', title: '旅', date: '2026-11-09' }`.
+The app accepts a Journal create or append declaration, or `null` for a view.
+Before the client can execute the write, the authority matches the declaration
+to the planned command and issues permission for that request and Action.
+After application settles, the authority checks the matching committed
+receipt. The awaited tool result supplies `applicationEvidence.recordId`
+and `applicationEvidence.version` from the committed record. The next
+`change_screen` goal declares `journal.append` with
+`target: { id: recordId, version }` and `text: '旅'` inside
+`referents.expectedMutation`. The record version comes from the first write,
+even if the workspace revision has a different value.
+
+### External AG-UI goal host
+
+The [external fixture](./test/external-workspace-driver.ts) connects the app's
+authenticated relay to a fixed [independent host](./test/independent-host.ts).
+The host issues the same create command in `apply_workspace` arguments:
+`{ intent: 'Create Journal 旅', expectedMutation: { kind: 'journal.create', title: '旅', date: '2026-11-09' } }`.
+The app checks the issuing thread, run and call, the active binding, the
+exact request and Action index, and the stored receipt before confirming
+the write. The relay includes the original assistant call with the matching
+serialized `role: 'tool'` message in a fresh run on the same thread.
+`parentRunId` identifies the issuing run. For the applied write, the tool
+message's parsed `content` contains `status: 'applied'`, `effect: 'write'`,
+`requestId`, `screen`, issuing IDs, and bounded
+`evidence: { recordId, version }`. The host authenticates the relay and
+matches the result to the outstanding call before using that evidence in
+the next `expectedMutation.target: { id: recordId, version }`.
+
+### Refusal and uncertainty
+
+A known refusal means the app can establish that the operation did not go
+through. An unknown outcome can follow a commit. Losing an acknowledgment
+before delivery and losing the response after acceptance can both leave
+the caller uncertain. Neither outcome supplies confirmed write evidence to
+the caller. On uncertainty, stop dependent writes and do not replay the
+original write. Inspect the saved records and receipts, then explicitly
+rebind. The new binding rejects retired traffic, including stale
+acknowledgments and continuations.
 
 ## Use a configured AG-UI goal host
 
