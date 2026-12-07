@@ -1,7 +1,10 @@
 import { type JsonValue, JsonValueSchema } from '@maelstrom-co/protocol';
 import { z } from 'zod';
 
-import type { ScreenChangeResult } from './screen-change-result.js';
+import {
+  applicationEvidenceSchema,
+  type ScreenChangeResult,
+} from './screen-change-result.js';
 import type { ToolRegistryEntry } from './tool-registry.js';
 
 /** Name the loop model calls the built-in Screen Change tool by. */
@@ -105,4 +108,17 @@ export const changeScreenToolEntry: ToolRegistryEntry = {
   sideEffect: 'idempotent',
   approval: 'never',
   summarize: (output) => (output as ScreenChangeResult).summary,
+};
+
+/** Result validation for connections whose server may prove application writes. */
+export const authorizedChangeScreenToolEntry: ToolRegistryEntry = {
+  ...changeScreenToolEntry,
+  sideEffect: 'non_idempotent',
+  tool: {
+    ...changeScreenToolEntry.tool,
+    sideEffect: 'non_idempotent',
+    output: screenChangeResultSchema.extend({
+      applicationEvidence: applicationEvidenceSchema.optional(),
+    }),
+  },
 };

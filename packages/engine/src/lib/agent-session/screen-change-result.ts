@@ -1,4 +1,16 @@
-import type { ChangeId } from '@maelstrom-co/protocol';
+import {
+  type ChangeId,
+  type JsonValue,
+  JsonValueSchema,
+} from '@maelstrom-co/protocol';
+import { z } from 'zod';
+
+/** Bounds and copies the host's model-facing JSON evidence. */
+export const applicationEvidenceSchema: z.ZodType<
+  Readonly<Record<string, JsonValue>>
+> = z
+  .record(z.string(), JsonValueSchema)
+  .refine((value) => JSON.stringify(value).length <= 2_000);
 
 /**
  * How a Screen Change goal ended, whether a `change_screen` call or a
@@ -12,7 +24,8 @@ import type { ChangeId } from '@maelstrom-co/protocol';
  *   still have been applied. Also a change the screen applied only in part,
  *   such as an Action that ran before a later one failed, and a goal that
  *   needed no change while an earlier change was still unconfirmed, so the
- *   screen may not show it.
+ *   screen may not show it. An issued application write is also unknown
+ *   when trusted evidence is missing or the connection closes before settlement.
  * - `needs_clarification`: the Planner needs the user to answer a question.
  * - `cancelled`: the run stopped waiting before the change went out, or the
  *   connection closed.
@@ -40,6 +53,8 @@ export interface ScreenChangeResult {
   readonly summary: string;
   /** The change the browser received for this goal, present whenever a `ui_change` went out. */
   readonly changeId?: ChangeId;
+  /** Minimal, verified server evidence for this applied tool call, when configured. */
+  readonly applicationEvidence?: Readonly<Record<string, JsonValue>>;
   /** The question to ask the user, present on `needs_clarification`. */
   readonly question?: string;
   /** Suggested answers to {@link question}. */

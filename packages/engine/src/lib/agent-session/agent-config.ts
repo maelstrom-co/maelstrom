@@ -5,6 +5,8 @@ import {
   type AgentRunBudgets,
   type AgentRunRetry,
 } from './agent-run.js';
+import { authorizedChangeScreenToolEntry } from './change-screen-tool.js';
+import type { ScreenChangeAuthorityFactory } from './screen-change-authority.js';
 import {
   createToolRegistry,
   type RegistrableServerTool,
@@ -76,6 +78,24 @@ export interface AgentConfig {
    */
   readonly instructions?: string;
   /**
+   * Optional server-side authority for changes that may save application data.
+   * Resolve it from the authenticated connection, not from model or Chart data.
+   * @example
+   * ```ts
+   * const engine = createEngine({
+   *   planner,
+   *   agent: {
+   *     model,
+   *     instructions: 'Declare proposed writes in referents before planning.',
+   *     screenChangeAuthority: ({ user, sessionId }) =>
+   *       authorizedWorkspace(user, sessionId),
+   *   },
+   * });
+   * const connection = engine.openConnection({ sessionId, user });
+   * ```
+   */
+  readonly screenChangeAuthority?: ScreenChangeAuthorityFactory;
+  /**
    * The Server Tools the model may call. Defaults to none. Every tool must
    * define `summarize`, and names must be unique, or Engine creation throws.
    */
@@ -105,6 +125,8 @@ export interface ResolvedAgentConfig {
   readonly model: AnyTextAdapter | AgentModelFactory;
   /** The configured instructions, or an empty string. */
   readonly instructions: string;
+  /** The configured connection-scoped authority factory, if present. */
+  readonly screenChangeAuthority?: ScreenChangeAuthorityFactory;
   /** Registry built once from the configured tools. */
   readonly registry: ToolRegistry;
   /** Static budgets merged over the defaults, or the configured resolver. */
@@ -144,10 +166,27 @@ export function resolveAgentConfig(config: AgentConfig): ResolvedAgentConfig {
     throw new Error('Invalid agent config: instructions must be a string');
   }
   const budgets = config.budgets;
+  if (
+    config.screenChangeAuthority !== undefined &&
+    typeof config.screenChangeAuthority !== 'function'
+  )
+    throw new Error(
+      'Invalid agent config: screenChangeAuthority must be a function',
+    );
+  const registry = createToolRegistry(config.tools ?? []);
   return {
     model: config.model,
     instructions: config.instructions ?? '',
-    registry: createToolRegistry(config.tools ?? []),
+    screenChangeAuthority: config.screenChangeAuthority,
+    registry: config.screenChangeAuthority
+      ? {
+          entries: registry.entries,
+          get: (name) =>
+            name === authorizedChangeScreenToolEntry.tool.name
+              ? authorizedChangeScreenToolEntry
+              : registry.get(name),
+        }
+      : registry,
     budgets:
       typeof budgets === 'function'
         ? budgets
