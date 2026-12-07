@@ -6,15 +6,15 @@ The session enters planning through the existing Engine and requires correlated 
 
 Validate ingress with `readWorkspaceRun` or `WorkspaceRunSchema` from `@maelstrom-co/agui-protocol` before calling `run`. Authorize the session before creating it. The sender receives event objects for host-owned serialization. Checkpoint writes are synchronous and can throw; hosts must treat a failed write as a stopped connection.
 
-The runtime needs Web Crypto and `TextEncoder`. It contains no HTTP server, persistence backend, authentication policy, or goal loop. The dedicated AG-UI app supplies those pieces. See the [wire contract](../agui-protocol/CONTRACT.md) for admission and recovery semantics.
+The runtime needs Web Crypto and `TextEncoder`. It contains no HTTP server, persistence backend, authentication policy, or goal loop. The [dedicated AG-UI app](../../apps/agui-demo/README.md) supplies those pieces. See the [wire contract](../agui-protocol/CONTRACT.md) for admission and recovery semantics.
 ## Connect an independent goal host
 
 Use `readFrontendRun` and `applyWorkspaceDescriptor` from
 `@maelstrom-co/agui-protocol` on a trusted application server. POST the
 standard `RunAgentInput` to a fixed HTTPS endpoint with a server-owned
 credential. Reject redirects and set the authorization, content-type, and
-accept headers yourself. The dedicated AG-UI app implements this relay on its
-own goal endpoint.
+accept headers yourself. The [dedicated AG-UI app](../../apps/agui-demo/README.md#use-a-configured-ag-ui-goal-host)
+implements this relay on its own goal endpoint.
 
 Bind the completed call to the authenticated application binding before
 issuing a plan. Compare the proposed command with the planned operation.
