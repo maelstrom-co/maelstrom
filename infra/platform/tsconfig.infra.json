@@ -14,6 +14,7 @@
     "drizzle.config.ts",
     "state.run.ts",
     "narration*.ts",
+    "retire-agui-preview.run.ts",
     "src/**/*.ts",
     "test/**/*.ts"
   ]
