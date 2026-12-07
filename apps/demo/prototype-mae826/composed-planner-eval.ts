@@ -33,7 +33,6 @@ import {
   type DecisionReply,
   intentWithMetadata,
   type KeepLayoutHandoff,
-  keepLayoutDeciderFromEnv,
   type RequiredActionSpec,
 } from '../src/server/keep-layout-action-planner';
 import { cartVessel } from '../src/vessels/cart.vessel.def';
@@ -387,12 +386,21 @@ const stubLlmPlanner: Stage<
 };
 
 const useStub = process.argv.includes('--stub');
-const jev = useStub ? null : keepLayoutDeciderFromEnv(process.env);
+// MAE-849: DECISION_PROVIDER=workers-ai with WORKERS_AI_MODEL (clef-flash,
+// clef-omni, clef) sends the same request to Workers AI REST. Either way
+// the request is identical to keepLayoutDeciderFromEnv's, plus usage capture.
+const inputTokens: number[] = [];
+const provider = process.env.DECISION_PROVIDER?.trim() || 'jev';
+const jev = useStub ? null : measuredDecider(provider);
 const decider = jev ?? stubDecider;
+const modelLabel =
+  provider === 'workers-ai'
+    ? `Workers AI ${process.env.WORKERS_AI_MODEL}`
+    : `TypeSafe Jev ${process.env.JEV_MODEL}`;
 console.log(
   jev
-    ? `Decision model: TypeSafe Jev ${process.env.JEV_MODEL} (real calls).`
-    : 'Decision model: KEYWORD STUB (no TypeSafe credentials or --stub). Accuracy numbers say nothing about Jev.',
+    ? `Decision model: ${modelLabel} (real calls).`
+    : 'Decision model: KEYWORD STUB (no credentials or --stub). Accuracy numbers say nothing about the model.',
 );
 
 let lastRecord: PlannerCallRecord | null = null;
@@ -469,7 +477,8 @@ for (const row of handedOff)
   );
 
 console.log(`
-Summary (${rows.length} intents, ${jev ? 'Jev' : 'STUB'})
+Summary (${rows.length} intents, ${jev ? modelLabel : 'STUB'})
+  prompt input tokens   p50 ${percentile(inputTokens, 0.5)}, max ${Math.max(...inputTokens, 0)} (${inputTokens.length} calls reporting usage)
   light answered        ${answered.length}/${rows.length}
   light accuracy        ${count('correct_light')}/${answered.length} answered correctly (${pct(count('correct_light'), answered.length)})
   wrong light answers   ${count('wrong_light')} (shipped a wrong action or parameter, or should have handed off)
@@ -618,4 +627,71 @@ async function stubDecider(
     answers[id] = { choice, confidence: 0.5 };
   }
   return answers;
+}
+
+function measuredDecider(kind: string): ActionDecider | null {
+  const target = decisionTarget(kind);
+  if (!target) return null;
+  return async (request, signal) => {
+    const response = await fetch(target.url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${target.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: target.model,
+        state: request.state,
+        questions: request.questions,
+      }),
+      signal,
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      console.error(`decision HTTP ${response.status}: ${text.slice(0, 300)}`);
+      throw new Error(`decision HTTP ${response.status}`);
+    }
+    const raw = (await response.json()) as Record<string, unknown>;
+    // Workers AI REST wraps the model output in { result, success }.
+    const body = (
+      'result' in raw && raw.result && typeof raw.result === 'object'
+        ? raw.result
+        : raw
+    ) as {
+      answers?: Record<string, { choice?: unknown; confidence?: unknown }>;
+      usage?: { input_tokens?: number };
+    };
+    if (typeof body.usage?.input_tokens === 'number')
+      inputTokens.push(body.usage.input_tokens);
+    const answers: Record<string, { choice: string; confidence: number }> = {};
+    for (const [id, answer] of Object.entries(body.answers ?? {})) {
+      if (typeof answer?.choice !== 'string') continue;
+      answers[id] = {
+        choice: answer.choice,
+        confidence:
+          typeof answer.confidence === 'number' ? answer.confidence : 0,
+      };
+    }
+    return answers;
+  };
+}
+
+function decisionTarget(
+  kind: string,
+): { url: string; token: string; model: string } | null {
+  if (kind === 'workers-ai') {
+    const account = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+    const token = process.env.CLOUDFLARE_API_TOKEN?.trim();
+    const model = process.env.WORKERS_AI_MODEL?.trim();
+    if (!account || !token || !model) return null;
+    return {
+      url: `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/cloudflare/${model}`,
+      token,
+      model,
+    };
+  }
+  const token = process.env.TYPESAFE_API_KEY?.trim();
+  const model = process.env.JEV_MODEL?.trim();
+  if (!token || !model) return null;
+  return { url: 'https://api.typesafe.ai/v1/systemone', token, model };
 }

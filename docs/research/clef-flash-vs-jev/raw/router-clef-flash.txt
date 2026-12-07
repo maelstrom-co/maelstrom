@@ -1,0 +1,111 @@
+[r1] live-reorder-lower-fat-checkout          needs_tools ok     138 ms conf=0.53
+[r1] live-last-order-cheaper-alternatives     needs_tools ok     112 ms conf=0.67
+[r1] ui-order-history                         ui_only     ok      91 ms conf=0.69
+[r1] ui-open-last-order                       ui_only     ok      94 ms conf=0.80
+[r1] ui-whats-in-cart                         ui_only     ok     109 ms conf=0.61
+[r1] ui-catalog-bigger                        ui_only     ok      97 ms conf=0.74
+[r1] ui-hide-checkout                         ui_only     ok     141 ms conf=0.70
+[r1] ui-whole-catalog                         ui_only     ok      91 ms conf=0.36
+[r1] ui-back-to-orders-list                   ui_only     ok     100 ms conf=0.70
+[r1] ui-back-to-results                       ui_only     ok     129 ms conf=0.08
+[r1] ui-hide-orders                           ui_only     ok     394 ms conf=0.69
+[r1] ui-open-cart                             ui_only     ok      84 ms conf=0.47
+[r1] ui-dismiss-confirmation                  ui_only     ok     203 ms conf=0.46
+[r1] ui-shrink-cart                           ui_only     ok      92 ms conf=0.45
+[r1] ui-show-catalog-only                     ui_only     ok      87 ms conf=0.42
+[r1] tools-add-usual-kibble                   needs_tools ok     225 ms conf=0.61
+[r1] tools-place-order                        needs_tools ok     106 ms conf=0.32
+[r1] tools-compare-price-per-kilo             needs_tools ok     114 ms conf=0.68
+[r1] tools-recommend-indoor-cat               needs_tools ok     104 ms conf=0.84
+[r1] tools-add-the-first-one                  needs_tools ok      93 ms conf=0.67
+[r1] tools-that-one-instead                   needs_tools ok     101 ms conf=0.73
+[r1] tools-cat-spend-last-three               needs_tools ok     171 ms conf=0.72
+[r1] tools-find-and-add-salmon-wet            needs_tools ok      85 ms conf=0.58
+[r1] tools-remove-and-checkout                needs_tools ok     137 ms conf=0.15
+[r1] tools-order-it-again                     needs_tools ok     113 ms conf=0.01
+[r1] tools-grain-free-question                ui_only     MISS    85 ms conf=0.03
+[r1] tools-better-for-labrador                needs_tools ok      90 ms conf=0.56
+[r1] borderline-take-me-to-checkout           needs_tools MISS   111 ms conf=0.03
+[r1] borderline-all-dog-food                  ui_only     ok     144 ms conf=0.13
+[r1] borderline-low-fat-filter                needs_tools MISS    92 ms conf=0.11
+[r1] borderline-what-did-i-order-last-time    ui_only     ok      86 ms conf=0.63
+[r1] borderline-empty-cart                    ui_only     MISS   270 ms conf=0.34
+[r1] borderline-open-march-order              ui_only     MISS   194 ms conf=0.22
+[r2] live-reorder-lower-fat-checkout          needs_tools ok     454 ms conf=0.72
+[r2] live-last-order-cheaper-alternatives     needs_tools ok     256 ms conf=0.67
+[r2] ui-order-history                         ui_only     ok      85 ms conf=0.69
+[r2] ui-open-last-order                       ui_only     ok     154 ms conf=0.80
+[r2] ui-whats-in-cart                         ui_only     ok     126 ms conf=0.68
+[r2] ui-catalog-bigger                        ui_only     ok     138 ms conf=0.74
+[r2] ui-hide-checkout                         ui_only     ok      84 ms conf=0.70
+[r2] ui-whole-catalog                         ui_only     ok      94 ms conf=0.36
+[r2] ui-back-to-orders-list                   ui_only     ok     118 ms conf=0.70
+[r2] ui-back-to-results                       ui_only     ok     148 ms conf=0.08
+[r2] ui-hide-orders                           ui_only     ok      85 ms conf=0.69
+[r2] ui-open-cart                             ui_only     ok      96 ms conf=0.47
+[r2] ui-dismiss-confirmation                  ui_only     ok     102 ms conf=0.47
+[r2] ui-shrink-cart                           ui_only     ok     125 ms conf=0.45
+[r2] ui-show-catalog-only                     ui_only     ok      93 ms conf=0.42
+[r2] tools-add-usual-kibble                   needs_tools ok     130 ms conf=0.61
+[r2] tools-place-order                        needs_tools ok     248 ms conf=0.32
+[r2] tools-compare-price-per-kilo             needs_tools ok     151 ms conf=0.68
+[r2] tools-recommend-indoor-cat               needs_tools ok      95 ms conf=0.84
+[r2] tools-add-the-first-one                  needs_tools ok     109 ms conf=0.67
+[r2] tools-that-one-instead                   needs_tools ok     760 ms conf=0.73
+[r2] tools-cat-spend-last-three               needs_tools ok      88 ms conf=0.46
+[r2] tools-find-and-add-salmon-wet            needs_tools ok      95 ms conf=0.58
+[r2] tools-remove-and-checkout                needs_tools ok     193 ms conf=0.28
+[r2] tools-order-it-again                     needs_tools ok     100 ms conf=0.01
+[r2] tools-grain-free-question                ui_only     MISS    89 ms conf=0.03
+[r2] tools-better-for-labrador                needs_tools ok      98 ms conf=0.56
+[r2] borderline-take-me-to-checkout           needs_tools MISS   122 ms conf=0.03
+[r2] borderline-all-dog-food                  ui_only     ok     101 ms conf=0.13
+[r2] borderline-low-fat-filter                needs_tools MISS    98 ms conf=0.11
+[r2] borderline-what-did-i-order-last-time    ui_only     ok      94 ms conf=0.63
+[r2] borderline-empty-cart                    ui_only     MISS    93 ms conf=0.34
+[r2] borderline-open-march-order              ui_only     MISS    92 ms conf=0.22
+[r3] live-reorder-lower-fat-checkout          needs_tools ok      95 ms conf=0.53
+[r3] live-last-order-cheaper-alternatives     needs_tools ok     112 ms conf=0.67
+[r3] ui-order-history                         ui_only     ok     242 ms conf=0.64
+[r3] ui-open-last-order                       ui_only     ok     127 ms conf=0.80
+[r3] ui-whats-in-cart                         ui_only     ok     109 ms conf=0.61
+[r3] ui-catalog-bigger                        ui_only     ok     221 ms conf=0.75
+[r3] ui-hide-checkout                         ui_only     ok     225 ms conf=0.70
+[r3] ui-whole-catalog                         ui_only     ok     110 ms conf=0.36
+[r3] ui-back-to-orders-list                   ui_only     ok     288 ms conf=0.66
+[r3] ui-back-to-results                       ui_only     ok     146 ms conf=0.08
+[r3] ui-hide-orders                           ui_only     ok     131 ms conf=0.69
+[r3] ui-open-cart                             ui_only     ok     301 ms conf=0.51
+[r3] ui-dismiss-confirmation                  ui_only     ok      97 ms conf=0.47
+[r3] ui-shrink-cart                           ui_only     ok      87 ms conf=0.45
+[r3] ui-show-catalog-only                     ui_only     ok      93 ms conf=0.42
+[r3] tools-add-usual-kibble                   needs_tools ok     368 ms conf=0.49
+[r3] tools-place-order                        needs_tools ok      94 ms conf=0.32
+[r3] tools-compare-price-per-kilo             needs_tools ok      93 ms conf=0.68
+[r3] tools-recommend-indoor-cat               needs_tools ok     106 ms conf=0.84
+[r3] tools-add-the-first-one                  needs_tools ok      99 ms conf=0.67
+[r3] tools-that-one-instead                   needs_tools ok     102 ms conf=0.73
+[r3] tools-cat-spend-last-three               needs_tools ok     248 ms conf=0.46
+[r3] tools-find-and-add-salmon-wet            needs_tools ok     364 ms conf=0.58
+[r3] tools-remove-and-checkout                needs_tools ok     225 ms conf=0.28
+[r3] tools-order-it-again                     needs_tools ok     252 ms conf=0.00
+[r3] tools-grain-free-question                ui_only     MISS    86 ms conf=0.03
+[r3] tools-better-for-labrador                needs_tools ok     252 ms conf=0.18
+[r3] borderline-take-me-to-checkout           ui_only     ok     463 ms conf=0.01
+[r3] borderline-all-dog-food                  ui_only     ok     108 ms conf=0.13
+[r3] borderline-low-fat-filter                needs_tools MISS   241 ms conf=0.11
+[r3] borderline-what-did-i-order-last-time    ui_only     ok     109 ms conf=0.63
+[r3] borderline-empty-cart                    ui_only     MISS   150 ms conf=0.41
+[r3] borderline-open-march-order              ui_only     MISS   310 ms conf=0.31
+
+== clef-flash, 99 calls, 0 errors
+accuracy overall:             85/99 (85.9%)
+accuracy excluding borderline: 78/81 (96.3%)
+accuracy borderline only:     7/18 (38.9%)
+confusion (expected -> chosen):
+  ui_only     -> ui_only 46, needs_tools 5, error 0
+  needs_tools -> ui_only 9, needs_tools 39, error 0
+latency (answered calls): p50 109 ms, p95 368 ms, max 760 ms
+route changed across repeats: borderline-take-me-to-checkout
+
+wrote docs/research/clef-flash-vs-jev/raw/router-clef-flash.json

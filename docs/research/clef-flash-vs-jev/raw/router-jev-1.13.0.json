@@ -1,0 +1,2033 @@
+{
+  "meta": {
+    "model": "jev-1.13.0",
+    "repeats": 3,
+    "endpoint": "https://api.typesafe.ai/v1/systemone",
+    "timeoutMs": 5000,
+    "casesFile": "/Users/chris/projects/maelstrom.git/wf-mae-849/docs/research/clef-flash-vs-jev/router-cases.json",
+    "caseCount": 33,
+    "source": "apps/demo/src/server/agent-session.ts:299-345 @ febb09121b26f24c777cefe458b19b0fc349c6f8 (ktrz/composed-planner-prototype)",
+    "startedAt": "2026-12-07T00:01:18.918Z",
+    "finishedAt": "2026-12-07T00:01:35.415Z",
+    "aborted": null
+  },
+  "summary": {
+    "calls": 99,
+    "errors": 0,
+    "accuracy": {
+      "correct": 90,
+      "total": 99,
+      "rate": 0.9090909090909091
+    },
+    "accuracyExcludingBorderline": {
+      "correct": 81,
+      "total": 81,
+      "rate": 1
+    },
+    "accuracyBorderlineOnly": {
+      "correct": 9,
+      "total": 18,
+      "rate": 0.5
+    },
+    "confusion": {
+      "ui_only": {
+        "ui_only": 45,
+        "needs_tools": 6,
+        "error": 0
+      },
+      "needs_tools": {
+        "ui_only": 3,
+        "needs_tools": 45,
+        "error": 0
+      }
+    },
+    "latencyMs": {
+      "p50": 165.46458299999995,
+      "p95": 188.90433299999995,
+      "max": 225.07383299999947
+    },
+    "unstableCases": []
+  },
+  "calls": [
+    {
+      "caseId": "live-reorder-lower-fat-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 206.118458,
+      "inputTokens": 439,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "live-last-order-cheaper-alternatives",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 172.63675,
+      "inputTokens": 428,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-order-history",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.8,
+      "probabilities": {
+        "ui_only": 0.9,
+        "needs_tools": 0.1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 177.34804199999996,
+      "inputTokens": 426,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-last-order",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.92,
+      "probabilities": {
+        "ui_only": 0.96,
+        "needs_tools": 0.04
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 166.882208,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-whats-in-cart",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.92,
+      "probabilities": {
+        "ui_only": 0.96,
+        "needs_tools": 0.04
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 162.58624999999995,
+      "inputTokens": 426,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-catalog-bigger",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 168.59229200000004,
+      "inputTokens": 429,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 163.01266699999996,
+      "inputTokens": 427,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-whole-catalog",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.66,
+      "probabilities": {
+        "ui_only": 0.83,
+        "needs_tools": 0.17
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 166.72741599999995,
+      "inputTokens": 455,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-orders-list",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 176.49483299999997,
+      "inputTokens": 458,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-results",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.99,
+        "needs_tools": 0.01
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 163.43779100000006,
+      "inputTokens": 499,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-orders",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 188.90433299999995,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-cart",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 150.25129199999992,
+      "inputTokens": 447,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-dismiss-confirmation",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.94,
+      "probabilities": {
+        "ui_only": 0.97,
+        "needs_tools": 0.03
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 147.11562500000036,
+      "inputTokens": 457,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-shrink-cart",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 175.30416700000023,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-show-catalog-only",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.94,
+      "probabilities": {
+        "ui_only": 0.97,
+        "needs_tools": 0.03
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 179.83075000000008,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-usual-kibble",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 161.67145800000026,
+      "inputTokens": 433,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-place-order",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 163.75054199999977,
+      "inputTokens": 458,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-compare-price-per-kilo",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 155.4745829999997,
+      "inputTokens": 434,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-recommend-indoor-cat",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 149.59604200000012,
+      "inputTokens": 438,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-the-first-one",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.01,
+        "needs_tools": 0.99
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 172.2885000000001,
+      "inputTokens": 473,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-that-one-instead",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 154.42845799999986,
+      "inputTokens": 496,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-cat-spend-last-three",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.01,
+        "needs_tools": 0.99
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 168.03045800000018,
+      "inputTokens": 432,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-find-and-add-salmon-wet",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 167.85541599999988,
+      "inputTokens": 434,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-remove-and-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 168.99937499999987,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-order-it-again",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 167.38520900000003,
+      "inputTokens": 473,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-grain-free-question",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.82,
+      "probabilities": {
+        "ui_only": 0.09,
+        "needs_tools": 0.91
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 160.44116600000052,
+      "inputTokens": 429,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-better-for-labrador",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 179.42299999999977,
+      "inputTokens": 454,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-take-me-to-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.86,
+      "probabilities": {
+        "ui_only": 0.07,
+        "needs_tools": 0.93
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 160.32945799999925,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-all-dog-food",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.82,
+      "probabilities": {
+        "ui_only": 0.91,
+        "needs_tools": 0.09
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 165.44466699999975,
+      "inputTokens": 425,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-low-fat-filter",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.34,
+      "probabilities": {
+        "ui_only": 0.33,
+        "needs_tools": 0.67
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 161.1616670000003,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-what-did-i-order-last-time",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.62,
+      "probabilities": {
+        "ui_only": 0.81,
+        "needs_tools": 0.19
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 144.093167,
+      "inputTokens": 425,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-empty-cart",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.1,
+      "probabilities": {
+        "ui_only": 0.55,
+        "needs_tools": 0.45
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 164.19408300000032,
+      "inputTokens": 422,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-open-march-order",
+      "model": "jev-1.13.0",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.78,
+      "probabilities": {
+        "ui_only": 0.11,
+        "needs_tools": 0.89
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 171.28470800000014,
+      "inputTokens": 447,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "live-reorder-lower-fat-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 159.31783299999915,
+      "inputTokens": 439,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "live-last-order-cheaper-alternatives",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 163.9967919999999,
+      "inputTokens": 428,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-order-history",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.88,
+      "probabilities": {
+        "ui_only": 0.94,
+        "needs_tools": 0.06
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 170.7706250000001,
+      "inputTokens": 426,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-last-order",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.88,
+      "probabilities": {
+        "ui_only": 0.94,
+        "needs_tools": 0.06
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 146.5809589999999,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-whats-in-cart",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.94,
+      "probabilities": {
+        "ui_only": 0.97,
+        "needs_tools": 0.03
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 225.07383299999947,
+      "inputTokens": 426,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-catalog-bigger",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 190.35758299999998,
+      "inputTokens": 429,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 173.01529200000004,
+      "inputTokens": 427,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-whole-catalog",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.58,
+      "probabilities": {
+        "ui_only": 0.79,
+        "needs_tools": 0.21
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 175.76245799999924,
+      "inputTokens": 455,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-orders-list",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 165.46458299999995,
+      "inputTokens": 458,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-results",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.99,
+        "needs_tools": 0.01
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 150.6558329999998,
+      "inputTokens": 499,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-orders",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 155.84870800000044,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-cart",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 173.50741600000038,
+      "inputTokens": 447,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-dismiss-confirmation",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.94,
+      "probabilities": {
+        "ui_only": 0.97,
+        "needs_tools": 0.03
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 167.19949999999972,
+      "inputTokens": 457,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-shrink-cart",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 184.60195899999962,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-show-catalog-only",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.92,
+      "probabilities": {
+        "ui_only": 0.96,
+        "needs_tools": 0.04
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 163.2975409999999,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-usual-kibble",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 160.95708400000058,
+      "inputTokens": 433,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-place-order",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 151.6559159999997,
+      "inputTokens": 458,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-compare-price-per-kilo",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 175.14899999999943,
+      "inputTokens": 434,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-recommend-indoor-cat",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 164.19020799999998,
+      "inputTokens": 438,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-the-first-one",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.01,
+        "needs_tools": 0.99
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 166.2344580000008,
+      "inputTokens": 473,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-that-one-instead",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 162.24462499999936,
+      "inputTokens": 496,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-cat-spend-last-three",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.01,
+        "needs_tools": 0.99
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 150.3726659999993,
+      "inputTokens": 432,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-find-and-add-salmon-wet",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 158.6314170000005,
+      "inputTokens": 434,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-remove-and-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 170.65616600000067,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-order-it-again",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 184.15895799999998,
+      "inputTokens": 473,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-grain-free-question",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.78,
+      "probabilities": {
+        "ui_only": 0.11,
+        "needs_tools": 0.89
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 177.17495899999994,
+      "inputTokens": 429,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-better-for-labrador",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 179.80854200000067,
+      "inputTokens": 454,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-take-me-to-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.86,
+      "probabilities": {
+        "ui_only": 0.07,
+        "needs_tools": 0.93
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 164.42945800000052,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-all-dog-food",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.82,
+      "probabilities": {
+        "ui_only": 0.91,
+        "needs_tools": 0.09
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 164.2826669999995,
+      "inputTokens": 425,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-low-fat-filter",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.44,
+      "probabilities": {
+        "ui_only": 0.28,
+        "needs_tools": 0.72
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 153.28499999999985,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-what-did-i-order-last-time",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.58,
+      "probabilities": {
+        "ui_only": 0.79,
+        "needs_tools": 0.21
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 162.27637500000128,
+      "inputTokens": 425,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-empty-cart",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.14,
+      "probabilities": {
+        "ui_only": 0.57,
+        "needs_tools": 0.43
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 158.98933300000135,
+      "inputTokens": 422,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-open-march-order",
+      "model": "jev-1.13.0",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.74,
+      "probabilities": {
+        "ui_only": 0.13,
+        "needs_tools": 0.87
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 167.43975000000137,
+      "inputTokens": 447,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "live-reorder-lower-fat-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 164.94587499999943,
+      "inputTokens": 439,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "live-last-order-cheaper-alternatives",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 153.40991600000052,
+      "inputTokens": 428,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-order-history",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.86,
+      "probabilities": {
+        "ui_only": 0.93,
+        "needs_tools": 0.07
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 155.70254100000056,
+      "inputTokens": 426,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-last-order",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.94,
+      "probabilities": {
+        "ui_only": 0.97,
+        "needs_tools": 0.03
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 155.9410000000007,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-whats-in-cart",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.96,
+      "probabilities": {
+        "ui_only": 0.98,
+        "needs_tools": 0.02
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 144.21962499999972,
+      "inputTokens": 426,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-catalog-bigger",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 170.33566699999938,
+      "inputTokens": 429,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 171.76724999999897,
+      "inputTokens": 427,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-whole-catalog",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.66,
+      "probabilities": {
+        "ui_only": 0.83,
+        "needs_tools": 0.17
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 145.88537499999984,
+      "inputTokens": 455,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-orders-list",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 146.9459999999999,
+      "inputTokens": 458,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-results",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.99,
+        "needs_tools": 0.01
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 172.26041700000133,
+      "inputTokens": 499,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-orders",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 175.30354199999965,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-cart",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 165.300792,
+      "inputTokens": 447,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-dismiss-confirmation",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.94,
+      "probabilities": {
+        "ui_only": 0.97,
+        "needs_tools": 0.03
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 170.38304100000096,
+      "inputTokens": 457,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-shrink-cart",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 1,
+        "needs_tools": 0
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 176.90795799999978,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "ui-show-catalog-only",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.92,
+      "probabilities": {
+        "ui_only": 0.96,
+        "needs_tools": 0.04
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 161.0367499999993,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-usual-kibble",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 149.6326250000002,
+      "inputTokens": 433,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-place-order",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 170.6895829999994,
+      "inputTokens": 458,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-compare-price-per-kilo",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 157.54020799999853,
+      "inputTokens": 434,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-recommend-indoor-cat",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 162.92458299999998,
+      "inputTokens": 438,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-the-first-one",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.01,
+        "needs_tools": 0.99
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 174.2083330000005,
+      "inputTokens": 473,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-that-one-instead",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 172.16991699999926,
+      "inputTokens": 496,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-cat-spend-last-three",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.98,
+      "probabilities": {
+        "ui_only": 0.01,
+        "needs_tools": 0.99
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 142.48970799999915,
+      "inputTokens": 432,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-find-and-add-salmon-wet",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 161.46379200000047,
+      "inputTokens": 434,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-remove-and-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 178.6528330000001,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-order-it-again",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 176.93970799999988,
+      "inputTokens": 473,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-grain-free-question",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.82,
+      "probabilities": {
+        "ui_only": 0.09,
+        "needs_tools": 0.91
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 177.9214579999989,
+      "inputTokens": 429,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "tools-better-for-labrador",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 1,
+      "probabilities": {
+        "ui_only": 0,
+        "needs_tools": 1
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 165.5516660000012,
+      "inputTokens": 454,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-take-me-to-checkout",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.84,
+      "probabilities": {
+        "ui_only": 0.08,
+        "needs_tools": 0.92
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 199.2603340000005,
+      "inputTokens": 423,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-all-dog-food",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.82,
+      "probabilities": {
+        "ui_only": 0.91,
+        "needs_tools": 0.09
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 147.4434999999994,
+      "inputTokens": 425,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-low-fat-filter",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.44,
+      "probabilities": {
+        "ui_only": 0.28,
+        "needs_tools": 0.72
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 166.79029199999968,
+      "inputTokens": 430,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-what-did-i-order-last-time",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.58,
+      "probabilities": {
+        "ui_only": 0.79,
+        "needs_tools": 0.21
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 167.31945900000028,
+      "inputTokens": 425,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-empty-cart",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.18,
+      "probabilities": {
+        "ui_only": 0.59,
+        "needs_tools": 0.41
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 156.45558300000084,
+      "inputTokens": 422,
+      "outputTokens": 34,
+      "error": null
+    },
+    {
+      "caseId": "borderline-open-march-order",
+      "model": "jev-1.13.0",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.78,
+      "probabilities": {
+        "ui_only": 0.11,
+        "needs_tools": 0.89
+      },
+      "echoedModel": "jev-1.13.0",
+      "httpStatus": 200,
+      "wallMs": 178.74008399999911,
+      "inputTokens": 447,
+      "outputTokens": 34,
+      "error": null
+    }
+  ]
+}

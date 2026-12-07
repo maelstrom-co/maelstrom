@@ -1,0 +1,2035 @@
+{
+  "meta": {
+    "model": "clef-flash",
+    "repeats": 3,
+    "endpoint": "workers-ai @cf/cloudflare/clef-flash",
+    "timeoutMs": 5000,
+    "casesFile": "/Users/chris/projects/maelstrom.git/wf-mae-849/docs/research/clef-flash-vs-jev/router-cases.json",
+    "caseCount": 33,
+    "source": "apps/demo/src/server/agent-session.ts:299-345 @ febb09121b26f24c777cefe458b19b0fc349c6f8 (ktrz/composed-planner-prototype)",
+    "startedAt": "2026-12-07T00:01:35.439Z",
+    "finishedAt": "2026-12-07T00:01:50.700Z",
+    "aborted": null
+  },
+  "summary": {
+    "calls": 99,
+    "errors": 0,
+    "accuracy": {
+      "correct": 85,
+      "total": 99,
+      "rate": 0.8585858585858586
+    },
+    "accuracyExcludingBorderline": {
+      "correct": 78,
+      "total": 81,
+      "rate": 0.9629629629629629
+    },
+    "accuracyBorderlineOnly": {
+      "correct": 7,
+      "total": 18,
+      "rate": 0.3888888888888889
+    },
+    "confusion": {
+      "ui_only": {
+        "ui_only": 46,
+        "needs_tools": 5,
+        "error": 0
+      },
+      "needs_tools": {
+        "ui_only": 9,
+        "needs_tools": 39,
+        "error": 0
+      }
+    },
+    "latencyMs": {
+      "p50": 109.2191670000002,
+      "p95": 367.9082079999989,
+      "max": 760.1795839999995
+    },
+    "unstableCases": [
+      "borderline-take-me-to-checkout"
+    ]
+  },
+  "calls": [
+    {
+      "caseId": "live-reorder-lower-fat-checkout",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.5279,
+      "probabilities": {
+        "ui_only": 0.1367,
+        "needs_tools": 0.8633
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 138.035416,
+      "inputTokens": 246,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "live-last-order-cheaper-alternatives",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6689,
+      "probabilities": {
+        "ui_only": 0.0911,
+        "needs_tools": 0.9089
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 111.94441699999999,
+      "inputTokens": 236,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-order-history",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6858,
+      "probabilities": {
+        "ui_only": 0.9141,
+        "needs_tools": 0.0859
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 90.92816699999997,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-last-order",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.8015,
+      "probabilities": {
+        "ui_only": 0.9476,
+        "needs_tools": 0.0524
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 93.95658399999996,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-whats-in-cart",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6103,
+      "probabilities": {
+        "ui_only": 0.8906,
+        "needs_tools": 0.1094
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 108.61862499999995,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-catalog-bigger",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7439,
+      "probabilities": {
+        "ui_only": 0.9312,
+        "needs_tools": 0.0688
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 96.67674999999997,
+      "inputTokens": 237,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-checkout",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7016,
+      "probabilities": {
+        "ui_only": 0.9188,
+        "needs_tools": 0.0812
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 141.23541699999998,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-whole-catalog",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.3588,
+      "probabilities": {
+        "ui_only": 0.7995,
+        "needs_tools": 0.2005
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 91.15429200000005,
+      "inputTokens": 258,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-orders-list",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7046,
+      "probabilities": {
+        "ui_only": 0.9197,
+        "needs_tools": 0.0803
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 99.91541600000005,
+      "inputTokens": 261,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-results",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.0835,
+      "probabilities": {
+        "ui_only": 0.6444,
+        "needs_tools": 0.3556
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 129.1272499999999,
+      "inputTokens": 296,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-orders",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6881,
+      "probabilities": {
+        "ui_only": 0.9148,
+        "needs_tools": 0.0852
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 394.0160000000001,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-cart",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4713,
+      "probabilities": {
+        "ui_only": 0.8433,
+        "needs_tools": 0.1567
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 83.56541700000002,
+      "inputTokens": 250,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-dismiss-confirmation",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4618,
+      "probabilities": {
+        "ui_only": 0.8398,
+        "needs_tools": 0.1602
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 202.88516700000014,
+      "inputTokens": 260,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-shrink-cart",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4504,
+      "probabilities": {
+        "ui_only": 0.8355,
+        "needs_tools": 0.1645
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 92.43337500000007,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-show-catalog-only",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.421,
+      "probabilities": {
+        "ui_only": 0.8244,
+        "needs_tools": 0.1756
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 87.41816600000016,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-usual-kibble",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6061,
+      "probabilities": {
+        "ui_only": 0.1107,
+        "needs_tools": 0.8893
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 224.99312499999974,
+      "inputTokens": 241,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-place-order",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.3178,
+      "probabilities": {
+        "ui_only": 0.2181,
+        "needs_tools": 0.7819
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 105.63450000000012,
+      "inputTokens": 261,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-compare-price-per-kilo",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6813,
+      "probabilities": {
+        "ui_only": 0.0873,
+        "needs_tools": 0.9127
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 113.67450000000008,
+      "inputTokens": 243,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-recommend-indoor-cat",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.8449,
+      "probabilities": {
+        "ui_only": 0.0404,
+        "needs_tools": 0.9596
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 104.06783299999961,
+      "inputTokens": 245,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-the-first-one",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.674,
+      "probabilities": {
+        "ui_only": 0.0895,
+        "needs_tools": 0.9105
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 93.26929199999995,
+      "inputTokens": 277,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-that-one-instead",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.7328,
+      "probabilities": {
+        "ui_only": 0.072,
+        "needs_tools": 0.928
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 101.03899999999976,
+      "inputTokens": 294,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-cat-spend-last-three",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.7193,
+      "probabilities": {
+        "ui_only": 0.076,
+        "needs_tools": 0.924
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 171.00933399999985,
+      "inputTokens": 241,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-find-and-add-salmon-wet",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.5789,
+      "probabilities": {
+        "ui_only": 0.1196,
+        "needs_tools": 0.8804
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 84.7583340000001,
+      "inputTokens": 242,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-remove-and-checkout",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.1497,
+      "probabilities": {
+        "ui_only": 0.3065,
+        "needs_tools": 0.6935
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 137.26487499999985,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-order-it-again",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.0063,
+      "probabilities": {
+        "ui_only": 0.4604,
+        "needs_tools": 0.5396
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 113.4457080000002,
+      "inputTokens": 276,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-grain-free-question",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.0334,
+      "probabilities": {
+        "ui_only": 0.5914,
+        "needs_tools": 0.4086
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 85.17125000000033,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-better-for-labrador",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.5552,
+      "probabilities": {
+        "ui_only": 0.1274,
+        "needs_tools": 0.8726
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 89.97241600000007,
+      "inputTokens": 258,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-take-me-to-checkout",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.0342,
+      "probabilities": {
+        "ui_only": 0.4076,
+        "needs_tools": 0.5924
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 111.44270900000038,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-all-dog-food",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.1338,
+      "probabilities": {
+        "ui_only": 0.6829,
+        "needs_tools": 0.3171
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 144.144542,
+      "inputTokens": 233,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-low-fat-filter",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.1078,
+      "probabilities": {
+        "ui_only": 0.3358,
+        "needs_tools": 0.6642
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 92.4673329999996,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-what-did-i-order-last-time",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6257,
+      "probabilities": {
+        "ui_only": 0.8955,
+        "needs_tools": 0.1045
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 85.81725000000006,
+      "inputTokens": 234,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-empty-cart",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.3371,
+      "probabilities": {
+        "ui_only": 0.7903,
+        "needs_tools": 0.2097
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 270.1228339999998,
+      "inputTokens": 230,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-open-march-order",
+      "model": "clef-flash",
+      "repeat": 1,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.2249,
+      "probabilities": {
+        "ui_only": 0.7371,
+        "needs_tools": 0.2629
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 193.82062499999938,
+      "inputTokens": 250,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "live-reorder-lower-fat-checkout",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.7157,
+      "probabilities": {
+        "ui_only": 0.077,
+        "needs_tools": 0.923
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 453.63104100000055,
+      "inputTokens": 246,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "live-last-order-cheaper-alternatives",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6689,
+      "probabilities": {
+        "ui_only": 0.0911,
+        "needs_tools": 0.9089
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 255.8387499999999,
+      "inputTokens": 236,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-order-history",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6858,
+      "probabilities": {
+        "ui_only": 0.9141,
+        "needs_tools": 0.0859
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 84.92241699999977,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-last-order",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.8015,
+      "probabilities": {
+        "ui_only": 0.9476,
+        "needs_tools": 0.0524
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 153.5804159999998,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-whats-in-cart",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6789,
+      "probabilities": {
+        "ui_only": 0.912,
+        "needs_tools": 0.088
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 126.1554159999996,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-catalog-bigger",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7439,
+      "probabilities": {
+        "ui_only": 0.9312,
+        "needs_tools": 0.0688
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 138.23054200000024,
+      "inputTokens": 237,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-checkout",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7016,
+      "probabilities": {
+        "ui_only": 0.9188,
+        "needs_tools": 0.0812
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 83.78612499999963,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-whole-catalog",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.3588,
+      "probabilities": {
+        "ui_only": 0.7995,
+        "needs_tools": 0.2005
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 94.0747080000001,
+      "inputTokens": 258,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-orders-list",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7046,
+      "probabilities": {
+        "ui_only": 0.9197,
+        "needs_tools": 0.0803
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 117.7021250000007,
+      "inputTokens": 261,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-results",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.0835,
+      "probabilities": {
+        "ui_only": 0.6444,
+        "needs_tools": 0.3556
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 147.81162500000028,
+      "inputTokens": 296,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-orders",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6881,
+      "probabilities": {
+        "ui_only": 0.9148,
+        "needs_tools": 0.0852
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 84.53491699999995,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-cart",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4713,
+      "probabilities": {
+        "ui_only": 0.8433,
+        "needs_tools": 0.1567
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 95.99845800000003,
+      "inputTokens": 250,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-dismiss-confirmation",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4697,
+      "probabilities": {
+        "ui_only": 0.8427,
+        "needs_tools": 0.1573
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 101.6557499999999,
+      "inputTokens": 260,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-shrink-cart",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4504,
+      "probabilities": {
+        "ui_only": 0.8355,
+        "needs_tools": 0.1645
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 125.23504200000025,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-show-catalog-only",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.421,
+      "probabilities": {
+        "ui_only": 0.8244,
+        "needs_tools": 0.1756
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 92.56545800000004,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-usual-kibble",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6061,
+      "probabilities": {
+        "ui_only": 0.1107,
+        "needs_tools": 0.8893
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 130.06808300000012,
+      "inputTokens": 241,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-place-order",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.3178,
+      "probabilities": {
+        "ui_only": 0.2181,
+        "needs_tools": 0.7819
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 248.05120799999986,
+      "inputTokens": 261,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-compare-price-per-kilo",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6813,
+      "probabilities": {
+        "ui_only": 0.0873,
+        "needs_tools": 0.9127
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 150.73770800000057,
+      "inputTokens": 243,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-recommend-indoor-cat",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.8449,
+      "probabilities": {
+        "ui_only": 0.0404,
+        "needs_tools": 0.9596
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 94.56850000000031,
+      "inputTokens": 245,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-the-first-one",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.674,
+      "probabilities": {
+        "ui_only": 0.0895,
+        "needs_tools": 0.9105
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 109.2191670000002,
+      "inputTokens": 277,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-that-one-instead",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.7328,
+      "probabilities": {
+        "ui_only": 0.072,
+        "needs_tools": 0.928
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 760.1795839999995,
+      "inputTokens": 294,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-cat-spend-last-three",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.4633,
+      "probabilities": {
+        "ui_only": 0.1597,
+        "needs_tools": 0.8403
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 88.16970800000036,
+      "inputTokens": 241,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-find-and-add-salmon-wet",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.5789,
+      "probabilities": {
+        "ui_only": 0.1196,
+        "needs_tools": 0.8804
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 95.42112499999985,
+      "inputTokens": 242,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-remove-and-checkout",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.2773,
+      "probabilities": {
+        "ui_only": 0.2367,
+        "needs_tools": 0.7633
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 192.77999999999884,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-order-it-again",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.0063,
+      "probabilities": {
+        "ui_only": 0.4604,
+        "needs_tools": 0.5396
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 99.66904199999954,
+      "inputTokens": 276,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-grain-free-question",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.0334,
+      "probabilities": {
+        "ui_only": 0.5914,
+        "needs_tools": 0.4086
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 89.42329199999949,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-better-for-labrador",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.5552,
+      "probabilities": {
+        "ui_only": 0.1274,
+        "needs_tools": 0.8726
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 97.88025000000016,
+      "inputTokens": 258,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-take-me-to-checkout",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.0342,
+      "probabilities": {
+        "ui_only": 0.4076,
+        "needs_tools": 0.5924
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 122.12379099999998,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-all-dog-food",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.1338,
+      "probabilities": {
+        "ui_only": 0.6829,
+        "needs_tools": 0.3171
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 100.71645799999897,
+      "inputTokens": 233,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-low-fat-filter",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.1078,
+      "probabilities": {
+        "ui_only": 0.3358,
+        "needs_tools": 0.6642
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 97.63512499999888,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-what-did-i-order-last-time",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6257,
+      "probabilities": {
+        "ui_only": 0.8955,
+        "needs_tools": 0.1045
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 94.04912499999955,
+      "inputTokens": 234,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-empty-cart",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.3371,
+      "probabilities": {
+        "ui_only": 0.7903,
+        "needs_tools": 0.2097
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 93.13520900000003,
+      "inputTokens": 230,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-open-march-order",
+      "model": "clef-flash",
+      "repeat": 2,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.2249,
+      "probabilities": {
+        "ui_only": 0.7371,
+        "needs_tools": 0.2629
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 92.02391700000044,
+      "inputTokens": 250,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "live-reorder-lower-fat-checkout",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.5279,
+      "probabilities": {
+        "ui_only": 0.1367,
+        "needs_tools": 0.8633
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 94.89087499999914,
+      "inputTokens": 246,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "live-last-order-cheaper-alternatives",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6689,
+      "probabilities": {
+        "ui_only": 0.0911,
+        "needs_tools": 0.9089
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 111.84416600000077,
+      "inputTokens": 236,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-order-history",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6435,
+      "probabilities": {
+        "ui_only": 0.9011,
+        "needs_tools": 0.0989
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 241.88075000000026,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-last-order",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.8015,
+      "probabilities": {
+        "ui_only": 0.9476,
+        "needs_tools": 0.0524
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 127.12141599999995,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-whats-in-cart",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6103,
+      "probabilities": {
+        "ui_only": 0.8906,
+        "needs_tools": 0.1094
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 109.1700409999994,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-catalog-bigger",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7546,
+      "probabilities": {
+        "ui_only": 0.9343,
+        "needs_tools": 0.0657
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 220.85699999999997,
+      "inputTokens": 237,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-checkout",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.7016,
+      "probabilities": {
+        "ui_only": 0.9188,
+        "needs_tools": 0.0812
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 225.0288330000003,
+      "inputTokens": 235,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-whole-catalog",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.3588,
+      "probabilities": {
+        "ui_only": 0.7995,
+        "needs_tools": 0.2005
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 110.15295800000058,
+      "inputTokens": 258,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-orders-list",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6596,
+      "probabilities": {
+        "ui_only": 0.9061,
+        "needs_tools": 0.0939
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 287.7594169999993,
+      "inputTokens": 261,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-back-to-results",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.0835,
+      "probabilities": {
+        "ui_only": 0.6444,
+        "needs_tools": 0.3556
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 145.90479100000084,
+      "inputTokens": 296,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-hide-orders",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6881,
+      "probabilities": {
+        "ui_only": 0.9148,
+        "needs_tools": 0.0852
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 130.6391249999997,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-open-cart",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.5126,
+      "probabilities": {
+        "ui_only": 0.858,
+        "needs_tools": 0.142
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 300.59249999999884,
+      "inputTokens": 250,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-dismiss-confirmation",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4697,
+      "probabilities": {
+        "ui_only": 0.8427,
+        "needs_tools": 0.1573
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 97.386708,
+      "inputTokens": 260,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-shrink-cart",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.4504,
+      "probabilities": {
+        "ui_only": 0.8355,
+        "needs_tools": 0.1645
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 86.58604100000048,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "ui-show-catalog-only",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.421,
+      "probabilities": {
+        "ui_only": 0.8244,
+        "needs_tools": 0.1756
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 93.42625000000044,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-usual-kibble",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.4895,
+      "probabilities": {
+        "ui_only": 0.1502,
+        "needs_tools": 0.8498
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 367.9082079999989,
+      "inputTokens": 241,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-place-order",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.3178,
+      "probabilities": {
+        "ui_only": 0.2181,
+        "needs_tools": 0.7819
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 94.02574999999888,
+      "inputTokens": 261,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-compare-price-per-kilo",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.6813,
+      "probabilities": {
+        "ui_only": 0.0873,
+        "needs_tools": 0.9127
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 93.31279199999881,
+      "inputTokens": 243,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-recommend-indoor-cat",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.8449,
+      "probabilities": {
+        "ui_only": 0.0404,
+        "needs_tools": 0.9596
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 106.3174170000002,
+      "inputTokens": 245,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-add-the-first-one",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.674,
+      "probabilities": {
+        "ui_only": 0.0895,
+        "needs_tools": 0.9105
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 99.38774999999987,
+      "inputTokens": 277,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-that-one-instead",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.7328,
+      "probabilities": {
+        "ui_only": 0.072,
+        "needs_tools": 0.928
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 102.20637499999975,
+      "inputTokens": 294,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-cat-spend-last-three",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.4633,
+      "probabilities": {
+        "ui_only": 0.1597,
+        "needs_tools": 0.8403
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 247.88475000000108,
+      "inputTokens": 241,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-find-and-add-salmon-wet",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.5789,
+      "probabilities": {
+        "ui_only": 0.1196,
+        "needs_tools": 0.8804
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 364.05020799999875,
+      "inputTokens": 242,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-remove-and-checkout",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.2773,
+      "probabilities": {
+        "ui_only": 0.2367,
+        "needs_tools": 0.7633
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 225.283875000001,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-order-it-again",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.0027,
+      "probabilities": {
+        "ui_only": 0.4738,
+        "needs_tools": 0.5262
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 252.44800000000032,
+      "inputTokens": 276,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-grain-free-question",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.0334,
+      "probabilities": {
+        "ui_only": 0.5914,
+        "needs_tools": 0.4086
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 85.77462500000001,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "tools-better-for-labrador",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": false,
+      "route": "needs_tools",
+      "correct": true,
+      "confidence": 0.1848,
+      "probabilities": {
+        "ui_only": 0.2851,
+        "needs_tools": 0.7149
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 252.18316700000105,
+      "inputTokens": 258,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-take-me-to-checkout",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.011,
+      "probabilities": {
+        "ui_only": 0.5523,
+        "needs_tools": 0.4477
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 462.9545419999995,
+      "inputTokens": 231,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-all-dog-food",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.1338,
+      "probabilities": {
+        "ui_only": 0.6829,
+        "needs_tools": 0.3171
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 108.30341699999917,
+      "inputTokens": 233,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-low-fat-filter",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "needs_tools",
+      "correct": false,
+      "confidence": 0.1078,
+      "probabilities": {
+        "ui_only": 0.3358,
+        "needs_tools": 0.6642
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 241.49441699999988,
+      "inputTokens": 238,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-what-did-i-order-last-time",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "ui_only",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": true,
+      "confidence": 0.6257,
+      "probabilities": {
+        "ui_only": 0.8955,
+        "needs_tools": 0.1045
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 109.09054199999991,
+      "inputTokens": 234,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-empty-cart",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.4148,
+      "probabilities": {
+        "ui_only": 0.822,
+        "needs_tools": 0.178
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 149.58191700000134,
+      "inputTokens": 230,
+      "outputTokens": 0,
+      "error": null
+    },
+    {
+      "caseId": "borderline-open-march-order",
+      "model": "clef-flash",
+      "repeat": 3,
+      "expected": "needs_tools",
+      "borderline": true,
+      "route": "ui_only",
+      "correct": false,
+      "confidence": 0.3055,
+      "probabilities": {
+        "ui_only": 0.7764,
+        "needs_tools": 0.2236
+      },
+      "echoedModel": "clef-flash",
+      "httpStatus": 200,
+      "wallMs": 309.75937499999964,
+      "inputTokens": 250,
+      "outputTokens": 0,
+      "error": null
+    }
+  ]
+}
