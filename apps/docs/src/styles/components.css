@@ -247,13 +247,13 @@ site-search dialog[open]::backdrop {
 
 .docs-diagram {
   --pele-bg: var(--sl-color-bg);
-  --pele-fg: var(--sl-color-text);
-  --pele-muted: var(--sl-color-gray-2);
-  --pele-line: var(--sl-color-gray-2);
-  --pele-surface: var(--sl-color-bg-sidebar);
-  --pele-surface-alt: var(--sl-color-gray-6);
-  --pele-border: var(--sl-color-gray-3);
-  --pele-accent: var(--sl-color-text-accent);
+  --pele-fg: var(--sl-color-white);
+  --pele-muted: color-mix(in srgb, #6e5bff 35%, var(--pele-fg));
+  --pele-line: color-mix(in srgb, #00c2ff 55%, var(--pele-fg));
+  --pele-surface: color-mix(in srgb, var(--color-accent-500) 16%, var(--pele-bg));
+  --pele-surface-alt: color-mix(in srgb, #6e5bff 24%, var(--pele-bg));
+  --pele-border: color-mix(in srgb, var(--color-accent-500) 75%, var(--pele-fg));
+  --pele-accent: var(--color-accent-500);
   overflow-x: auto;
 }
 
