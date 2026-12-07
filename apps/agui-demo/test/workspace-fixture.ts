@@ -24,17 +24,25 @@ export class WorkspaceFixture extends WorkspaceDO {
       supportsCombinedToolsAndSchema: () => true,
     });
     adapter.setResponses([
-      {
-        toolCalls: [
-          {
-            id: 'create',
-            name: 'apply_workspace',
-            input: {
-              intent: 'Create a durable Task',
-              expectedMutation: { kind: 'task.create', title: 'Durable Task' },
+      ({ request }) => {
+        const next = request.messages.some(
+          (message) =>
+            message.role === 'user' &&
+            String(message.content).includes('Fresh Task'),
+        );
+        const title = next ? 'Fresh Task' : 'Durable Task';
+        return {
+          toolCalls: [
+            {
+              id: 'create',
+              name: 'apply_workspace',
+              input: {
+                intent: `Create ${title}`,
+                expectedMutation: { kind: 'task.create', title },
+              },
             },
-          },
-        ],
+          ],
+        };
       },
       { text: JSON.stringify({ status: 'completed', message: 'Task saved.' }) },
     ]);
@@ -83,7 +91,15 @@ export class WorkspaceFixture extends WorkspaceDO {
                       {
                         instanceId: 'tasks',
                         action: 'addTask',
-                        paramsJson: JSON.stringify({ title: 'Durable Task' }),
+                        paramsJson: JSON.stringify({
+                          title: request.context.updateReasons.some(
+                            (reason) =>
+                              reason.type === 'user_intent' &&
+                              reason.intent.includes('Fresh Task'),
+                          )
+                            ? 'Fresh Task'
+                            : 'Durable Task',
+                        }),
                       },
                     ]
                   : [],
