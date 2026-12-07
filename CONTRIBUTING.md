@@ -425,7 +425,10 @@ That check is a backstop, not a replacement for protected tags — it constrains
 SDK release notes to `.github/releases/vVERSION.md`. It does not stage files,
 commit, tag, push, create a GitHub release, or publish packages.
 
-CI and release builds audit the complete lockfile.
+Dependency-changing PRs compare the complete workspace lockfile with the PR base.
+Only new moderate, high, or critical advisories block the PR. Pushes to `main`
+and release builds block on any moderate or higher advisory. The daily audit
+reports all severities to the dependency audit owners, including low findings.
 [Temporary audit exceptions](docs/dependency-audit-exceptions.md) record the
 affected paths and review dates.
 
