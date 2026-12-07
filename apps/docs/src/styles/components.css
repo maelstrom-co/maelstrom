@@ -254,12 +254,24 @@ site-search dialog[open]::backdrop {
   --pele-surface-alt: color-mix(in srgb, #6e5bff 24%, var(--pele-bg));
   --pele-border: color-mix(in srgb, var(--color-accent-500) 75%, var(--pele-fg));
   --pele-accent: var(--color-accent-500);
-  overflow-x: auto;
+  min-height: 6rem;
+  overflow: clip;
 }
 
 .docs-diagram > svg {
   display: block;
   margin-inline: auto;
-  /* Keep labels legible; wide diagrams scroll inside the article. */
-  min-width: max-content;
+  width: auto;
+  max-height: 70svh;
+}
+
+@media (scripting: none) {
+  .docs-diagram {
+    overflow-x: auto;
+  }
+
+  .docs-diagram > svg {
+    min-width: max-content;
+    max-height: none;
+  }
 }
