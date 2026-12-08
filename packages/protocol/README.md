@@ -196,7 +196,7 @@ The agent wire travels inside two wrapper frames. `client.agent.input` (`AgentIn
 ```ts
 type AgentInput =
   | { type: 'utterance'; version: 1; inputId: MessageId; text: string; chart: ChartRequest; source: 'text' | 'voice' }
-  | { type: 'ui_applied'; version: 1; changeId: ChangeId; chart: ChartRequest; actionOutcomes: AgentActionOutcome[] };
+  | { type: 'ui_applied'; version: 1; changeId: ChangeId; chart: ChartRequest; actionOutcomes: AgentActionOutcome[]; batchStatus?: 'applied' | 'failed' | 'unknown' };
 
 type AgentEvent =
   | { type: 'placeholder'; version: 1; inputId: MessageId; text: string }
@@ -207,8 +207,11 @@ type AgentEvent =
   | { type: 'error'; version: 1; inputId?: MessageId; changeId?: ChangeId; runId?: RunId; error: string; code?: string }
   | { type: 'started'; version: 1; runId: RunId }
   | { type: 'tool_call'; version: 1; runId: RunId; turnId: string; callId: CallId; name: string }
-  | { type: 'tool_result'; version: 1; runId: RunId; turnId: string; callId: CallId; name: string; ok: boolean; summary: string };
+  | { type: 'tool_result'; version: 1; runId: RunId; turnId: string; callId: CallId; name: string; ok: boolean; summary: string }
+  | { type: 'history'; version: 1; entry: SessionHistoryEntry };
 ```
+
+A `history` event can be interleaved with run lifecycle events. It carries one current transcript entry; a streamed turn may be sent again with the same `kind` and `id` as its user input, reply, or UI-change note grows. The history projection omits tool calls, tool results, screen notes, endings, and private application identity.
 
 `AgentInputMessage()` and `AgentEventMessage()` are smart constructors like the other frames, but they default only `id` (agent frames carry no `timestamp`):
 
@@ -219,7 +222,7 @@ ws.send(encodeEnvelope(frame));
 
 Every member carries `version` equal to `AGENT_WIRE_VERSION` (currently 1). A new optional field keeps the version because decoders strip unknown keys. A new member or enum value is rejected by an older decoder as an `invalid_envelope` `EnvelopeError`, as is any other `version` value, so such a change bumps the version. The wire is unstable, so version bumps apply only once it is declared stable. `CallId` is deliberately distinct from `ToolCallId`: provider tool call ids and agent loop call ids are separate id spaces.
 
-UI-only utterances start a server-minted run without a model loop. Their event order is `placeholder`, `accepted`, `ui_change`, then `message` and `finished` after a valid `ui_applied`. In `accepted`, only `noise` has a null `runId`. The acknowledgement must contain one outcome per Action, in Execution Plan order. Failed outcomes end the run without a successful reply.
+UI-only utterances start a server-minted run without a model loop. Their lifecycle order is `placeholder`, `accepted`, `ui_change`, then `message` and `finished` after a valid `ui_applied`; separate `history` events may be interleaved as transcript entries are recorded. In `accepted`, only `noise` has a null `runId`. The acknowledgement contains one `actionOutcomes` entry per Action, in Execution Plan order. `batchStatus` summarizes the browser's result for the whole batch: `applied` means it applied, `failed` means it refused the Layout before any Action ran, and `unknown` means some of the change may have applied. Older clients may omit `batchStatus`; then the Engine treats any failed Action as `unknown`, because it cannot distinguish partial execution from a refused Layout. A UI-only run whose change is `failed` or `unknown` ends without a successful reply.
 
 `finished` carries `reply` only when there is reply text. It is the last turn's full text on success and the closing message on a budget ending. It is absent when the run failed, was cancelled or ended without text.
 
