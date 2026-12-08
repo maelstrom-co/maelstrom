@@ -46,6 +46,9 @@ test('copied guides keep source links and still work after client navigation', a
   const concepts = await copyPage(page);
   expect(concepts).toContain(`# Core Concepts\nSource: ${page.url()}`);
   expect(concepts).toContain('```typescript');
+  expect(concepts).toContain(
+    '```mermaid\nflowchart LR\n  Layout["Apply layout"] --> Actions["Execute actions"]\n```',
+  );
 });
 
 test('copied protocol tables retain the envelope and result relationships', async ({

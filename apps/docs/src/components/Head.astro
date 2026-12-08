@@ -52,12 +52,29 @@ const filterVersions = searchFilterVersions(Astro.url.pathname, docs.versions);
 <ClientRouter />
 <PostHog />
 <script>
+  import { enableZoom, type Zoom } from 'pele/core';
+
   import { initSidebarCollapse } from '../lib/sidebar-collapse';
   import { initTocPath, cleanupTocPath } from '../lib/toc-path';
 
   initTocPath();
   initSidebarCollapse();
   document.documentElement.setAttribute('data-sidebar-collapse-ready', 'true');
+
+  const diagramZoom = new Map<HTMLElement, Zoom>();
+  document.addEventListener('astro:page-load', () => {
+    for (const diagram of document.querySelectorAll<HTMLElement>(
+      '.docs-diagram',
+    )) {
+      if (!diagramZoom.has(diagram)) {
+        diagramZoom.set(diagram, enableZoom(diagram, { always: true }));
+      }
+    }
+  });
+  document.addEventListener('astro:before-swap', () => {
+    for (const zoom of diagramZoom.values()) zoom.destroy();
+    diagramZoom.clear();
+  });
 
   document.addEventListener('astro:before-swap', cleanupTocPath);
   document.addEventListener('astro:after-swap', () => {
