@@ -1,9 +1,10 @@
 /**
  * Chooses the local dev server's planner from the environment:
- * `MAELSTROM_PLANNER=llm` (the default), `jev` (the frozen Jev POC) or
+ * `MAELSTROM_PLANNER=llm` (the default), `jev` (the frozen Jev POC),
  * `jev-composed-pairs` (the experimental Jev planner that composes the
- * layout from pair answers). The hosted Worker never reads this; it always
- * plans with the LLM.
+ * layout from pair answers) or `jev-keep-layout` (the Jev keep-layout
+ * planner in front of the LLM planner, which takes every hand-off). The
+ * hosted Worker never reads this. It always plans with the LLM.
  *
  * `MAELSTROM_AGENT=off` leaves the demo agent out of the server-key engine,
  * so utterances take the UI-only route and answer with `ui_change`.
@@ -13,15 +14,22 @@ import type { Engine } from '@maelstrom-co/engine';
 import {
   createDemoAgentConfig,
   createJevPlaygroundEngine,
+  createKeepLayoutPlaygroundEngine,
   createPlaygroundEngine,
   type JevPlannerName,
 } from './engine-config';
 import { createDemoOpenaiChat, ENGINE_MODEL } from './engine-model';
 import { createRedactingLogger, redactSecrets } from './redact';
 
-export type LocalPlannerName = 'llm' | JevPlannerName;
+export type LocalPlannerName = 'llm' | JevPlannerName | 'jev-keep-layout';
 
-const JEV_PLANNERS: readonly JevPlannerName[] = ['jev', 'jev-composed-pairs'];
+type TypeSafePlannerName = Exclude<LocalPlannerName, 'llm'>;
+
+const TYPESAFE_PLANNERS: readonly TypeSafePlannerName[] = [
+  'jev',
+  'jev-composed-pairs',
+  'jev-keep-layout',
+];
 
 export interface SharedEngineResult {
   readonly engine: Engine | null;
@@ -85,9 +93,9 @@ export function buildSharedEngine(
 /**
  * Builds the engine every local socket shares. `llm` keeps today's
  * behaviour: a server `OPENAI_API_KEY` builds a shared engine, otherwise each
- * visitor supplies a browser key. `jev` and `jev-composed-pairs` need
- * `TYPESAFE_API_KEY`, a pinned `JEV_MODEL` and a server `OPENAI_API_KEY`,
- * and have no browser-key flow.
+ * visitor supplies a browser key. `jev`, `jev-composed-pairs` and
+ * `jev-keep-layout` need `TYPESAFE_API_KEY`, a pinned `JEV_MODEL` and a
+ * server `OPENAI_API_KEY`, and have no browser-key flow.
  *
  * @throws {Error} On an unknown `MAELSTROM_PLANNER`, a missing Jev
  *   setting, or a Jev engine that fails to build. Secrets are redacted.
@@ -122,9 +130,9 @@ export function buildLocalEngine(
       secrets,
     };
   }
-  if (!isJevPlanner(planner))
+  if (!isTypeSafePlanner(planner))
     throw new Error(
-      `MAELSTROM_PLANNER must be llm, jev or jev-composed-pairs, got "${redactSecrets(planner, secrets)}".`,
+      `MAELSTROM_PLANNER must be llm, jev, jev-composed-pairs or jev-keep-layout, got "${redactSecrets(planner, secrets)}".`,
     );
 
   if (!typesafeKey)
@@ -143,8 +151,7 @@ export function buildLocalEngine(
   let engine: Engine;
   try {
     const adapter = createDemoOpenaiChat(openaiKey);
-    engine = createJevPlaygroundEngine({
-      planner,
+    const options = {
       adapter,
       logger,
       ...(withAgent ? { agent: createDemoAgentConfig(adapter) } : {}),
@@ -153,7 +160,11 @@ export function buildLocalEngine(
         model,
         logReplies,
       },
-    });
+    };
+    engine =
+      planner === 'jev-keep-layout'
+        ? createKeepLayoutPlaygroundEngine(options)
+        : createJevPlaygroundEngine({ ...options, planner });
   } catch (error) {
     throw new Error(
       redactSecrets(
@@ -190,6 +201,6 @@ function readAgentSwitch(
   );
 }
 
-function isJevPlanner(planner: string): planner is JevPlannerName {
-  return (JEV_PLANNERS as readonly string[]).includes(planner);
+function isTypeSafePlanner(planner: string): planner is TypeSafePlannerName {
+  return (TYPESAFE_PLANNERS as readonly string[]).includes(planner);
 }
