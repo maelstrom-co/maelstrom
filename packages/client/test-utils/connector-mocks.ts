@@ -1,6 +1,6 @@
 import { mock } from 'bun:test';
 
-import { MessageId, type SessionId } from '@maelstrom-co/protocol';
+import type { ChartRequestMessage, SessionId } from '@maelstrom-co/protocol';
 
 import { createTestConnector } from '../src/lib/__test-helpers__/test-connector.js';
 import type {
@@ -18,10 +18,8 @@ export function createMockConnector(
   return createTestConnector({
     connect: mock((_sessionId: SessionId) => Promise.resolve()),
     disconnect: mock(() => Promise.resolve()),
-    process: mock(() =>
-      Promise.resolve(
-        createMockResponse(MessageId('req-1'), 'instance-1', 'show'),
-      ),
+    process: mock(({ id }: ChartRequestMessage) =>
+      Promise.resolve(createMockResponse(id, 'instance-1', 'show')),
     ),
     subscribe: mock(
       (_handler: (event: ConnectorEvent) => void): Unsubscribe =>

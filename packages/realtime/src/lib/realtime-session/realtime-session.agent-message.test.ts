@@ -8,6 +8,7 @@ import type {
 } from '@maelstrom-co/client';
 import {
   type AgentDisposition,
+  ChangeId,
   MessageId,
   RunId,
   SessionId,
@@ -47,6 +48,7 @@ describe('RealtimeSession agent message submission', () => {
   async function setup(
     options: {
       sendAgentMessage?: (text: string) => Promise<SettledAgentRun>;
+      summarize?: () => string;
     } = {},
   ) {
     const agentMessages: string[] = [];
@@ -105,7 +107,7 @@ describe('RealtimeSession agent message submission', () => {
       adapter: provider.instance,
       summarize: () => {
         reads.summarize++;
-        return SNAPSHOT_SUMMARY;
+        return options.summarize ? options.summarize() : SNAPSHOT_SUMMARY;
       },
     });
     cleanup.push(() => session.dispose());
@@ -256,7 +258,14 @@ describe('RealtimeSession agent message submission', () => {
 
     state.provider.call('call-1', 'show my last order');
     await clock.tickAsync(250);
-    await state.settle(finishedRun('  Here is your last order.  ', 'ui_only'));
+    await state.settle(
+      finishedRun(
+        '  Here is your last order.  ',
+        'ui_only',
+        false,
+        emptySnapshot(),
+      ),
+    );
 
     expect(state.provider.results).toEqual([
       {
@@ -278,9 +287,113 @@ describe('RealtimeSession agent message submission', () => {
       },
       { type: 'tool.result', ok: true },
     ]);
-    expect(state.reads).toEqual({ snapshot: 1, summarize: 1 });
+    expect(state.reads).toEqual({ snapshot: 0, summarize: 1 });
   });
 
+  it('records a confirmed run as completed even when its screen summary throws', async () => {
+    const state = await setup({
+      summarize: () => {
+        throw new Error('Summary unavailable');
+      },
+    });
+    state.provider.call('call-1', 'show my last order');
+    await clock.tickAsync(0);
+    await state.settle(
+      finishedRun(
+        'Here is your last order.',
+        'ui_only',
+        false,
+        emptySnapshot(),
+      ),
+    );
+    expect(state.provider.results).toEqual([
+      {
+        callId: ToolCallId('call-1'),
+        result: {
+          ok: true,
+          userMessage: 'Here is your last order.',
+          summary: 'The change completed, but its UI summary is unavailable.',
+        },
+      },
+    ]);
+    expect(
+      state.session.memory.getSnapshot().outcomes.map(({ status }) => status),
+    ).toEqual(['completed']);
+    expect(state.reads).toEqual({ snapshot: 0, summarize: 1 });
+    expect(state.agentMessages).toEqual(['show my last order']);
+  });
+
+  it.each([
+    'confirmed',
+    'foreign input',
+    'fenced',
+    'screen unconfirmed',
+    'failed goal',
+    'already delivered change',
+  ] as const)(
+    'a native no-op with %s evidence does not claim the screen',
+    async (evidence) => {
+      const state = await setup();
+      state.provider.call('call-1', 'show my last order');
+      await clock.tickAsync(0);
+      const run = finishedRun('It is already open.', 'ui_only');
+      if (run.status !== 'finished') throw new Error('Expected a finished run');
+      const result: SettledAgentRun = {
+        ...run,
+        changes:
+          evidence === 'already delivered change'
+            ? [{ changeId: ChangeId('conflicting-change') }]
+            : run.changes,
+        outcome: {
+          ...run.outcome,
+          ...(evidence === 'screen unconfirmed'
+            ? { screenUnconfirmed: true }
+            : {}),
+          uiSettlement: {
+            inputId:
+              evidence === 'foreign input' ? MessageId('foreign') : run.inputId,
+            application: { status: 'not_dispatched' },
+            goals:
+              evidence === 'failed goal'
+                ? [
+                    {
+                      verdict: { id: 'goal', status: 'planned' },
+                      status: 'failed',
+                    },
+                  ]
+                : [],
+            continuation: evidence === 'fenced' ? 'fenced' : 'safe',
+          },
+        },
+      };
+      await state.settle(result);
+      expect(state.provider.results).toEqual([
+        {
+          callId: ToolCallId('call-1'),
+          result: { ok: true, userMessage: 'It is already open.' },
+        },
+      ]);
+      expect(
+        state.session.memory.getSnapshot().outcomes.map(({ status }) => status),
+      ).toEqual([evidence === 'confirmed' ? 'completed' : 'unknown']);
+      expect(state.reads).toEqual({ snapshot: 0, summarize: 0 });
+      expect(state.agentMessages).toEqual(['show my last order']);
+    },
+  );
+
+  it('answers with the reply when a native run supplies no settled screen', async () => {
+    const state = await setup();
+    state.provider.call('call-1', 'show my last order');
+    await clock.tickAsync(0);
+    await state.settle(finishedRun('Here is your last order.', 'ui_only'));
+    expect(state.provider.results).toEqual([
+      {
+        callId: ToolCallId('call-1'),
+        result: { ok: true, userMessage: 'Here is your last order.' },
+      },
+    ]);
+    expect(state.reads).toEqual({ snapshot: 0, summarize: 0 });
+  });
   it('answers a finished UI-only run on an unconfirmed screen with its reply alone, recorded as unconfirmed, without reading the screen', async () => {
     const state = await setup();
 
@@ -417,6 +530,96 @@ describe('RealtimeSession agent message submission', () => {
       state.session.memory.getSnapshot().outcomes.map((value) => value.status),
     ).toEqual(['failed']);
   });
+
+  it.each(['ui_apply_unknown', 'ui_ack_timeout'])(
+    'retains uncertainty for the active UI-only run and cancellation for queued work after %s',
+    async (code) => {
+      const state = await setup();
+      state.provider.call('active', 'place the order');
+      state.provider.call('queued', 'show the receipt');
+      await clock.tickAsync(0);
+      const metrics = {
+        turns: 0,
+        toolCalls: { requested: 0, admitted: 0 },
+        elapsedMs: 10,
+        inputTokens: 0,
+        outputTokens: 0,
+      };
+      const failure = {
+        ...BASE,
+        ...ACCEPTED,
+        disposition: 'ui_only',
+        status: 'failed',
+        reply: '',
+        error: { code, message: 'The previous UI change was not confirmed.' },
+      } as const;
+      await state.settle({
+        ...failure,
+        outcome: {
+          reason: 'error',
+          metrics,
+          uiSettlement: {
+            inputId: BASE.inputId,
+            application: {
+              status: 'unknown',
+              changeId: ChangeId('uncertain-change'),
+            },
+            continuation: 'fenced',
+            goals: [],
+          },
+        },
+      });
+      await state.settle(
+        {
+          ...failure,
+          inputId: MessageId('input-2'),
+          runId: RunId('run-2'),
+          outcome: {
+            reason: 'cancelled',
+            metrics,
+            uiSettlement: {
+              inputId: MessageId('input-2'),
+              application: { status: 'not_dispatched' },
+              continuation: 'fenced',
+              goals: [],
+            },
+          },
+        },
+        1,
+      );
+      await clock.tickAsync(60_000);
+      expect(state.session.memory.getSnapshot().outcomes).toMatchObject([
+        {
+          intent: 'place the order',
+          status: 'unknown',
+          summary: UNCONFIRMED_SUMMARY,
+        },
+        {
+          intent: 'show the receipt',
+          status: 'failed',
+          summary: expect.stringContaining('cancelled before execution'),
+        },
+      ]);
+      expect(state.provider.results).toMatchObject([
+        {
+          callId: 'active',
+          result: { ok: false, summary: UNCONFIRMED_SUMMARY },
+        },
+        {
+          callId: 'queued',
+          result: {
+            ok: false,
+            summary: expect.stringContaining('cancelled before execution'),
+          },
+        },
+      ]);
+      expect(state.reads.snapshot).toBe(0);
+      expect(state.agentMessages).toEqual([
+        'place the order',
+        'show the receipt',
+      ]);
+    },
+  );
 
   it('answers a lost run as an unconfirmed failure and never sends it again', async () => {
     const state = await setup();
@@ -623,6 +826,7 @@ function finishedRun(
   reply: string,
   disposition: Exclude<AgentDisposition, 'noise'> = 'agent',
   screenUnconfirmed = false,
+  settledScreen?: UIStructuralSnapshot,
 ): SettledAgentRun {
   return {
     ...BASE,
@@ -640,6 +844,7 @@ function finishedRun(
         outputTokens: 1,
       },
       ...(screenUnconfirmed ? { screenUnconfirmed: true } : {}),
+      ...(settledScreen ? { settledScreen } : {}),
     },
   };
 }

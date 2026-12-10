@@ -1,4 +1,5 @@
 import type {
+  AgentUiHistoryOutcome,
   MessageId,
   RunId,
   SessionHistoryEntry,
@@ -15,7 +16,7 @@ import type { TranscriptEntry } from './transcript.js';
  * input: its reply text and budget closing message joined by a blank line as
  * `assistantMessage`, and its UI change notes joined by `; ` as `uiChange`.
  * Each injected message becomes one `injection`. Tool calls, tool results,
- * screen notes and endings never project, and a run with no recorded user
+ * screen notes and model-loop endings never project, and a run with no recorded user
  * input projects nothing.
  */
 export function projectTranscriptHistory(
@@ -64,8 +65,12 @@ export function projectTranscriptHistory(
       case 'tool_call':
       case 'tool_result':
       case 'screen_note':
-      case 'ending':
         break;
+      case 'ending': {
+        const turn = turns.get(entry.runId);
+        if (turn && entry.uiOutcome) turn.uiOutcome = entry.uiOutcome;
+        break;
+      }
       default:
         assertNever(entry, 'transcript entry');
     }
@@ -81,10 +86,11 @@ interface TurnDraft {
   readonly userIntent: string;
   readonly replies: { readonly turnId?: string; text: string }[];
   readonly uiChanges: string[];
+  uiOutcome?: AgentUiHistoryOutcome;
 }
 
 function historyTurnOf(
-  { id, timestamp, userIntent, replies, uiChanges }: TurnDraft,
+  { id, timestamp, userIntent, replies, uiChanges, uiOutcome }: TurnDraft,
   sessionId: SessionId,
 ): SessionHistoryEntry {
   return {
@@ -93,6 +99,9 @@ function historyTurnOf(
     sessionId,
     timestamp,
     userIntent,
+    ...(uiOutcome === undefined
+      ? {}
+      : { uiOutcome: structuredClone(uiOutcome) }),
     ...(replies.length === 0
       ? {}
       : { assistantMessage: replies.map(({ text }) => text).join('\n\n') }),

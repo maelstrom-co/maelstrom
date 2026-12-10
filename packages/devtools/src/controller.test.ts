@@ -679,13 +679,13 @@ test('readiness skips remain visible instead of appearing as successful Actions'
 });
 
 test('records correlated failures and discards responses from superseded connectors', async () => {
-  let finish: (response: MaelstromResponse) => void = () => {};
+  let finish = () => {};
   const { tools, client } = setup(
     {},
     connector(
-      () =>
+      ({ id }) =>
         new Promise((resolve) => {
-          finish = resolve;
+          finish = () => resolve(response(id));
         }),
     ),
   );
@@ -695,7 +695,7 @@ test('records correlated failures and discards responses from superseded connect
     .getSnapshot()
     .activity.find((e) => e.kind === 'client.request.started');
   client.setConnector(connector());
-  finish(response());
+  finish();
   await expect(pending).rejects.toThrow();
   expect(
     tools
@@ -1090,13 +1090,13 @@ test('Clear removes old lifetimes and evidence while keeping active collection a
 });
 
 test('disposal records a correlated terminal outcome before pending transport work settles', async () => {
-  let finish: (value: MaelstromResponse) => void = () => {};
+  let finish = () => {};
   const { tools, client } = setup(
     {},
     connector(
-      () =>
+      ({ id }) =>
         new Promise((resolve) => {
-          finish = resolve;
+          finish = () => resolve(response(id));
         }),
     ),
   );
@@ -1109,7 +1109,7 @@ test('disposal records a correlated terminal outcome before pending transport wo
   expect(
     groupRequests(panelEvents(tools.getSnapshot().activity))[0]?.status,
   ).toBe('cancelled');
-  finish(response());
+  finish();
   await pending;
   expect(
     tools

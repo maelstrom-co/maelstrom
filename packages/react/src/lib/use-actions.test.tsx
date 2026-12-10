@@ -6,7 +6,7 @@ import {
   ActionName,
   defineVessel,
   InstanceId,
-  MessageId,
+  type MessageId,
   ok,
   VariantName,
   VesselId,
@@ -75,6 +75,7 @@ function makeInstance(override?: Partial<VesselInstance>): VesselInstance {
 }
 
 function makeResponse(
+  requestId: MessageId,
   instances: VesselInstance[],
   executionPlan: Array<{
     instanceId: string;
@@ -84,7 +85,7 @@ function makeResponse(
 ): MaelstromResponse {
   return {
     type: 'maelstrom_response',
-    requestId: MessageId('req-1'),
+    requestId,
     userMessage: '',
     rationale: '',
     executionPlan: executionPlan.map((e) => ({
@@ -115,8 +116,9 @@ describe('m.useActions()', () => {
 
     // Connector returns an execution plan that fires 'refresh'
     const connector = createMockConnector({
-      process: async () =>
+      process: async ({ id }) =>
         makeResponse(
+          id,
           [makeInstance()],
           [{ instanceId: 'inst-1', action: 'refresh' }],
         ),
@@ -158,8 +160,9 @@ describe('m.useActions()', () => {
     };
 
     const connector = createMockConnector({
-      process: async () =>
+      process: async ({ id }) =>
         makeResponse(
+          id,
           [makeInstance()],
           [
             {
@@ -206,8 +209,9 @@ describe('m.useActions()', () => {
     };
 
     const connector = createMockConnector({
-      process: async () =>
+      process: async ({ id }) =>
         makeResponse(
+          id,
           [makeInstance()],
           [{ instanceId: 'inst-1', action: 'refresh' }],
         ),
@@ -261,8 +265,9 @@ describe('m.useActions()', () => {
 
     // Engine fires 'refresh' on inst-2, but runner is registered on inst-1
     const connector = createMockConnector({
-      process: async () =>
+      process: async ({ id }) =>
         makeResponse(
+          id,
           [makeInstance(), makeInstance({ instanceId: InstanceId('inst-2') })],
           [{ instanceId: 'inst-2', action: 'refresh' }],
         ),

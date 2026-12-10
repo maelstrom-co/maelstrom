@@ -2,15 +2,17 @@ import type {
   AgentDisposition,
   AgentFinishReason,
   AgentRunMetrics,
+  AgentUiSettlement,
   ChangeId,
   MessageId,
   RunId,
 } from '@maelstrom-co/protocol';
 
+import type { UIStructuralSnapshot } from '../voice-session/ui-structural-snapshot.js';
 import type {
-  AgentConversationEvents,
   ConversationLostEvent,
   ConversationLostReason,
+  TrackedAgentConversationEvents,
 } from './conversation-event.types.js';
 
 /**
@@ -42,6 +44,10 @@ export type AgentRunOutcome = {
    * it.
    */
   readonly screenUnconfirmed?: true;
+  /** Native settlement, including goal decisions even when the run failed. */
+  readonly uiSettlement?: AgentUiSettlement;
+  /** Detached observed screen of this run's confirmed batch, when captured. */
+  readonly settledScreen?: UIStructuralSnapshot;
 };
 
 /**
@@ -77,8 +83,8 @@ export type AgentRunChangeError = {
  * `conversation_lost`. `send_failed` means the transport refused the input
  * frame, so whether the agent saw it is unknown.
  *
- * `stale_run` and `send_failed` are recoverable: later events for the input
- * still move its state on. `disconnected` and `connector_replaced` are final.
+ * `stale_run` can also mean a terminal could not be confirmed. A lost result
+ * does not authorize replay. `disconnected` and `connector_replaced` are final.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
@@ -299,9 +305,9 @@ export type AgentRunsSnapshot = {
 };
 
 /**
- * Returns whether the run reached a settled status. A run lost to
- * `stale_run` or `send_failed` counts as settled even though later events
- * may still move it on.
+ * Returns whether the run reached a settled status. Silence and send failure
+ * count as settled even if later events let the run recover. A run with an
+ * unconfirmed terminal remains lost.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
@@ -365,7 +371,7 @@ export type AgentInputAction =
 
 /** Anything that can change Agent Run state. */
 export type AgentRunEvent =
-  | AgentConversationEvents[keyof AgentConversationEvents]
+  | TrackedAgentConversationEvents[keyof TrackedAgentConversationEvents]
   | AgentInputAction;
 
 /** The entries before any input was sent. */
@@ -373,6 +379,9 @@ export const EMPTY_AGENT_RUN_ENTRIES: AgentRunEntries = Object.freeze({
   runs: Object.freeze([]),
   error: null,
 });
+
+// Keep terminal rejection distinct from recoverable silence without changing the public state.
+const unconfirmedRuns = new WeakSet<AgentRunState>();
 
 /**
  * Folds one agent event or input action into the entries. Returns the same
@@ -384,6 +393,17 @@ export function reduceAgentRuns(
   event: AgentRunEvent,
 ): AgentRunEntries {
   switch (event.type) {
+    case 'terminal_unconfirmed':
+      return updateByRun(entries, event.runId, (run) => {
+        if (run.runId === null || !canProgress(run)) return run;
+        const lost = {
+          ...run,
+          status: 'lost',
+          lostReason: 'stale_run',
+        } as const;
+        unconfirmedRuns.add(lost);
+        return lost;
+      });
     case 'input_sent':
       if (indexOfInput(entries, event.inputId) >= 0) return entries;
       return {
@@ -470,18 +490,28 @@ export function reduceAgentRuns(
     case 'ui_change': {
       if (event.runId === null) return entries;
       const change: AgentRunChange = { changeId: event.changeId };
-      return updateByRun(entries, event.runId, (run) => {
-        const changes = [...run.changes, change];
-        if (run.status === 'lost' && run.runId !== null) {
-          return {
-            ...baseOf(run),
-            ...acceptanceOf(run),
-            status: 'working',
-            changes,
-          };
-        }
-        return { ...run, changes };
-      });
+      return updateByRun(
+        entries,
+        event.runId,
+        (run) => {
+          const changes = [...run.changes, change];
+          if (unconfirmedRuns.has(run)) {
+            const next = { ...run, changes };
+            unconfirmedRuns.add(next);
+            return next;
+          }
+          if (run.status === 'lost' && run.runId !== null) {
+            return {
+              ...baseOf(run),
+              ...acceptanceOf(run),
+              status: 'working',
+              changes,
+            };
+          }
+          return { ...run, changes };
+        },
+        true,
+      );
     }
     case 'finished':
       return updateByRun(entries, event.runId, (run) => {
@@ -489,6 +519,10 @@ export function reduceAgentRuns(
         const outcome: AgentRunOutcome = {
           reason: event.reason,
           metrics: event.metrics,
+          ...(event.uiSettlement ? { uiSettlement: event.uiSettlement } : {}),
+          ...(event.settledScreen
+            ? { settledScreen: event.settledScreen }
+            : {}),
           ...(event.ok && event.screenUnconfirmed === true
             ? { screenUnconfirmed: true }
             : {}),
@@ -600,11 +634,13 @@ function updateByRun(
   entries: AgentRunEntries,
   runId: RunId,
   update: (run: AgentRunState) => AgentRunState,
+  allowUnconfirmed = false,
 ): AgentRunEntries {
   return replaceAt(
     entries,
     entries.runs.findIndex((run) => run.runId === runId),
     update,
+    allowUnconfirmed,
   );
 }
 
@@ -612,11 +648,13 @@ function replaceAt(
   entries: AgentRunEntries,
   index: number,
   update: (run: AgentRunState) => AgentRunState,
+  allowUnconfirmed = false,
 ): AgentRunEntries {
   const current = entries.runs[index];
   if (
     current === undefined ||
-    isPermanentlyLost(current) ||
+    (isPermanentlyLost(current) &&
+      !(allowUnconfirmed && unconfirmedRuns.has(current))) ||
     current.status === 'not_submitted'
   )
     return entries;
@@ -663,7 +701,9 @@ function indexOfInput(entries: AgentRunEntries, inputId: MessageId): number {
   return entries.runs.findIndex((run) => run.inputId === inputId);
 }
 
-function isOpen(run: AgentRunState): boolean {
+function isOpen(
+  run: AgentRunState,
+): run is AgentRunPending | AgentRunWorking | AgentRunStreaming {
   return (
     run.status === 'pending' ||
     run.status === 'working' ||
@@ -686,6 +726,7 @@ function canProgress(run: AgentRunState): boolean {
 function isRecoverablyLost(run: AgentRunState): boolean {
   return (
     run.status === 'lost' &&
+    !unconfirmedRuns.has(run) &&
     (run.lostReason === 'stale_run' || run.lostReason === 'send_failed')
   );
 }

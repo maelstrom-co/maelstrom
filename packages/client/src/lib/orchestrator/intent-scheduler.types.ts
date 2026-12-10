@@ -1,4 +1,8 @@
-import type { MaelstromResponse } from '@maelstrom-co/protocol';
+import type {
+  AgentFinishedEvent,
+  AgentRefusedEvent,
+  MaelstromResponse,
+} from '@maelstrom-co/protocol';
 import type { Store } from '@tanstack/store';
 
 /**
@@ -27,13 +31,23 @@ export type IntentNotSubmittedReason =
   | 'connector_replaced'
   | 'owner_retired';
 
+/** A Chart response, with the producing native run's terminal when using native dispatch. */
+export type IntentResponse = MaelstromResponse & {
+  /**
+   * Resolves after native application confirmation or retirement. Undefined
+   * means no correlated terminal was available. Aggregate goal failure can
+   * accompany an applied response; inspect the terminal's `uiSettlement`.
+   */
+  readonly agentResult?: Promise<AgentFinishedEvent | undefined>;
+};
+
 /** Exactly one terminal outcome. Unknown work must not be retried automatically. */
 export type IntentResult =
   | {
       /** Response and its atomic layout/action batch completed successfully. */
       readonly status: 'applied';
       /** Engine response applied to the client. */
-      readonly response: MaelstromResponse;
+      readonly response: IntentResponse;
     }
   | {
       /** Engine submission never began. */
@@ -46,6 +60,8 @@ export type IntentResult =
       readonly status: 'failed' | 'unknown';
       /** Original error, preserved for authentication/error presentation. */
       readonly error: Error;
+      /** Correlated native terminal when the Engine reported the failure. */
+      readonly agentOutcome?: AgentFinishedEvent | AgentRefusedEvent;
     };
 
 /** Observable ticket state; subscribe before reading store.state to avoid missed transitions. */
