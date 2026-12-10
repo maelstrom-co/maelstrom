@@ -2,17 +2,22 @@ import {
   AGENT_WIRE_VERSION,
   type AgentActionOutcome,
   type AgentEvent,
+  AgentEventSchema,
+  type AgentFinishedEvent,
   type AgentUiAppliedInput,
   type AgentUiChangeEvent,
   type ChartRequest,
+  type ChangeId,
   type MaelstromResponse,
-  type MessageId,
+  MessageId,
+  type RunId,
   type SessionHistoryEntry,
   toError,
 } from '@maelstrom-co/protocol';
 
 import type { ActionRecord } from '../command-processor/action-runner.types.js';
 import type { CommandBatchResult } from '../command-processor/command-batch-result.js';
+import { agreesWithDiagnostic } from '../connection-manager/application-settlement.js';
 import {
   AgentWireUnsupportedError,
   type ConnectorEvent,
@@ -22,9 +27,10 @@ import type { DiagnosticChannel } from '../diagnostic-channel.js';
 import type { Unsubscribe } from '../types.js';
 import type { Logger } from '../utils/logger.js';
 import { type EventSubscriber, TypedEmitter } from '../utils/typed-emitter.js';
+import type { UIStructuralSnapshot } from '../voice-session/ui-structural-snapshot.js';
 import type {
-  AgentConversationEvents,
   SendMessageOptions,
+  TrackedAgentConversationEvents,
 } from './conversation-event.types.js';
 import { orderActionOutcomes } from './order-action-outcomes.js';
 import { type StaleSubject, StaleRunWatch } from './stale-run-watch.js';
@@ -41,9 +47,11 @@ export type SettledAgentChange = {
   readonly actions: readonly ActionRecord[] | undefined;
   /**
    * Chart snapshot taken when the batch settled, before any later queued
-   * batch ran. Absent when the batch never reached the command queue.
+   * batch ran. Absent when no Chart could be captured for this batch.
    */
   readonly chart: ChartRequest | undefined;
+  /** Observed structure captured with the batch, independent of the live Chart. */
+  readonly screen?: UIStructuralSnapshot;
 };
 
 /**
@@ -111,13 +119,15 @@ type Attachment = {
  */
 export class AgentConversation {
   readonly #dependencies: AgentConversationDependencies;
-  readonly #events = new TypedEmitter<AgentConversationEvents>();
+  readonly #events = new TypedEmitter<TrackedAgentConversationEvents>();
   readonly #staleRunWatch: StaleRunWatch;
   #attachment: Attachment | null = null;
   #conversationExists = false;
   #pendingUtterances = 0;
   #sessionGeneration = 0;
   #endedSessions = 0;
+  readonly #uiRuns = new Map<RunId, UiRunEvidence>();
+  readonly #uiChanges = new Set<ChangeId>();
 
   /** Creates a detached conversation. Call {@link attach} to start listening. */
   constructor(dependencies: AgentConversationDependencies) {
@@ -129,7 +139,7 @@ export class AgentConversation {
   }
 
   /** Read-only subscription to the surfaced conversation events. */
-  get events(): EventSubscriber<AgentConversationEvents> {
+  get events(): EventSubscriber<TrackedAgentConversationEvents> {
     return this.#events;
   }
 
@@ -149,7 +159,8 @@ export class AgentConversation {
         return;
       }
       this.#conversationExists = true;
-      this.#staleRunWatch.observe(event);
+      if (event.type !== 'finished' && event.type !== 'ui_change')
+        this.#staleRunWatch.observe(event);
       this.#handleAgentEvent(event, connector, isFenced);
     });
     const releaseConnectionEvents = connector.subscribe(
@@ -289,6 +300,8 @@ export class AgentConversation {
 
   #detach(): void {
     this.#staleRunWatch.clear();
+    this.#uiRuns.clear();
+    this.#uiChanges.clear();
     this.#attachment?.release();
     this.#attachment = null;
   }
@@ -318,6 +331,8 @@ export class AgentConversation {
     this.#endedSessions++;
     this.#startNewSession();
     this.#staleRunWatch.clear();
+    this.#uiRuns.clear();
+    this.#uiChanges.clear();
     if (!hadConversation) return;
     this.#events.emit('conversation_lost', {
       type: 'conversation_lost',
@@ -335,18 +350,49 @@ export class AgentConversation {
         this.#events.emit('placeholder', event);
         return;
       case 'message':
+        if (this.#uiRuns.get(event.runId)?.finished) return;
         this.#events.emit('message', event);
         return;
       case 'finished':
-        this.#events.emit('finished', event);
+        this.#finishRun(event);
         return;
-      case 'error':
+      case 'error': {
+        const run =
+          event.runId === undefined ? undefined : this.#uiRuns.get(event.runId);
+        if (
+          run &&
+          !run.finished &&
+          (event.inputId === undefined || event.inputId === run.inputId) &&
+          (event.changeId === undefined ||
+            run.changeId === undefined ||
+            event.changeId === run.changeId)
+        ) {
+          run.diagnosticCodes ??= new Set();
+          run.diagnosticCodes.add(event.code);
+        }
         this.#events.emit('error', event);
         return;
+      }
       case 'ui_change':
+        if (this.#uiChanges.has(event.changeId)) return;
+        if (event.runId !== null) {
+          const run = this.#uiRuns.get(event.runId);
+          if (run) {
+            if (run.finished || run.changeId) return;
+            run.changeId = event.changeId;
+            this.#uiChanges.add(event.changeId);
+          }
+        }
+        this.#staleRunWatch.observe(event);
         this.#applyUiChange(event, connector, isFenced);
         return;
       case 'accepted':
+        if (
+          event.disposition === 'ui_only' &&
+          event.runId &&
+          !this.#uiRuns.has(event.runId)
+        )
+          this.#uiRuns.set(event.runId, { inputId: event.inputId });
         this.#events.emit('accepted', {
           type: 'accepted',
           inputId: event.inputId,
@@ -355,12 +401,47 @@ export class AgentConversation {
           ack: event.ack,
         });
         return;
+      case 'refused':
+        this.#events.emit('error', { ...event, type: 'error' });
+        return;
       case 'started':
       case 'tool_call':
       case 'tool_result':
       case 'history':
         return;
     }
+  }
+
+  #finishRun(event: AgentFinishedEvent): void {
+    const run = this.#uiRuns.get(event.runId);
+    if (!run) {
+      if (event.uiSettlement) return;
+      this.#staleRunWatch.observe(event);
+      this.#events.emit('finished', event);
+      return;
+    }
+    if (run.finished) return;
+    const confirmed = matchesUiRun(run, event);
+    const screen =
+      event.uiSettlement?.application.status === 'applied'
+        ? run.screen
+        : undefined;
+    run.finished = true;
+    run.screen = undefined;
+    run.acknowledgment = undefined;
+    run.diagnosticCodes = undefined;
+    this.#staleRunWatch.observe(event);
+    if (!confirmed) {
+      this.#events.emit('terminal_unconfirmed', {
+        type: 'terminal_unconfirmed',
+        runId: event.runId,
+      });
+      return;
+    }
+    this.#events.emit(
+      'finished',
+      screen ? { ...event, settledScreen: screen } : event,
+    );
   }
 
   // Dispatch happens synchronously on arrival so the command queue applies
@@ -402,7 +483,12 @@ export class AgentConversation {
         chart: undefined,
       };
     }
-    const actionOutcomes = toActionOutcomes(event.response, settled);
+    const plan = event.response.executionPlan;
+    const { batch, actions, chart } = settled;
+    const hasRecords = batch.status !== 'failed' && actions !== undefined;
+    const actionOutcomes = hasRecords ? orderActionOutcomes(plan, actions) : [];
+    if (change.sessionGeneration === this.#sessionGeneration)
+      this.#staleRunWatch.changeSettled(event.changeId);
     // The acknowledgement step runs synchronously up to handing its frame to
     // the connector, so emitting once it started keeps the ui_applied ahead of
     // the event and out of listeners' reach, while a slow or never settling
@@ -410,15 +496,26 @@ export class AgentConversation {
     // acknowledgement was dropped or its send failed.
     const acknowledgement = this.#acknowledgeUiChange(
       change,
-      settled,
+      batch,
       actionOutcomes,
+      chart,
+      settled.screen,
     );
     if (change.endedSessions === this.#endedSessions)
       this.#events.emit('ui_change', {
         type: 'ui_change',
         runId: event.runId,
         changeId: event.changeId,
-        actionOutcomes: actionOutcomes.map((outcome) => ({ ...outcome })),
+        status: batch.status,
+        actionOutcomes: hasRecords
+          ? actionOutcomes.map((outcome) => ({ ...outcome }))
+          : plan.map(() => ({
+              ok: false,
+              error:
+                batch.status === 'failed'
+                  ? `not run: layout could not be applied: ${batch.error.message}`
+                  : 'no result recorded',
+            })),
       });
     try {
       await acknowledgement;
@@ -432,21 +529,27 @@ export class AgentConversation {
 
   async #acknowledgeUiChange(
     change: AppliedUiChange,
-    settled: SettledAgentChange,
+    batch: CommandBatchResult,
     actionOutcomes: AgentActionOutcome[],
+    chart: ChartRequest | undefined,
+    screen: UIStructuralSnapshot | undefined,
   ): Promise<void> {
     const { event, connector } = change;
     if (this.#isAcknowledgementStale(change)) return;
+    if (!chart)
+      throw batch.status === 'unknown'
+        ? batch.error
+        : new Error('Application Chart unavailable');
 
     const acknowledgement: AgentUiAppliedInput = {
       type: 'ui_applied',
       version: AGENT_WIRE_VERSION,
+      acknowledgmentId: MessageId(),
       changeId: event.changeId,
-      chart: settled.chart ?? this.#dependencies.buildChart(),
+      status: batch.status,
+      chart,
       actionOutcomes,
-      batchStatus: settled.batch.status,
     };
-    this.#staleRunWatch.changeAcknowledged(event.changeId);
     this.#dependencies.diagnostics.emit('client.agent.ui.applied', {
       changeId: event.changeId,
       durationMs: Math.max(0, this.#dependencies.now() - change.receivedAt),
@@ -454,14 +557,17 @@ export class AgentConversation {
     // Diagnostic observers run synchronously and may swap the connector or
     // end the Agent Session before the acknowledgement goes out.
     if (this.#isAcknowledgementStale(change)) return;
-    try {
-      await connector.sendInput(acknowledgement);
-    } catch (error) {
-      this.#dependencies.logger.warn(
-        `Agent conversation: ui_applied for ${event.changeId} was not sent`,
-        error,
-      );
+    const run =
+      event.runId === null ? undefined : this.#uiRuns.get(event.runId);
+    if (run) {
+      run.acknowledgment = {
+        id: acknowledgement.acknowledgmentId,
+        status: batch.status,
+        actions: actionOutcomes.map(({ ok }) => ok),
+      };
+      run.screen = screen;
     }
+    await connector.sendInput(acknowledgement);
   }
 
   #isAcknowledgementStale({
@@ -470,12 +576,58 @@ export class AgentConversation {
     sessionGeneration,
   }: AppliedUiChange): boolean {
     if (isFenced(`ui_applied for ${event.changeId} not sent`)) return true;
+    if (event.runId !== null && this.#uiRuns.get(event.runId)?.finished)
+      return true;
     if (sessionGeneration === this.#sessionGeneration) return false;
     this.#dependencies.logger.warn(
       `Agent conversation: ui_applied for ${event.changeId} not sent, its Agent Session ended`,
     );
     return true;
   }
+}
+
+type UiRunEvidence = {
+  readonly inputId: MessageId;
+  changeId?: ChangeId;
+  acknowledgment?: {
+    readonly id: MessageId;
+    readonly status: AgentUiAppliedInput['status'];
+    readonly actions: readonly boolean[];
+  };
+  screen?: UIStructuralSnapshot;
+  diagnosticCodes?: Set<string | undefined>;
+  finished?: true;
+};
+
+function matchesUiRun(run: UiRunEvidence, event: AgentFinishedEvent): boolean {
+  const settlement = event.uiSettlement;
+  if (
+    settlement?.inputId !== run.inputId ||
+    !AgentEventSchema.safeParse(event).success ||
+    (run.diagnosticCodes &&
+      ![...run.diagnosticCodes].every((code) =>
+        agreesWithDiagnostic(event, code),
+      ))
+  )
+    return false;
+  const { application } = settlement;
+  if (application.status === 'not_dispatched')
+    return run.changeId === undefined;
+  if (
+    application.changeId !== run.changeId ||
+    (event.ok && (application.status !== 'applied' || event.screenUnconfirmed))
+  )
+    return false;
+  const echoed = application.acknowledgment;
+  if (!echoed) return application.status === 'unknown';
+  const sent = run.acknowledgment;
+  return (
+    sent !== undefined &&
+    echoed.id === sent.id &&
+    application.status === sent.status &&
+    echoed.actions.length === sent.actions.length &&
+    echoed.actions.every((ok, index) => ok === sent.actions[index])
+  );
 }
 
 type AppliedUiChange = {
@@ -489,15 +641,4 @@ type AppliedUiChange = {
 
 function notSent(error: Error): AgentSendOutcome {
   return { status: 'not_sent', error };
-}
-
-function toActionOutcomes(
-  response: MaelstromResponse,
-  settled: SettledAgentChange,
-): AgentActionOutcome[] {
-  if (settled.batch.status === 'failed' && settled.actions === undefined) {
-    const error = `not run: layout could not be applied: ${settled.batch.error.message}`;
-    return response.executionPlan.map(() => ({ ok: false, error }));
-  }
-  return orderActionOutcomes(response.executionPlan, settled.actions ?? []);
 }

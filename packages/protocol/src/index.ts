@@ -8,8 +8,16 @@ export {
   RunIdSchema,
 } from './lib/agent-ids.ts';
 export type {
+  AgentGoalResult,
+  AgentUiAcknowledgment,
+  AgentUiApplication,
+  AgentUiHistoryOutcome,
+  AgentUiSettlement,
+} from './lib/agent-ui-settlement.ts';
+export type {
   AgentAcceptedEvent,
   AgentActionOutcome,
+  AgentChartRequestInput,
   AgentDisposition,
   AgentErrorEvent,
   AgentEvent,
@@ -20,6 +28,7 @@ export type {
   AgentInputSource,
   AgentMessageEvent,
   AgentPlaceholderEvent,
+  AgentRefusedEvent,
   AgentRunMetrics,
   AgentRunToolCallCounts,
   AgentStartedEvent,

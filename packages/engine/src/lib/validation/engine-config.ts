@@ -77,6 +77,7 @@ const agentSchema = z
   .object({
     model: z.unknown(),
     instructions: z.unknown().optional(),
+    screenChangeAuthority: z.unknown().optional(),
     tools: z.unknown().optional(),
     budgets: z.unknown().optional(),
     retry: z.unknown().optional(),
