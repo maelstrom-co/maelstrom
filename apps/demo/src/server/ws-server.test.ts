@@ -492,6 +492,7 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
           sessionId: SessionId('s-1'),
           input: {
             type: 'ui_applied',
+            status: 'applied',
             version: AGENT_WIRE_VERSION,
             changeId: change.changeId,
             chart,
@@ -547,6 +548,7 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
           sessionId: SessionId('s-1'),
           input: {
             type: 'ui_applied',
+            status: 'applied',
             version: AGENT_WIRE_VERSION,
             changeId: change.changeId,
             chart,

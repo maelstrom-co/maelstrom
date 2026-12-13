@@ -98,6 +98,7 @@ test('a UI-only reply waits for its own applied acknowledgement before claiming 
   now = 30;
   await connection.send({
     type: 'ui_applied',
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart: utterance().chart,
@@ -187,6 +188,7 @@ test('the placeholder reaches the browser before a slow Planner is called and ne
     expect(sent).toBe(false);
     await connection.send({
       type: 'ui_applied',
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart: utterance().chart,
@@ -236,6 +238,7 @@ test('a repeated input never repeats its layout or spends another Planner call',
   ]);
   await connection.send({
     type: 'ui_applied',
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart: utterance().chart,
@@ -271,6 +274,7 @@ test('invalid input and an unknown acknowledgement report their correlation with
   });
   await connection.send({
     type: 'ui_applied',
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: 'unknown-change',
     chart: utterance().chart,
@@ -372,6 +376,7 @@ test('a UI-only clarification ships its partial change and replies with the ques
   ]);
   await connection.send({
     type: 'ui_applied',
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart: utterance().chart,
@@ -456,6 +461,7 @@ test('a UI-only clarification from an Engine Planner ships its partial change an
     const change = await untilEvent(events, 'ui_change');
     await connection.send({
       type: 'ui_applied',
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart,
@@ -482,7 +488,7 @@ test('a UI-only clarification from an Engine Planner ships its partial change an
   }
 });
 
-test('a UI-only clarification whose partial Action fails ends its run with ui_apply_failed and no reply', async () => {
+test('a UI-only clarification whose partial Action fails ends its run with ui_apply_unknown and no reply', async () => {
   const events: AgentEvent[] = [];
   const chart = makeGridRequest();
   const { layout, executionPlan } = buildGridResponse({
@@ -510,6 +516,7 @@ test('a UI-only clarification whose partial Action fails ends its run with ui_ap
     const change = await untilEvent(events, 'ui_change');
     await connection.send({
       type: 'ui_applied',
+      status: 'unknown',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart,
@@ -521,8 +528,8 @@ test('a UI-only clarification whose partial Action fails ends its run with ui_ap
       runId: change.runId,
       ok: false,
       reason: 'error',
-      code: 'ui_apply_failed',
-      error: 'The UI change could not be fully applied.',
+      code: 'ui_apply_unknown',
+      error: 'The UI change has an unknown outcome.',
     });
     expect(events.at(-1)).not.toHaveProperty('reply');
     expect(events.some((event) => event.type === 'message')).toBe(false);
@@ -841,6 +848,7 @@ test('a missing or failed Action outcome cannot turn a UI change into a successf
   expect(events.some((event) => event.type === 'finished')).toBe(false);
   await connection.send({
     type: 'ui_applied',
+    status: 'unknown',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,
@@ -852,7 +860,7 @@ test('a missing or failed Action outcome cannot turn a UI change into a successf
     runId: change.runId,
     ok: false,
     reason: 'error',
-    code: 'ui_apply_failed',
+    code: 'ui_apply_unknown',
   });
   expect(events.at(-1)).not.toHaveProperty('reply');
   expect(events.some((event) => event.type === 'message')).toBe(false);
@@ -1174,6 +1182,7 @@ test('observer-triggered inputs and acknowledgements keep one event order and re
       sends.push(
         connection.send({
           type: 'ui_applied',
+          status: 'applied',
           version: AGENT_WIRE_VERSION,
           changeId: event.changeId,
           chart: utterance().chart,
@@ -1763,6 +1772,7 @@ test('an acknowledgement repeated from the run it finishes is unknown and cannot
   const acknowledge = (changeId: ChangeId) =>
     connection.send({
       type: 'ui_applied',
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId,
       chart: utterance().chart,
@@ -1918,6 +1928,7 @@ const expectErrorObserverSendIsPlanned = async (trigger: unknown) => {
 test('an utterance sent from an unknown acknowledgement error observer is planned without further input', async () => {
   await expectErrorObserverSendIsPlanned({
     type: 'ui_applied',
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: 'unknown-change',
     chart: utterance().chart,
@@ -1970,6 +1981,7 @@ test('an utterance queued behind a run is planned when an error observer sends a
         corrected = true;
         void connection.send({
           type: 'ui_applied',
+          status: 'applied',
           version: AGENT_WIRE_VERSION,
           changeId: change.changeId,
           chart,
@@ -1979,6 +1991,7 @@ test('an utterance queued behind a run is planned when an error observer sends a
     });
     await connection.send({
       type: 'ui_applied',
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart,
@@ -1988,6 +2001,7 @@ test('an utterance queued behind a run is planned when an error observer sends a
     const queuedChange = await untilEvent(events, 'ui_change', 2);
     await connection.send({
       type: 'ui_applied',
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: queuedChange.changeId,
       chart,
@@ -2296,6 +2310,7 @@ test('a UI-only run whose change fails to apply reads back with its UI change an
   const change = await untilEvent(events, 'ui_change');
   await connection.send({
     type: 'ui_applied',
+    status: 'unknown',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,
@@ -2306,7 +2321,7 @@ test('a UI-only run whose change fails to apply reads back with its UI change an
   expect(events.at(-1)).toMatchObject({
     type: 'finished',
     ok: false,
-    code: 'ui_apply_failed',
+    code: 'ui_apply_unknown',
   });
   const history = await connection.getHistory();
   expect(history).toEqual([
@@ -2406,6 +2421,7 @@ test('a UI-only clarification with a partial change reads back with the question
   const change = await untilEvent(events, 'ui_change');
   await connection.send({
     type: 'ui_applied',
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,
@@ -2466,6 +2482,7 @@ function acknowledge(
 ): Promise<void> {
   return connection.send({
     type: 'ui_applied',
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,
