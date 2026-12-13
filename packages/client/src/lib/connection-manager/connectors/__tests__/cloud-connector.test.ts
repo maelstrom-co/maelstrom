@@ -2030,6 +2030,59 @@ describe('CloudConnector admission', () => {
     expect(socket().sent).toHaveLength(0);
   });
 
+  test('sends before admission timer rearming crosses the authentication deadline', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    const ws = socket();
+    let sent = false;
+    let sentWhenTimerArmed = false;
+    const nativeSend = ws.send.bind(ws);
+    ws.send = (raw) => {
+      sent = true;
+      nativeSend(raw);
+    };
+    let clockReads = 0;
+    const monotonic = spyOn(performance, 'now').mockImplementation(() => {
+      clockReads++;
+      if (clockReads === 3) sentWhenTimerArmed = sent;
+      return clockReads < 3 ? 4_999 : 5_001;
+    });
+    try {
+      ws.emitOpen();
+    } finally {
+      monotonic.mockRestore();
+    }
+    expect(sent).toBe(true);
+    expect(sentWhenTimerArmed).toBe(true);
+    expect(ws.sent).toHaveLength(1);
+    await connector.disconnect();
+    await expect(pending).rejects.toBeDefined();
+  });
+
+  test.each(['ready', 'retirement'] as const)(
+    'does not rearm the admission timer after synchronous %s during authentication send',
+    async (outcome) => {
+      const connector = create();
+      const pending = connector.connect(SessionId('thread-1'));
+      const ws = socket();
+      const nativeSend = ws.send.bind(ws);
+      ws.send = (raw) => {
+        nativeSend(raw);
+        if (outcome === 'ready') ws.emitJson(ready());
+        else ws.emitClose(1006);
+      };
+      const timer = spyOn(globalThis, 'setTimeout');
+      try {
+        ws.emitOpen();
+        if (outcome === 'ready') await pending;
+        else await expect(pending).rejects.toBeDefined();
+        expect(timer).not.toHaveBeenCalled();
+      } finally {
+        timer.mockRestore();
+      }
+    },
+  );
+
   test('allows validated readiness after five seconds within the original 15-second dial budget', async () => {
     const connector = create();
     const pending = connector.connect(SessionId('thread-1'));
@@ -2309,7 +2362,7 @@ describe('CloudConnector admission review regressions', () => {
       if (state.state !== 'active') return;
       expect(connector.ready?.connectionId).toBe('connection-1');
       history = connector.getHistory(SessionId('thread-1'));
-      monotonic.mockReturnValue(5_001);
+      monotonic.mockReturnValue(15_001);
     });
     try {
       await admit(connector);

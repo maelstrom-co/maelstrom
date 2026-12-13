@@ -1172,15 +1172,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     }
     const expired = this.#authorityError();
     if (!this.#current(attempt)) return;
-    if (expired || performance.now() >= attempt.authenticationDeadline) {
-      this.#fail(
-        attempt,
-        expired ?? new CloudAdmissionError('bootstrap_timeout'),
-      );
+    if (expired) {
+      this.#fail(attempt, expired);
       return;
     }
     attempt.sent = true;
-    this.#armBootstrapTimer(attempt, attempt.admissionDeadline);
+    if (performance.now() >= attempt.authenticationDeadline) {
+      this.#fail(attempt, new CloudAdmissionError('bootstrap_timeout'));
+      return;
+    }
     try {
       attempt.socket?.send(raw);
     } catch {
@@ -1191,7 +1191,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
             retryable: true,
           }),
       );
+      return;
     }
+    if (this.#current(attempt) && !attempt.admitted)
+      this.#armBootstrapTimer(attempt, attempt.admissionDeadline);
   }
   #postReady(attempt: Attempt, raw: unknown): void {
     this.#authorityError();
