@@ -244,3 +244,34 @@ site-search dialog[open]::backdrop {
     animation-duration: 0s !important;
   }
 }
+
+.docs-diagram {
+  --pele-bg: var(--sl-color-bg);
+  --pele-fg: var(--sl-color-white);
+  --pele-muted: color-mix(in srgb, #6e5bff 35%, var(--pele-fg));
+  --pele-line: color-mix(in srgb, #00c2ff 55%, var(--pele-fg));
+  --pele-surface: color-mix(in srgb, var(--color-accent-500) 16%, var(--pele-bg));
+  --pele-surface-alt: color-mix(in srgb, #6e5bff 24%, var(--pele-bg));
+  --pele-border: color-mix(in srgb, var(--color-accent-500) 75%, var(--pele-fg));
+  --pele-accent: var(--color-accent-500);
+  min-height: 6rem;
+  overflow: clip;
+}
+
+.docs-diagram > svg {
+  display: block;
+  margin-inline: auto;
+  width: auto;
+  max-height: 70svh;
+}
+
+@media (scripting: none) {
+  .docs-diagram {
+    overflow-x: auto;
+  }
+
+  .docs-diagram > svg {
+    min-width: max-content;
+    max-height: none;
+  }
+}

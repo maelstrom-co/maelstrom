@@ -3,6 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { compareAuditReports } from './audit-dependency-changes';
+
 type Step = {
   name?: string;
   id?: string;
@@ -168,11 +170,17 @@ test('pull requests audit dependencies only when they change a manifest or the l
   const workflow = await readCi();
   const steps = workflow.jobs.verify!.steps;
   const detect = steps.find((step) => step.id === 'dependency-changes');
-  const audit = steps.find((step) => step.run === 'bun audit');
-  expect(detect?.if).toBe(`github.event_name == 'pull_request'`);
-  expect(audit?.if).toBe(
-    `github.event_name != 'pull_request' || steps.dependency-changes.outputs.changed == 'true'`,
+  const audit = steps.find((step) =>
+    step.run?.includes('audit-dependency-changes.ts'),
   );
+  expect(detect?.if).toBe(`github.event_name == 'pull_request'`);
+  expect(audit?.if).toBe(`steps.dependency-changes.outputs.changed == 'true'`);
+  expect(audit?.env?.BASE_SHA).toBe(
+    `\${{ github.event.pull_request.base.sha }}`,
+  );
+  expect(
+    steps.find((step) => step.run === 'bun audit --audit-level=moderate')?.if,
+  ).toBe(`github.event_name == 'push'`);
 
   const pattern = detect?.run?.match(/grep -Eq '([^']+)'/)?.[1];
   if (!pattern) throw new Error('Missing dependency path pattern');
@@ -182,4 +190,18 @@ test('pull requests audit dependencies only when they change a manifest or the l
   expect(matches('apps/www/package.json')).toBe(true);
   expect(matches('packages/client/src/index.ts')).toBe(false);
   expect(matches('docs/package.json.md')).toBe(false);
+});
+
+test('only new moderate or higher advisories block a dependency change', () => {
+  const inherited = { id: 1, severity: 'high', url: 'a' } as const;
+  const low = { id: 2, severity: 'low', url: 'b' } as const;
+  const moderate = { id: 3, severity: 'moderate', url: 'c' } as const;
+  const critical = { id: 4, severity: 'critical', url: 'd' } as const;
+  const results = compareAuditReports(
+    { existing: [inherited, critical] },
+    { existing: [inherited, low, moderate], added: [critical] },
+  );
+  expect(
+    results.filter((item) => item.blocking).map((item) => item.id),
+  ).toEqual([3, 4]);
 });

@@ -320,24 +320,6 @@ test('bracketed comma lists cannot bypass the registry parser array limit', () =
   ).toThrow(RangeError);
 });
 
-const katexPackage = installedDependency(
-  'apps/docs/package.json',
-  'mermaid',
-  'katex',
-);
-const katex = katexPackage.require(katexPackage.root) as {
-  renderToString(input: string, options?: Record<string, unknown>): string;
-};
-
-test('diagram math cannot inherit trust permission from the options prototype', () => {
-  const options = Object.create({ trust: true });
-  const html = katex.renderToString(
-    String.raw`\href{https://example.com}{link}`,
-    options,
-  );
-  expect(html).not.toContain('<a href=');
-});
-
 test('compiler archive detection terminates on a malformed zero-size ASF subheader', () => {
   const fileType = installedDependency(
     'package.json',

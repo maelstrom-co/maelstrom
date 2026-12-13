@@ -71,16 +71,6 @@ export function domToMarkdown(
   // Inert documents prevent custom-element constructors from running on clones.
   const inert = root.ownerDocument.implementation.createHTMLDocument();
   const content = inert.importNode(root, true);
-  for (const pre of content.querySelectorAll('pre.mermaid')) {
-    const code = inert.createElement('code');
-    code.className = 'language-mermaid';
-    code.textContent = (
-      pre.getAttribute('data-diagram') ??
-      pre.textContent ??
-      ''
-    ).trim();
-    pre.replaceChildren(code);
-  }
   const tabLabels = new Map(
     Array.from(content.querySelectorAll('[role="tab"]'), (tab) => [
       tab.id,
