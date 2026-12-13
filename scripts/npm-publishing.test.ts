@@ -13,11 +13,18 @@ type Step = {
   'timeout-minutes'?: number;
 };
 type Workflow = {
+  concurrency?: {
+    group: string;
+    queue?: string;
+    'cancel-in-progress': boolean;
+  };
   env?: Record<string, string>;
   on?: Record<string, unknown>;
   jobs: Record<
     string,
     {
+      name?: string;
+      needs?: string;
       if?: string;
       'runs-on': string;
       environment?: string;
@@ -79,7 +86,7 @@ test.each(['release', 'publish-pr'])(
     expect(command.env?.SOURCE_COMMIT).toBe(
       name === 'release'
         ? '$' + '{{ needs.prepare.outputs.commit }}'
-        : '$' + '{{ github.event.pull_request.head.sha }}',
+        : '$' + '{{ inputs.head_sha }}',
     );
   },
 );
@@ -140,13 +147,14 @@ test('a private repository cannot publish npm previews, including maintainer PRs
   const workflow = await readWorkflow('publish-pr');
   const enabled = new Function(
     'github',
-    `return (${workflow.jobs.prepare!.if});`,
+    `return (${workflow.jobs.dispatch!.if});`,
   );
   for (const privateRepository of [true, false]) {
     for (const sameRepository of [true, false]) {
       for (const label of ['publish-preview', 'bug']) {
         expect(
           enabled({
+            event_name: 'pull_request_target',
             repository: 'maelstrom-co/maelstrom',
             event: {
               repository: { private: privateRepository },
@@ -167,6 +175,234 @@ test('a private repository cannot publish npm previews, including maintainer PRs
         );
       }
     }
+  }
+});
+
+test('only a dispatch on main can build for the npm publisher', async () => {
+  const { jobs, on, concurrency } = await readWorkflow('publish-pr');
+  expect(on?.workflow_dispatch).toBeDefined();
+  expect(concurrency?.group).toContain('inputs.pr_number');
+  expect(concurrency?.queue).toBe('max');
+  expect(concurrency?.['cancel-in-progress']).toBe(false);
+  expect(jobs.dispatch!.name).toBe(
+    'Request npm preview for PR ' +
+      '$' +
+      '{{ github.event.pull_request.number }}',
+  );
+  for (const job of [jobs.prepare!, jobs.publish!])
+    expect(job.permissions?.actions).toBe('read');
+  expect(jobs.dispatch!.permissions).toEqual({ actions: 'write' });
+  expect(jobs.dispatch!.steps).toHaveLength(1);
+  const request = jobs.dispatch!.steps[0]!;
+  expect(request.env?.HEAD_SHA).toBe(
+    '$' + '{{ github.event.pull_request.head.sha }}',
+  );
+  expect(request.env?.PR_NUMBER).toBe(
+    '$' + '{{ github.event.pull_request.number }}',
+  );
+  const dispatch = spawnSync(
+    'bash',
+    ['-c', `gh() { printf '%s\\n' "$@"; }\n${request.run}`],
+    {
+      encoding: 'utf8',
+      env: { GITHUB_RUN_ID: '42', PR_NUMBER: '584', HEAD_SHA: 'a'.repeat(40) },
+    },
+  );
+  expect(dispatch.stdout.trim().split('\n')).toEqual([
+    'workflow',
+    'run',
+    'publish-pr.yml',
+    '--ref',
+    'main',
+    '-f',
+    'pr_number=584',
+    '-f',
+    `head_sha=${'a'.repeat(40)}`,
+    '-f',
+    'label_run_id=42',
+  ]);
+  const build = new Function('github', `return (${jobs.prepare!.if});`);
+  const context = {
+    repository: 'maelstrom-co/maelstrom',
+    ref: 'refs/heads/main',
+    event_name: 'workflow_dispatch',
+    event: { repository: { private: false } },
+  };
+  expect(build(context)).toBe(true);
+  expect(build({ ...context, event_name: 'pull_request_target' })).toBe(false);
+  expect(build({ ...context, ref: 'refs/heads/topic' })).toBe(false);
+  expect(build({ ...context, event: { repository: { private: true } } })).toBe(
+    false,
+  );
+  expect(jobs.publish!.needs).toBe('prepare');
+  const steps = jobs.prepare!.steps;
+  const checkout = steps.filter((s) => s.uses?.startsWith('actions/checkout@'));
+  expect(checkout).toHaveLength(1);
+  expect(checkout[0]!.with?.ref).toBe('$' + '{{ github.sha }}');
+  expect(checkout[0]!.with?.['persist-credentials']).toBe(false);
+  const buildStep = steps.find((s) => s.name === 'Build isolated preview');
+  expect(buildStep?.env?.HEAD_SHA).toBe('$' + '{{ inputs.head_sha }}');
+  expect(buildStep?.env?.PREVIEW_VERSION).toBe(
+    '$' + '{{ steps.version.outputs.version }}',
+  );
+  expect(buildStep?.run).toBe(
+    'bun --no-env-file --no-install scripts/build-preview.ts',
+  );
+  const tarballs = '$' + '{{ runner.temp }}/preview-tarballs';
+  expect(buildStep?.env?.TARBALL_DIR).toBe(tarballs);
+  expect(steps.find((s) => s.name === 'Upload tarballs')?.with?.path).toBe(
+    tarballs,
+  );
+  const download = jobs.publish!.steps.find(
+    (s) => s.name === 'Download tarballs',
+  );
+  expect(download?.with?.path).toBe(tarballs);
+  expect(download?.with?.['digest-mismatch']).toBe('error');
+  expect(
+    jobs.publish!.steps.find((s) => s.name === 'Download publication records')
+      ?.with?.path,
+  ).toBe('$' + '{{ runner.temp }}/prior-publication-records');
+  for (const name of [
+    'Publish packages',
+    'Verify packages are live',
+    'Build install command list',
+  ]) {
+    expect(
+      jobs.publish!.steps.find((s) => s.name === name)?.env?.TARBALL_DIR,
+    ).toBe(tarballs);
+  }
+  expect(
+    jobs.publish!.steps.find((s) => s.name === 'Checkout publisher code')?.with
+      ?.ref,
+  ).toBe('$' + '{{ github.sha }}');
+  expect(JSON.stringify(jobs.publish)).not.toContain('NPM_TOKEN');
+});
+
+async function previewGuard() {
+  const { jobs } = await readWorkflow('publish-pr');
+  const guard = jobs.prepare!.steps[0]!;
+  const publish = jobs.publish!.steps;
+  const index = publish.findIndex((s) => s.name === 'Publish packages');
+  expect(publish[index - 1]).toEqual(guard);
+  expect(guard.env?.HEAD_SHA).toBe('$' + '{{ inputs.head_sha }}');
+  expect(guard.env?.PR_NUMBER).toBe('$' + '{{ inputs.pr_number }}');
+  expect(guard.env?.LABEL_RUN_ID).toBe('$' + '{{ inputs.label_run_id }}');
+  const repo = 'maelstrom-co/maelstrom';
+  const sha = 'a'.repeat(40);
+  const pr = {
+    state: 'open',
+    head: { sha, repo: { full_name: repo } },
+    labels: [{ name: 'publish-preview' }],
+  };
+  const run = {
+    event: 'pull_request_target',
+    path: '.github/workflows/publish-pr.yml',
+    head_repository: { full_name: repo },
+    head_sha: sha,
+  };
+  const dispatch = {
+    name: 'Request npm preview for PR 584',
+    status: 'completed',
+    conclusion: 'success',
+  };
+  const check = (
+    options: {
+      input?: Record<string, string>;
+      pr?: object;
+      run?: object;
+      job?: object;
+    } = {},
+  ) => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+      gh() {
+        echo "request $*" >&2
+        case "$*" in
+          'api repos/maelstrom-co/maelstrom/actions/runs/42') echo "$RUN" ;;
+          'api repos/maelstrom-co/maelstrom/actions/runs/42/jobs') echo "$JOBS" ;;
+          'api repos/maelstrom-co/maelstrom/pulls/584') echo "$PR" ;;
+          *) return 1 ;;
+        esac
+      }
+      ${guard.run}`,
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          GH_REPO: repo,
+          GITHUB_REF: 'refs/heads/main',
+          PR_NUMBER: '584',
+          HEAD_SHA: sha,
+          LABEL_RUN_ID: '42',
+          ...options.input,
+          PR: JSON.stringify({ ...pr, ...options.pr }),
+          RUN: JSON.stringify({ ...run, ...options.run }),
+          JOBS: JSON.stringify({ jobs: [{ ...dispatch, ...options.job }] }),
+        },
+      },
+    );
+    return {
+      allowed: result.status === 0,
+      called: result.stderr.includes('request '),
+    };
+  };
+  return { check, pr };
+}
+
+test('a stale label cannot authorize a new head even when the dispatch names it', async () => {
+  const { check, pr } = await previewGuard();
+  const sha = 'b'.repeat(40);
+  const changed = { head: { ...pr.head, sha } };
+  expect(check().allowed).toBe(true);
+  expect(check({ pr: changed }).allowed).toBe(false);
+  const current = { pr: changed, input: { HEAD_SHA: sha } };
+  expect(check(current).allowed).toBe(false);
+  expect(check({ ...current, run: { head_sha: sha } }).allowed).toBe(true);
+  expect(check({ pr: { state: 'closed' } }).allowed).toBe(false);
+  expect(check({ pr: { labels: [] } }).allowed).toBe(false);
+  expect(
+    check({
+      pr: { head: { ...pr.head, repo: { full_name: 'fork/maelstrom' } } },
+    }).allowed,
+  ).toBe(false);
+});
+
+test('the dispatch needs the matching label job from the trusted workflow', async () => {
+  const { check } = await previewGuard();
+  expect(
+    check({ job: { status: 'in_progress', conclusion: null } }).allowed,
+  ).toBe(true);
+  expect(check({ job: { conclusion: 'skipped' } }).allowed).toBe(false);
+  expect(check({ job: { conclusion: 'failure' } }).allowed).toBe(false);
+  expect(
+    check({ job: { name: 'Request npm preview for PR 123' } }).allowed,
+  ).toBe(false);
+  expect(check({ run: { event: 'workflow_dispatch' } }).allowed).toBe(false);
+  expect(check({ run: { path: '.github/workflows/other.yml' } }).allowed).toBe(
+    false,
+  );
+  expect(
+    check({ run: { head_repository: { full_name: 'fork/maelstrom' } } })
+      .allowed,
+  ).toBe(false);
+});
+
+test('wrong refs and malformed inputs stop before any GitHub request', async () => {
+  const { check } = await previewGuard();
+  expect(check()).toEqual({ allowed: true, called: true });
+  const invalid: Record<string, string>[] = [
+    { GITHUB_REF: 'refs/heads/Main' },
+    { GITHUB_REF: 'refs/tags/main' },
+    { PR_NUMBER: '../584' },
+    { HEAD_SHA: 'main' },
+    { LABEL_RUN_ID: '1/jobs' },
+  ];
+  for (const input of invalid) {
+    expect(check({ input })).toEqual({ allowed: false, called: false });
   }
 });
 
