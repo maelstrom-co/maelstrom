@@ -1,48 +1,129 @@
 name: Publish PR Preview
 
 on:
-  # The workflow definition must come from the trusted base branch. Each
-  # revision needs an explicit label event before its artifacts are published.
+  # npm rejects identities from pull_request_target. The label job only
+  # requests a dispatch on main and never checks out PR code.
   pull_request_target:
     types: [labeled]
+  workflow_dispatch:
+    inputs:
+      label_run_id:
+        description: Run ID of the publish-preview label event
+        required: true
+        type: string
+      pr_number:
+        description: Open PR with the publish-preview label
+        required: true
+        type: string
+      head_sha:
+        description: Full reviewed PR head commit
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 env:
   NODE_VERSION: '24'
-  TARBALL_DIR: dist/tarballs
-  NX_NO_CLOUD: ${{ vars.NX_NO_CLOUD }}
 
 concurrency:
-  group: publish-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: publish-pr-${{ github.event_name }}-${{ inputs.pr_number || github.run_id }}
+  cancel-in-progress: false
+  # Keep newer requests when a stale dispatch arrives late.
+  # actionlint 1.7.12 predates GitHub's concurrency queue support.
+  queue: max
 
 jobs:
-  prepare:
-    name: Build and pack preview packages
+  dispatch:
+    name: Request npm preview for PR ${{ github.event.pull_request.number }}
     if: >-
-      github.repository == 'maelstrom-co/maelstrom'
+      github.event_name == 'pull_request_target'
+      && github.repository == 'maelstrom-co/maelstrom'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.label.name == 'publish-preview'
       && github.event.repository.private == false
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the labeled revision
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh workflow run publish-pr.yml --ref main \
+            -f "pr_number=$PR_NUMBER" -f "head_sha=$HEAD_SHA" -f "label_run_id=$GITHUB_RUN_ID"
+
+  prepare:
+    name: Build and pack preview packages
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      && github.ref == 'refs/heads/main'
+      && github.repository == 'maelstrom-co/maelstrom'
+      && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      # PR code runs without package-write access or a persisted Actions token.
-      - name: Checkout
+      - &check-pr
+        name: Check the labeled revision
+        timeout-minutes: 2
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          LABEL_RUN_ID: ${{ inputs.label_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == 'refs/heads/main' ]]
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$LABEL_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          # The run's head_sha records the event commit. The nested PR head
+          # can already reflect a later push.
+          run="repos/$GH_REPO/actions/runs/$LABEL_RUN_ID"
+          gh api "$run" |
+            jq -e --arg repo "$GH_REPO" --arg sha "$HEAD_SHA" '
+              .event == "pull_request_target" and
+              .path == ".github/workflows/publish-pr.yml" and
+              .head_repository.full_name == $repo and .head_sha == $sha
+            ' >/dev/null || {
+              echo "::error::The label run does not match the requested commit."
+              exit 1
+            }
+          # Other labels also start a run but skip the dispatch job. The
+          # child can start before the dispatching step finishes.
+          gh api "$run/jobs" |
+            jq -e --arg job "Request npm preview for PR $PR_NUMBER" '
+              any(.jobs[]; .name == $job and
+                (.status == "in_progress" or .conclusion == "success"))
+            ' >/dev/null || {
+              echo "::error::Expected a publish-preview request for this PR."
+              exit 1
+            }
+          gh api "repos/$GH_REPO/pulls/$PR_NUMBER" |
+            jq -e --arg repo "$GH_REPO" --arg sha "$HEAD_SHA" '
+              .state == "open" and .head.repo.full_name == $repo and
+              .head.sha == $sha and any(.labels[]; .name == "publish-preview")
+            ' >/dev/null || {
+              echo "::error::Expected the labeled commit on an open same-repository PR."
+              exit 1
+            }
+
+      - name: Checkout trusted build controller
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           filter: tree:0
-          fetch-depth: 0
-
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -50,39 +131,29 @@ jobs:
           # One version for every workflow — see .bun-version.
           bun-version-file: .bun-version
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
       - name: Set preview version
         id: version
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
         # run_attempt is part of the version because run_number does not change
         # when a run is retried. Registry versions are immutable.
         run: |
-          VERSION="0.0.0-pr.${{ github.event.pull_request.number }}.${{ github.run_number }}.${{ github.run_attempt }}"
+          VERSION="0.0.0-pr.${PR_NUMBER}.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Publishing version: $VERSION"
 
-      - name: Version packages
-        # Preview versions never create release tags, so they cannot use tag
-        # history as a version baseline.
-        run: bunx nx release version "$PREVIEW_VERSION" --first-release --git-commit false --git-tag false
+      - name: Build isolated preview
         env:
+          TARBALL_DIR: ${{ runner.temp }}/preview-tarballs
+          HEAD_SHA: ${{ inputs.head_sha }}
           PREVIEW_VERSION: ${{ steps.version.outputs.version }}
-
-      - name: Assert registry metadata is complete
-        run: bun scripts/assert-registry-metadata.ts
-
-      - name: Build packages
-        run: bunx nx run-many -t build --projects='packages/*'
-
-      - name: Pack packages
-        run: bun scripts/publish-packages.ts --pack-to "$TARBALL_DIR"
+        run: bun --no-env-file --no-install scripts/build-preview.ts
 
       - name: Upload tarballs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: preview-tarballs
-          path: ${{ env.TARBALL_DIR }}
+          path: ${{ runner.temp }}/preview-tarballs
           if-no-files-found: error
           retention-days: 7
 
@@ -91,9 +162,10 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     # Reserve scanning time even when earlier phases reach their limits.
-    timeout-minutes: 80
+    timeout-minutes: 82
     environment: production
     permissions:
+      actions: read
       contents: read
       id-token: write
       pull-requests: write
@@ -103,7 +175,7 @@ jobs:
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           filter: tree:0
 
@@ -125,7 +197,8 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: preview-tarballs
-          path: ${{ env.TARBALL_DIR }}
+          path: ${{ runner.temp }}/preview-tarballs
+          digest-mismatch: error
 
       - name: Download publication records
         timeout-minutes: 2
@@ -139,17 +212,7 @@ jobs:
         timeout-minutes: 4
         run: npm install --global npm@12.2.0 --ignore-scripts
 
-      - name: Configure npm bootstrap auth
-        timeout-minutes: 1
-        # The file contains an environment reference, not the token itself.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          : > "$RUNNER_TEMP/.npmrc"
-          if [[ -n "$NODE_AUTH_TOKEN" ]]; then
-            echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/.npmrc"
-          fi
-          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/.npmrc" >> "$GITHUB_ENV"
+      - *check-pr
 
       - name: Publish packages
         timeout-minutes: 20
@@ -164,12 +227,13 @@ jobs:
           --require-existing
           --registry https://registry.npmjs.org
         env:
-          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+          TARBALL_DIR: ${{ runner.temp }}/preview-tarballs
+          SOURCE_COMMIT: ${{ inputs.head_sha }}
           PUBLICATION_RECORD: ${{ runner.temp }}/current-publication-record/publication-record.json
           RECOVERY_RECORDS: ${{ runner.temp }}/prior-publication-records
-          VERSION: 0.0.0-pr.${{ github.event.pull_request.number }}.${{ github.run_number }}.${{ github.run_attempt }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: 0.0.0-pr.${{ inputs.pr_number }}.${{ github.run_number }}.${{ github.run_attempt }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          NPM_CONFIG_USERCONFIG: /dev/null
           # OIDC otherwise attests the base event SHA, not the packed PR head.
           NPM_CONFIG_PROVENANCE: 'false'
 
@@ -187,6 +251,7 @@ jobs:
       - name: Verify packages are live
         timeout-minutes: 31
         env:
+          TARBALL_DIR: ${{ runner.temp }}/preview-tarballs
           VERSION: ${{ needs.prepare.outputs.version }}
           NPM_CONFIG_USERCONFIG: /dev/null
         run: >-
@@ -200,7 +265,7 @@ jobs:
         uses: peter-evans/find-comment@b30e6a3c0ed37e7c023ccd3f1db5c6c0b0c23aad # v4.0.0
         id: find-comment
         with:
-          issue-number: ${{ github.event.pull_request.number }}
+          issue-number: ${{ inputs.pr_number }}
           comment-author: 'github-actions[bot]'
           body-includes: '<!-- pr-preview-packages -->'
           direction: last
@@ -229,18 +294,19 @@ jobs:
         timeout-minutes: 1
         id: packages
         env:
+          TARBALL_DIR: ${{ runner.temp }}/preview-tarballs
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           {
             echo 'commands<<PKGEOF'
-            node -e '
+            node <<'NODE'
               const fs = require("node:fs");
               const path = require("node:path");
               const manifest = JSON.parse(fs.readFileSync(path.join(process.env.TARBALL_DIR, "packed.json"), "utf8"));
               for (const pkg of manifest.sort((a, b) => a.name.localeCompare(b.name))) {
                 console.log(`bun add ${pkg.name}@${process.env.VERSION}`);
               }
-            '
+          NODE
             echo 'PKGEOF'
           } >> "$GITHUB_OUTPUT"
 
@@ -248,13 +314,13 @@ jobs:
         timeout-minutes: 2
         uses: peter-evans/create-or-update-comment@e8674b075228eee787fea43ef493e45ece1004c9 # v5.0.0
         with:
-          issue-number: ${{ github.event.pull_request.number }}
+          issue-number: ${{ inputs.pr_number }}
           body: |
             <!-- pr-preview-packages -->
-            **Preview packages published** for commit ${{ github.event.pull_request.head.sha }}
+            **Preview packages published** for commit ${{ inputs.head_sha }}
 
             **Version:** `${{ needs.prepare.outputs.version }}`
-            **Tag:** `pr-${{ github.event.pull_request.number }}`
+            **Tag:** `pr-${{ inputs.pr_number }}`
             **Registry:** npm
 
             Install this public npm preview by exact version. No GitHub token or registry setup is required:
@@ -265,6 +331,6 @@ jobs:
 
             Or install by tag:
             ```sh
-            bun add @maelstrom-co/client@pr-${{ github.event.pull_request.number }}
-            bun add @maelstrom-co/connectors@pr-${{ github.event.pull_request.number }}
+            bun add @maelstrom-co/client@pr-${{ inputs.pr_number }}
+            bun add @maelstrom-co/connectors@pr-${{ inputs.pr_number }}
             ```
