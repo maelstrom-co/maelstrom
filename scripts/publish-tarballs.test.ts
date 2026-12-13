@@ -3,6 +3,9 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
+  existsSync,
+  readdirSync,
+  symlinkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
+import { previewContainerArgs, stagePreview } from './build-preview.ts';
 import {
   type ArchiveProcessRequest,
   PACKED_MANIFEST_FILENAME,
@@ -42,6 +46,61 @@ function withArtifact(run: (dir: string, log: string[]) => void) {
     rmSync(dir, { force: true, recursive: true });
   }
 }
+
+test('PR builds cannot inherit runner credentials, its filesystem or shared caches', () => {
+  const sha = 'a'.repeat(40);
+  const args = previewContainerArgs(sha, '0.0.0-pr.587.1.1');
+  const image = args.findIndex((arg) => arg.startsWith('node:'));
+  expect(args[image]).toMatch(/^node:24-bookworm@sha256:[a-f0-9]{64}$/);
+  const options = args.slice(0, image);
+  expect(options).toEqual([
+    'create',
+    '--init',
+    '--user',
+    'node',
+    '--workdir',
+    '/home/node',
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges',
+    '--env',
+    'CI=true',
+    '--env',
+    'NX_NO_CLOUD=true',
+    '--env',
+    'NX_DAEMON=false',
+    '--env',
+    `HEAD_SHA=${sha}`,
+    '--env',
+    'PREVIEW_VERSION=0.0.0-pr.587.1.1',
+  ]);
+  expect(() => previewContainerArgs('main', '0.0.0-pr.587.1.1')).toThrow();
+});
+
+test('upload contains only the verified manifest and its named tarballs', () =>
+  withArtifact((dir) => {
+    const output = join(dir, 'upload');
+    writeFileSync(join(dir, 'extra.tgz'), 'unexpected input');
+    symlinkSync('extra.tgz', join(dir, 'link'));
+    stagePreview(dir, '1.2.3', output);
+    expect(readdirSync(output).sort()).toEqual(
+      [
+        PACKED_MANIFEST_FILENAME,
+        ...PACKED_PACKAGE_NAMES.map((_, index) => `package-${index}.tgz`),
+      ].sort(),
+    );
+    expect(() => stagePreview(dir, '1.2.3', output)).toThrow();
+  }));
+
+test('a corrupt last tarball leaves no files eligible for upload', () =>
+  withArtifact((dir) => {
+    const output = join(dir, 'upload');
+    writeFileSync(
+      join(dir, `package-${PACKED_PACKAGE_NAMES.length - 1}.tgz`),
+      'broken',
+    );
+    expect(() => stagePreview(dir, '1.2.3', output)).toThrow();
+    expect(existsSync(output)).toBe(false);
+  }));
 
 function recordedOptions(dir: string, attempt: number) {
   return {
@@ -869,7 +928,7 @@ describe('workflow expected-version authority', () => {
     const release = await Bun.file('.github/workflows/release.yml').text();
     expectTrustedVersion(
       step(preview, 'Publish packages'),
-      /VERSION:\s*0\.0\.0-pr\.\$\{\{\s*github\.event\.pull_request\.number\s*\}\}\.\$\{\{\s*github\.run_number\s*\}\}\.\$\{\{\s*github\.run_attempt\s*\}\}/,
+      /VERSION:\s*0\.0\.0-pr\.\$\{\{\s*inputs\.pr_number\s*\}\}\.\$\{\{\s*github\.run_number\s*\}\}\.\$\{\{\s*github\.run_attempt\s*\}\}/,
     );
     expectTrustedVersion(
       step(release, 'Publish'),

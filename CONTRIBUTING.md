@@ -272,9 +272,13 @@ See the [README](./README.md) for the package architecture and core concepts.
   (`type(scope): summary`). Squash-merge lands the PR title verbatim as the
   commit subject, so the title is the permanent changelog entry.
 - To publish preview packages for a same-repository PR, add the `publish-preview`
-  label. CI publishes public npm previews and comments install instructions on
-  the PR. Versions use `0.0.0-pr.*` and a `pr-<number>` dist-tag. Installation
-  requires no token. Fork PRs cannot publish packages through this workflow.
+  label. The label job dispatches `publish-pr.yml` on `main` with its run ID,
+  the PR number and the head commit. Before building and again before publishing,
+  the workflow checks the original label run against the open PR and its current
+  head. After a push, review the new commit and reapply the label. A manual
+  dispatch must reference a matching label run. CI posts install instructions
+  on the PR. Versions use `0.0.0-pr.*` and a `pr-<number>` dist-tag.
+  Installation requires no token. Fork PRs cannot publish through this workflow.
   Publishing stays disabled while the repository is private.
 
 ### Preview the applications
@@ -389,6 +393,31 @@ PR previews and manual recovery disable automatic provenance because their
 artifacts can come from a different commit than the workflow event. They still
 use OIDC authentication and trusted publisher code. See
 [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+
+### Check npm preview access
+
+Use a trusted checkout of `main` and npm 12.2.0. Sign in with `npm login` as
+a maintainer with 2FA and package write access. Run these commands from the
+workspace root in an interactive terminal. When npm prompts for 2FA, select
+the five-minute window so the script can read the remaining packages.
+
+```bash
+bun scripts/npm-preview-trust.ts
+# Only when a reviewed PR is ready for a public preview
+bun scripts/npm-preview-trust.ts --apply
+```
+
+Both commands check the workspace against the full set of packages accepted by
+the publisher before querying npm. The first command lists missing preview
+publishers and exits with an error if any are missing. The second adds only
+missing connections. It grants direct publishing to `maelstrom-co/maelstrom`
+through `publish-pr.yml` in `production`.
+It leaves release publishers in place. If npm reports a conflict, inspect
+the package's trusted publishers before retrying.
+
+The check reads configuration. Only a successful publish proves that npm
+accepts the workflow identity. Apply `publish-preview` within two days of
+setup. Verify each package's `pr-<number>` tag and confirm `latest` is unchanged.
 
 ### npm dist-tag policy
 
@@ -520,7 +549,8 @@ existing tag and `dry_run` unchecked. This starts a new protected recovery run.
 Do not edit records to force a retry. A new run still checks visible versions
 against the prepared tarball bytes before publishing missing versions.
 
-For preview publication, rerun all jobs to prepare the new attempt's unique version.
+For preview publication, rerun all jobs in the `workflow_dispatch` run to
+prepare the new attempt's unique version.
 Do not rerun only the preview publisher against an earlier attempt's tarballs.
 
 Rerunning preparation or dispatching a manual recovery rebuilds the selected tag
