@@ -306,7 +306,7 @@ describe('CloudConnector admission boundary regressions', () => {
       const pending = connector.connect(SessionId('thread-1'));
       socket().emitOpen();
       const parse = spyOn(JSON, 'parse').mockImplementation(() => {
-        if (path === 'late') monotonic.mockReturnValue(5_001);
+        if (path === 'late') monotonic.mockReturnValue(15_001);
         if (path === 'expired') clock.setSystemTime(310_001);
         throw new SyntaxError('Malformed');
       });
@@ -358,7 +358,7 @@ describe('CloudConnector admission boundary regressions', () => {
       const keys = spyOn(Object, 'keys').mockImplementation((value: object) => {
         if ((value as { type?: unknown }).type === data.type) {
           validationCalls++;
-          if (path === 'late') monotonic.mockReturnValue(5_001);
+          if (path === 'late') monotonic.mockReturnValue(15_001);
           if (path === 'expired') clock.setSystemTime(310_001);
         }
         return originalKeys(value);
@@ -1502,7 +1502,7 @@ describe('CloudConnector recovery and ownership', () => {
         const first = socket();
         first.emitOpen();
         if (code === 'temporary_failure') first.emitClose(1013, 'raw-secret');
-        else await clock.tickAsync(5_000);
+        else await clock.tickAsync(15_000);
         await clock.tickAsync(20);
         const next = socket();
         expect(next).not.toBe(first);
@@ -1804,7 +1804,7 @@ describe('CloudConnector admission', () => {
     const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const parse = spyOn(JSON, 'parse').mockImplementation((raw: string) => {
       const value: unknown = original(raw);
-      monotonic.mockReturnValue(5_001);
+      monotonic.mockReturnValue(15_001);
       return value;
     });
     try {
@@ -1985,8 +1985,8 @@ describe('CloudConnector admission', () => {
     },
   );
 
-  test.each(['never-open', 'no-ready', 'late-open'] as const)(
-    'keeps one 5000ms complete-bootstrap deadline for %s',
+  test.each(['never-open', 'late-open'] as const)(
+    'keeps the absolute 5000ms authentication-send deadline for %s',
     async (mode) => {
       const connector = create();
       let failure: unknown;
@@ -1995,20 +1995,87 @@ describe('CloudConnector admission', () => {
         .catch((error: unknown) => {
           failure = error;
         });
-      if (mode === 'no-ready') socket().emitOpen();
-      await clock.tickAsync(4_000);
+      await clock.tickAsync(5_000);
       if (mode === 'late-open') socket().emitOpen();
-      await clock.tickAsync(1_000);
       expect(failure).toMatchObject({
         code: 'bootstrap_timeout',
         kind: 'timeout',
         retryable: true,
       });
-      socket().emitJson(ready());
-      expect(connector.ready).toBeNull();
+      expect(socket().sent).toHaveLength(0);
       await pending;
     },
   );
+
+  test('does not send authentication when serialization crosses the absolute five-second deadline', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    const original = JSON.stringify;
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
+    const stringify = spyOn(JSON, 'stringify').mockImplementation((value) => {
+      const raw = original(value);
+      monotonic.mockReturnValue(5_001);
+      return raw;
+    });
+    try {
+      socket().emitOpen();
+    } finally {
+      stringify.mockRestore();
+      monotonic.mockRestore();
+    }
+    await expect(pending).rejects.toMatchObject({
+      code: 'bootstrap_timeout',
+      retryable: true,
+    });
+    expect(socket().sent).toHaveLength(0);
+  });
+
+  test('allows validated readiness after five seconds within the original 15-second dial budget', async () => {
+    const connector = create();
+    const pending = connector.connect(SessionId('thread-1'));
+    await clock.tickAsync(4_000);
+    socket().emitOpen();
+    await clock.tickAsync(2_000);
+    expect(connector.ready).toBeNull();
+    socket().emitJson(ready());
+    await pending;
+    expect(connector.ready?.connectionId).toBe('connection-1');
+  });
+
+  test('keeps the 15-second ready deadline absolute from dial rather than resetting it at authentication', async () => {
+    const connector = create();
+    let failure: unknown;
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    await clock.tickAsync(4_000);
+    socket().emitOpen();
+    await clock.tickAsync(10_999);
+    expect(failure).toBeUndefined();
+    await clock.tickAsync(1);
+    expect(failure).toMatchObject({ code: 'bootstrap_timeout' });
+    socket().emitJson(ready());
+    expect(connector.ready).toBeNull();
+    await pending;
+  });
+
+  test('no ready frame times out at the 15-second admission deadline', async () => {
+    const connector = create();
+    let failure: unknown;
+    const pending = connector
+      .connect(SessionId('thread-1'))
+      .catch((error: unknown) => {
+        failure = error;
+      });
+    socket().emitOpen();
+    await clock.tickAsync(14_999);
+    expect(failure).toBeUndefined();
+    await clock.tickAsync(1);
+    expect(failure).toMatchObject({ code: 'bootstrap_timeout' });
+    await pending;
+  });
 
   test('rejects a late ready even while the timeout callback is stalled', async () => {
     const connector = create();
@@ -2019,7 +2086,7 @@ describe('CloudConnector admission', () => {
         failure = error;
       });
     socket().emitOpen();
-    const monotonic = spyOn(performance, 'now').mockReturnValue(5_001);
+    const monotonic = spyOn(performance, 'now').mockReturnValue(15_001);
     try {
       socket().emitJson(ready());
     } finally {
@@ -2214,7 +2281,7 @@ describe('CloudConnector admission review regressions', () => {
     const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const parse = spyOn(JSON, 'parse').mockImplementation((raw: string) => {
       const value: unknown = original(raw);
-      monotonic.mockReturnValue(5_001);
+      monotonic.mockReturnValue(15_001);
       return value;
     });
     try {
