@@ -204,8 +204,10 @@ using canonical ASCII_JSON strings followed by URLSearchParams encoding. It
 preserves exact UTF-16 identities, including whitespace and lone surrogates;
 consumers must not apply URL decoding twice, normalize IDs or build their own query.
 The encoded `/connect?...` request target is limited to 8192 UTF-8 bytes inclusive,
-independently of the 4096-byte first authentication frame and fixed 5000-ms
-bootstrap deadline. Invalid local config/encoding/target size fails with sanitized,
+independently of the 4096-byte first authentication frame. The connector allows
+5 seconds from dial to send the authentication frame and 15 seconds from dial to
+validate `runtime.ready`; the latter is an absolute total, not a new budget after
+authentication. Invalid local config/encoding/target size fails with sanitized,
 nonretryable `invalid_request` before dialing; native HTTP upgrade rejection does
 not guarantee a canonical admission error code in a browser.
 

@@ -47,6 +47,9 @@ import {
   reserveReplacementExchangeId,
 } from './replacement-exchange-id.js';
 
+const AUTHENTICATION_SEND_TIMEOUT_MS = 5_000;
+const ADMISSION_READY_TIMEOUT_MS = 15_000;
+
 /** Token-only Cloud transport configuration; lifecycle authorization happens explicitly before construction. */
 export interface CloudConnectorOptions {
   /** Absolute, query-free /connect WSS base URL; cleartext WS is limited to parsed loopback hosts. */
@@ -199,6 +202,8 @@ type Attempt = {
   reject: (error: Error) => void;
   admitted: boolean;
   sent: boolean;
+  authenticationDeadline: number;
+  admissionDeadline: number;
   deadline: number;
   bootstrapTimer: ReturnType<typeof setTimeout> | null;
   expiryTimer: ReturnType<typeof setTimeout> | null;
@@ -675,6 +680,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       resolve = done;
       reject = fail;
     });
+    const dialStartedAt = performance.now();
     const attempt: Attempt = {
       nextExchangeId: 1,
       retirement: null,
@@ -685,19 +691,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       reject,
       admitted: false,
       sent: false,
-      deadline: performance.now() + 5_000,
+      authenticationDeadline: dialStartedAt + AUTHENTICATION_SEND_TIMEOUT_MS,
+      admissionDeadline: dialStartedAt + ADMISSION_READY_TIMEOUT_MS,
+      deadline: dialStartedAt + AUTHENTICATION_SEND_TIMEOUT_MS,
       bootstrapTimer: null,
       expiryTimer: null,
     };
     this.#attempt = attempt;
     this.#lastDisconnect = null;
-    attempt.bootstrapTimer = setTimeout(() => {
-      if (!this.#current(attempt) || attempt.admitted) return;
-      this.#fail(
-        attempt,
-        this.#authorityError() ?? new CloudAdmissionError('bootstrap_timeout'),
-      );
-    }, 5_000);
+    this.#armBootstrapTimer(attempt, attempt.authenticationDeadline);
     this.#scheduleExpiry(attempt);
     try {
       const socket = new WebSocket(this.#url);
@@ -1118,11 +1120,35 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       Math.min(Math.max(1, this.#token.expiresAt - Date.now()), 2_147_483_647),
     );
   }
+  #armBootstrapTimer(attempt: Attempt, deadline: number): void {
+    if (attempt.bootstrapTimer !== null) clearTimeout(attempt.bootstrapTimer);
+    attempt.deadline = deadline;
+    attempt.bootstrapTimer = setTimeout(
+      () => {
+        if (
+          !this.#current(attempt) ||
+          attempt.admitted ||
+          attempt.deadline !== deadline
+        )
+          return;
+        if (performance.now() < deadline) {
+          this.#armBootstrapTimer(attempt, deadline);
+          return;
+        }
+        this.#fail(
+          attempt,
+          this.#authorityError() ??
+            new CloudAdmissionError('bootstrap_timeout'),
+        );
+      },
+      Math.max(0, deadline - performance.now()),
+    );
+  }
   #open(attempt: Attempt): void {
     if (!this.#current(attempt) || attempt.sent) return;
     const error =
       this.#authorityError() ??
-      (performance.now() >= attempt.deadline
+      (performance.now() >= attempt.authenticationDeadline
         ? new CloudAdmissionError('bootstrap_timeout')
         : null);
     if (!this.#current(attempt)) return;
@@ -1146,7 +1172,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     }
     const expired = this.#authorityError();
     if (!this.#current(attempt)) return;
-    if (expired || performance.now() >= attempt.deadline) {
+    if (expired || performance.now() >= attempt.authenticationDeadline) {
       this.#fail(
         attempt,
         expired ?? new CloudAdmissionError('bootstrap_timeout'),
@@ -1154,6 +1180,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       return;
     }
     attempt.sent = true;
+    this.#armBootstrapTimer(attempt, attempt.admissionDeadline);
     try {
       attempt.socket?.send(raw);
     } catch {
