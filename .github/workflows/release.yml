@@ -248,25 +248,11 @@ jobs:
         timeout-minutes: 4
         run: npm install --global npm@12.2.0 --ignore-scripts
 
-      - name: Configure npm bootstrap auth
-        timeout-minutes: 1
-        # Trusted publishing uses OIDC first. This token is only needed until
-        # the first npm versions exist and package-level trust is configured.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          : > "$RUNNER_TEMP/.npmrc"
-          if [[ -n "$NODE_AUTH_TOKEN" ]]; then
-            echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/.npmrc"
-          fi
-          echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/.npmrc" >> "$GITHUB_ENV"
-
       - name: Publish
         timeout-minutes: 20
         # --skip-published makes a re-run after a partial failure finish the
         # remaining packages instead of dying on the first one that already
         # landed; npm versions are immutable, so re-publishing is a hard error.
-        #
         env:
           SOURCE_COMMIT: ${{ needs.prepare.outputs.commit }}
           PUBLICATION_RECORD: ${{ runner.temp }}/current-publication-record/publication-record.json
@@ -274,7 +260,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
           DRY_RUN: ${{ needs.prepare.outputs.dry_run == 'true' && '--dry-run' || '' }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_USERCONFIG: /dev/null
           # A manual recovery can build an older tag than the dispatch SHA.
           NPM_CONFIG_PROVENANCE: ${{ github.event_name == 'release' }}
         run: >-
@@ -287,7 +273,7 @@ jobs:
           --tag "$DIST_TAG"
           --registry "$RELEASE_REGISTRY"
           --skip-published
-          $DRY_RUN
+          ${DRY_RUN:+"$DRY_RUN"}
 
       - name: Save publication record
         timeout-minutes: 2

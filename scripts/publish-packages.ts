@@ -206,12 +206,31 @@ export type PublishResult = {
   packed: PackedPackage[];
 };
 
-// `npm pack --json` prints an array of pack reports; the filename is the only
-// reliable way to know what landed, since npm — not us — decides how a scoped
-// name and version become a tarball name.
+export function packedFilename(
+  stdout: string,
+  expected: Pick<Manifest, 'name' | 'version'>,
+): string {
+  // npm 11 emits an array. npm 12 keys the reports by package name.
+  const result = JSON.parse(stdout);
+  const reports = Array.isArray(result) ? result : Object.values(result);
+  const report = reports[0];
+  if (
+    reports.length !== 1 ||
+    report?.name !== expected.name ||
+    report.version !== expected.version ||
+    typeof report.filename !== 'string' ||
+    !report.filename
+  )
+    throw new Error(
+      `${expected.name}: expected one npm pack report for version ${expected.version}`,
+    );
+  return report.filename;
+}
+
 function packTarball(
   packageDir: string,
   destination: string,
+  expected: Pick<Manifest, 'name' | 'version'>,
   verbose: boolean,
 ): string {
   const stdout = execFileSync(
@@ -219,11 +238,7 @@ function packTarball(
     ['pack', '--pack-destination', destination, '--json'],
     { cwd: packageDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  const reports = JSON.parse(stdout) as Array<{ filename?: string }>;
-  const filename = reports[0]?.filename;
-  if (!filename) {
-    throw new Error(`npm pack reported no tarball for ${packageDir}`);
-  }
+  const filename = packedFilename(stdout, expected);
   if (verbose) console.log(`  packed ${filename}`);
   return filename;
 }
@@ -316,6 +331,7 @@ export async function publishWorkspacePackages(
           tarball: packTarball(
             join(cwd, projectRoot),
             packDestination,
+            pkgJson,
             verbose,
           ),
         });

@@ -275,7 +275,6 @@ test('only a dispatch on main can build for the npm publisher', async () => {
     jobs.publish!.steps.find((s) => s.name === 'Checkout publisher code')?.with
       ?.ref,
   ).toBe('$' + '{{ github.sha }}');
-  expect(JSON.stringify(jobs.publish)).not.toContain('NPM_TOKEN');
 });
 
 async function previewGuard() {
@@ -424,6 +423,21 @@ test('a real release fails closed until the manual repository visibility change'
   }
 });
 
+test.each(['release', 'publish-pr'])(
+  '%s cannot fall back to a stored npm credential when OIDC fails',
+  async (name) => {
+    const workflow = await readWorkflow(name);
+    const publish = workflow.jobs.publish!;
+    const upload = publish.steps.find((step) =>
+      step.run?.includes('scripts/publish-tarballs.ts'),
+    );
+    expect(upload?.env?.NPM_CONFIG_USERCONFIG).toBe('/dev/null');
+    expect(JSON.stringify(workflow)).not.toMatch(
+      /NPM_TOKEN|NODE_AUTH_TOKEN|_authToken/i,
+    );
+  },
+);
+
 test('only the protected publisher can request npm identity and it verifies anonymous registry visibility', async () => {
   for (const name of ['release', 'publish-pr']) {
     const workflow = await readWorkflow(name);
@@ -441,6 +455,32 @@ test('only the protected publisher can request npm identity and it verifies anon
       publish.steps.find((s) => s.name === 'Verify packages are live')?.env
         ?.NPM_CONFIG_USERCONFIG,
     ).toBe('/dev/null');
+  }
+});
+
+test('a release rehearsal always passes --dry-run and a live release omits the argument', async () => {
+  const workflow = await readWorkflow('release');
+  const step = workflow.jobs.publish!.steps.find((s) => s.name === 'Publish')!;
+  const flag = new Function(
+    'needs',
+    `return (${step.env!.DRY_RUN!.slice(3, -2)});`,
+  );
+  for (const dry_run of ['true', 'false']) {
+    const command = spawnSync(
+      'bash',
+      ['-c', `bun() { printf '%s\\n' "$@"; }\n${step.run}`],
+      {
+        env: { DRY_RUN: flag({ prepare: { outputs: { dry_run } } }) },
+        encoding: 'utf8',
+      },
+    );
+    expect(command.status).toBe(0);
+    const args = command.stdout.trimEnd().split('\n');
+    expect(args.slice(args.indexOf('--skip-published'))).toEqual(
+      dry_run === 'true'
+        ? ['--skip-published', '--dry-run']
+        : ['--skip-published'],
+    );
   }
 });
 

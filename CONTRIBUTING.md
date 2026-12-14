@@ -319,8 +319,8 @@ merges, create a GitHub release targeting the merged commit. Publishing that
 release triggers
 [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds
 and publishes every SDK package to **npm** (`registry.npmjs.org`). CI uses npm
-trusted publishing through OIDC after package-level trust is configured.
-The first publication needs the bootstrap credentials described below.
+trusted publishing through OpenID Connect (OIDC). If npm rejects the workflow
+identity, publication fails. There is no stored token fallback.
 
 The workflow runs as **two jobs, and only the second one can publish**:
 
@@ -344,8 +344,8 @@ differently. Each tarball is limited to 50 MiB compressed and 128 MiB expanded.
 The publisher validates the original bytes before any registry request.
 
 Creating the GitHub release needs an authenticated `gh` account with release
-permission. Preparing versions needs no npm credentials. Only CI publishes
-packages.
+permission. Preparing versions needs no npm credentials. CI publishes all
+release and PR preview versions.
 
 ### Release-boundary prerequisites (once per repository)
 
@@ -366,33 +366,59 @@ before the first npm release:
    npm publication without a separate approval. The gate sits on the `publish` job, so approval is requested after the build
    and ancestry check have already passed.
 
-3. **npm scope and bootstrap.** Confirm ownership of the npm `@maelstrom-co`
-   organization and permission to publish every SDK package. Configure a
-   short-lived granular token as the `production` environment secret
-   `NPM_TOKEN`. It needs package write access and the npm permission required
-   for unattended publishing. Enter the token directly in GitHub settings;
-   never put it in source, terminal output, or a pull request. Keep this token
-   only until every package has its first npm version and trusted publishers.
+3. **npm access.** Confirm ownership of the npm `@maelstrom-co` organization.
+   A maintainer with two-factor authentication (2FA) and package write access
+   handles the [first version of a new package](#first-version-of-a-new-package).
+   Keep maintainer credentials out of GitHub Actions.
 
-4. **Trusted publishers.** After the first publication, configure GitHub
-   Actions trusted publishing for every package on npm. Set owner
-   `maelstrom-co`, repository `maelstrom`, environment `production`, and
-   workflow filename `release.yml`. Add a separate `publish-pr.yml` connection
-   when the first preview is ready. Each new connection must complete a
-   successful publish within two days, or it expires and must be recreated.
-   Do not publish previews before the first complete release. Explicitly allow
-   direct `npm publish`. Both publishing jobs use GitHub-hosted runners.
-   Keep `repository.url` equal to
-   `https://github.com/maelstrom-co/maelstrom.git`. Verify an OIDC publication,
-   revoke the bootstrap token, and remove `NPM_TOKEN`.
+4. **Trusted publishers.** For each package, allow direct `npm publish` from
+   GitHub Actions for owner `maelstrom-co`, repository `maelstrom`, environment
+   `production` and workflow `release.yml`. Set up a separate connection for
+   `publish-pr.yml` before the first preview. Create each connection when
+   its workflow is ready to publish. [npm expires unused connections after
+   two days](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry).
+   Recreate an expired connection before retrying.
+   Keep `repository.url` equal to `https://github.com/maelstrom-co/maelstrom.git`.
 
-Trusted publishing needs npm CLI 11.5.1 or later. The publisher pins its CLI
-version in both workflows. Release-triggered publications generate npm
-provenance.
-PR previews and manual recovery disable automatic provenance because their
-artifacts can come from a different commit than the workflow event. They still
-use OIDC authentication and trusted publisher code. See
-[npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+Both workflows pin the npm CLI and request OIDC on GitHub-hosted runners.
+Release events generate npm provenance. PR previews and manual recovery disable
+automatic provenance because the packaged commit can differ from the event
+commit. Both still use [trusted publishing](https://docs.npmjs.com/trusted-publishers/).
+
+### First version of a new package
+
+[npm requires an existing package](https://docs.npmjs.com/cli/v12/commands/npm-trust/#prerequisites)
+before it accepts a trusted publisher. Publish the new name once with interactive
+2FA. Use a separate prerelease version so CI can publish the planned release
+with provenance.
+
+1. Start from a disposable checkout of the reviewed commit on `main`. Confirm
+   that the package name is new and that its name is in `PACKED_PACKAGE_NAMES`.
+   Run `bun install --frozen-lockfile` and `bun scripts/assert-registry-metadata.ts`.
+   Set only the new package's local version to `0.0.0-bootstrap.0`. Do not
+   commit this change.
+2. Build and pack without npm credentials. The packer resolves workspace
+   dependencies. Inspect the new entry in `dist/bootstrap/packed.json` and the
+   contents of its tarball before publishing.
+
+   ```bash
+   bunx nx run-many -t build --projects='packages/*'
+   bun scripts/publish-packages.ts --pack-to dist/bootstrap
+   ```
+
+3. Copy only the reviewed tarball to a clean directory outside the checkout.
+   Replace `TARBALL.tgz` with its filename. Sign in to npm and complete 2FA
+   for the public upload.
+
+   ```bash
+   npm login --registry=https://registry.npmjs.org
+   npm publish ./TARBALL.tgz --ignore-scripts --access public --tag bootstrap --registry=https://registry.npmjs.org
+   ```
+
+4. Verify the `bootstrap` tag and version on npm. Configure the release
+   connection above before publishing the GitHub release. Let CI publish the
+   planned version under its normal tag. After the release, configure
+   [preview access](#check-npm-preview-access) before requesting a preview.
 
 ### Check npm preview access
 
@@ -522,14 +548,17 @@ affected paths and review dates.
 
 6. Watch the **Release** workflow and approve the protected publish job.
    It checks main ancestry and manifest versions before publishing, then
-   verifies every package on the registry. Verify the actual dist-tags and a
-   clean consumer installation before announcing the release.
+   verifies every package on the registry. For each version uploaded by a
+   release event, check the repository, workflow, tag and commit in its npm
+   provenance. For uploads from a manual dispatch, follow the
+   [recovery checks](#recovering-a-partial-release). Verify the dist-tags and
+   a clean consumer installation before announcing the release.
 
 ### Recovering a partial release
 
 Keep the existing tag and version when publication or verification fails.
-Download the original tarballs and the latest `npm-publication-records-N`
-artifact from the workflow run. Each record contains the package names,
+Download the original tarballs and the `npm-publication-records-N` artifact
+from each attempt. Each record contains the package names,
 SHA-512 checksums, registry, source commit, workflow identity, and upload states.
 Records and tarballs remain available for seven days.
 
@@ -548,6 +577,32 @@ After reconciling the earlier attempt, dispatch **Release** from `main` with the
 existing tag and `dry_run` unchecked. This starts a new protected recovery run.
 Do not edit records to force a retry. A new run still checks visible versions
 against the prepared tarball bytes before publishing missing versions.
+
+A manual dispatch builds the selected tag but runs publisher code from
+`main`. It disables provenance to avoid claiming the wrong source commit.
+
+The release maintainer verifies each package before announcing the release.
+
+1. Inspect the records and logs in attempt order. A retry can copy a prior
+   `accepted` entry. An `observed` entry only confirms that npm served matching
+   bytes. Use the attempt that logged the successful upload for that package
+   and version. For a release-event upload, verify provenance as in step 6.
+2. For manual recovery, match the uploading attempt's repository, run ID and
+   attempt number to its publication record. Verify that `sourceCommit` matches
+   the tagged commit. Compare the recorded SHA-512 integrity with
+   `npm view PACKAGE@VERSION dist.integrity`.
+3. If an upload stayed `in_flight` without a success log or the record is
+   missing, use npm's publication notification for that exact package and
+   version. Follow its GitHub Actions link to identify the run and attempt.
+   Check the repository, workflow and tagged commit against the run's
+   preparation logs. Compare the SHA-512 of the original tarball supplied to
+   that attempt with npm's `dist.integrity`. A matching checksum alone cannot
+   identify the uploader.
+4. If the notification lacks the attempt, ask npm support to confirm the
+   publishing identity, run and attempt. Record the evidence in the release
+   review. If the source, upload or original bytes remain uncertain, or any
+   evidence conflicts, stop. Do not retry the upload or announce the release
+   until the maintainer resolves the discrepancy.
 
 For preview publication, rerun all jobs in the `workflow_dispatch` run to
 prepare the new attempt's unique version.
@@ -578,9 +633,9 @@ publication does not grant an audit exception.
   validates tarballs. Neither uploads packages. After the manual repository
   launch, verify the first npm release and a same-repository PR preview before
   claiming publishing works. Packages and preview contents become public when published.
-- **A new package needs npm trust.** The metadata assertion enforces the source
-  repository, public access, and npm registry. Bootstrap new package names and
-  configure their trusted publishers before relying on OIDC.
+- **A new package needs npm trust.** Follow the [first-version procedure](#first-version-of-a-new-package)
+  with interactive 2FA and the `bootstrap` tag. Configure OIDC before the
+  release. Never use the planned stable version for the manual upload.
 - **`--preid` tells Nx which prerelease identifier to use when calculating a
   bump.** Stable releases, including the first `0.1.0`, omit this flag and
   publish under `latest`. Reserve it for explicitly planned future prereleases;
