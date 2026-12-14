@@ -5,12 +5,19 @@ import { createTestConnector } from '@maelstrom-co/client/_testing';
 import { createMaelstrom } from '@maelstrom-co/react';
 import { RealtimeVoiceError } from '@maelstrom-co/realtime';
 import { LiveTransportError } from '@maelstrom-co/realtime-protocol/openai-live';
-import { act, cleanup, render } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from '@testing-library/react';
 import type { ComponentProps, ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   clearPlaygroundKey,
+  playgroundKeyStore,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
 
@@ -21,6 +28,8 @@ interface VoiceResultStub {
 }
 
 let voiceResult: VoiceResultStub;
+let browserKeyMode = true;
+const createDemoConnectorMock = vi.hoisted(() => vi.fn());
 const m = createMaelstrom({ vessels: [] });
 type ProviderProps = ComponentProps<typeof m.Provider>;
 
@@ -43,11 +52,11 @@ vi.doMock('../lib/maelstrom', () => ({
   prepareBrowserOpenAIVoice: () => false,
 }));
 vi.doMock('../lib/connector', () => ({
-  createDemoConnector: () => idleConnector(),
+  createDemoConnector: createDemoConnectorMock,
 }));
 vi.doMock('../lib/hosted-mode', () => ({
   isHosted: () => false,
-  usesBrowserKey: () => true,
+  usesBrowserKey: () => browserKeyMode,
   usesBrowserOpenAIVoice: () => true,
 }));
 vi.doMock('../lib/hosted-vad', () => ({
@@ -70,7 +79,23 @@ vi.doMock('./keyless-demo', () => ({ KeylessDemo: () => null }));
 vi.doMock('./suggestion-chips', () => ({ SuggestionChips: () => null }));
 vi.doMock('./vessel-option-sync', () => ({ VesselOptionSync: () => null }));
 vi.doMock('./voice-provider-select', () => ({
-  VoiceProviderSelect: () => null,
+  VoiceProviderSelect: ({ children }: { children: ReactNode }) => (
+    <>{children}</>
+  ),
+}));
+vi.doMock('./standalone-speech', () => ({
+  StandaloneSpeech: ({
+    onOpenAIApiKeySave,
+  }: {
+    onOpenAIApiKeySave: (apiKey: string) => void;
+  }) => (
+    <button
+      type="button"
+      onClick={() => onOpenAIApiKeySave('visitor-openai-key-for-setup')}
+    >
+      Save standalone OpenAI key
+    </button>
+  ),
 }));
 vi.doMock('./key-drawer', () => ({
   KeyDrawer: ({
@@ -102,6 +127,9 @@ class MeasuredResizeObserver {
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', MeasuredResizeObserver);
+  browserKeyMode = true;
+  createDemoConnectorMock.mockReset();
+  createDemoConnectorMock.mockImplementation(() => idleConnector());
   setPlaygroundKey('test-only-not-a-provider-key');
   voiceResult = { state: 'idle', error: undefined, connect: async () => {} };
 });
@@ -113,6 +141,23 @@ afterEach(() => {
 });
 
 describe('HomePage voice key errors', () => {
+  it('saves standalone setup keys without remounting the local server-key session', async () => {
+    browserKeyMode = false;
+    const view = await renderHome();
+    const connectorCount = createDemoConnectorMock.mock.calls.length;
+
+    fireEvent.click(
+      view.getByRole('button', { name: /save standalone openai key/i }),
+    );
+    await waitFor(() =>
+      expect(playgroundKeyStore.state.apiKey).toBe(
+        'visitor-openai-key-for-setup',
+      ),
+    );
+
+    expect(createDemoConnectorMock).toHaveBeenCalledTimes(connectorCount);
+  });
+
   it.each([
     [
       'an HTTP 401 exchange',

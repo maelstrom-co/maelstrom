@@ -1,17 +1,23 @@
-import type { FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 
 import { availableVoiceProviders } from '../lib/voice-provider';
 import { useCalendarStore } from '../vessels/calendar.store';
 import { useTasksStore } from '../vessels/tasks.store';
 import { CAPABILITY_NOTE } from './capability-note';
 import { DemoHeader } from './demo-header';
+import { StandaloneSpeech } from './standalone-speech';
 import { KeylessVoiceProviderSelect } from './voice-provider-select';
+
+async function disconnectConversation() {}
 
 interface KeylessDemoProps {
   readonly intent: string;
   readonly onIntentChange: (intent: string) => void;
   readonly onRequireKey: () => void;
   readonly onBlockedSubmit: () => void;
+  readonly onSpeechSetupSaved?: () => void;
+  readonly setupReceiptRef?: { current: object | null };
+  readonly setupGenerationRef?: { current: number };
 }
 
 export function KeylessDemo({
@@ -19,7 +25,11 @@ export function KeylessDemo({
   onIntentChange,
   onRequireKey,
   onBlockedSubmit,
+  onSpeechSetupSaved,
+  setupReceiptRef,
+  setupGenerationRef,
 }: KeylessDemoProps) {
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const { events } = useCalendarStore();
   const { tasks } = useTasksStore();
   const taskItems = tasks.flatMap((task) => [task, ...task.subtasks]);
@@ -35,7 +45,22 @@ export function KeylessDemo({
   return (
     <div className="demo-shell keyless-shell relative z-[2]">
       <DemoHeader>
-        <KeylessVoiceProviderSelect options={availableVoiceProviders()} />
+        <KeylessVoiceProviderSelect
+          options={availableVoiceProviders()}
+          compactMenu
+          onSetupRequired={() =>
+            setConversationSetupRequest((request) => request + 1)
+          }
+        >
+          <StandaloneSpeech
+            embedded
+            disconnectConversation={disconnectConversation}
+            requestConversationSetup={conversationSetupRequest}
+            onSpeechSetupSaved={onSpeechSetupSaved}
+            setupReceiptRef={setupReceiptRef}
+            setupGenerationRef={setupGenerationRef}
+          />
+        </KeylessVoiceProviderSelect>
         <button
           type="button"
           className="text-sm text-ink-2"

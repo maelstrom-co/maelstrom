@@ -18,6 +18,7 @@ import {
   VesselId,
 } from '@maelstrom-co/protocol';
 import { createMaelstrom, vessel } from '@maelstrom-co/react';
+import type { SpeechTransport } from '@maelstrom-co/speech-elevenlabs';
 import {
   act,
   cleanup,
@@ -34,8 +35,62 @@ import {
   clearPlaygroundKey,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
+import {
+  releaseSpeechAdmission,
+  reserveSpeechAdmission,
+  speechAdmissionStore,
+} from '../lib/speech-admission';
+import { StandaloneSpeech } from './standalone-speech';
+
+vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
+  setupElevenLabsAgent: vi.fn(async () => ({
+    agentId: 'fixture-agent',
+    receipt: {},
+  })),
+}));
+vi.mock('../lib/elevenlabs-local-testing', () => ({
+  isElevenLabsLocalTestingAvailable: () => true,
+}));
 
 let voiceState = 'idle';
+const voiceOrbStart = vi.fn();
+const speechEvents: string[] = [];
+const audioSources: { onended: (() => void) | null; stopped: boolean }[] = [];
+const disconnectConversation = vi.fn(async () => {});
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const createSpeechAudioContext = () =>
+  ({
+    currentTime: 0,
+    destination: {},
+    resume: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    createBuffer: (_channels: number, length: number, sampleRate: number) => ({
+      duration: length / sampleRate,
+      getChannelData: () => new Float32Array(length),
+    }),
+    createBufferSource: () => {
+      const source = {
+        buffer: null as unknown,
+        onended: null as (() => void) | null,
+        stopped: false,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(() => {
+          source.stopped = true;
+        }),
+      };
+      audioSources.push(source);
+      return source;
+    },
+  }) as unknown as AudioContext;
 const TASKS_INSTANCE = InstanceId('tasks-main');
 const testTasksVessel = defineVessel({
   id: 'tasks',
@@ -62,7 +117,11 @@ vi.doMock('../lib/maelstrom', () => ({
   m: {
     ...m,
     useVoice: () => ({ state: voiceState }),
-    VoiceOrb: () => <button type="button">Voice</button>,
+    VoiceOrb: () => (
+      <button type="button" onClick={voiceOrbStart}>
+        Voice
+      </button>
+    ),
   },
 }));
 vi.doMock('../lib/hosted-mode', () => ({ usesBrowserKey: () => true }));
@@ -76,6 +135,13 @@ afterEach(() => {
   __resetClickReceiptsForTests();
   voiceState = 'idle';
   clearPlaygroundKey();
+  voiceOrbStart.mockReset();
+  speechEvents.length = 0;
+  audioSources.length = 0;
+  disconnectConversation.mockReset();
+  disconnectConversation.mockImplementation(async () => {});
+  const owner = speechAdmissionStore.state.owner;
+  if (owner) releaseSpeechAdmission(owner);
   vi.useRealTimers();
 });
 
@@ -83,6 +149,7 @@ async function setup(
   policy?: IntentQueueOptions,
   resume = false,
   strict = false,
+  speechTransport?: SpeechTransport,
 ) {
   setPlaygroundKey('test-only-not-a-provider-key');
   const sent: ChartRequestMessage[] = [];
@@ -110,20 +177,29 @@ async function setup(
     const [resumeIntent, setResumeIntent] = useState(resume);
     requestResume = () => setResumeIntent(true);
     return (
-      <IntentInput
-        intent={intent}
-        onIntentChange={(value) => {
-          onDraft(value);
-          setIntent(value);
-        }}
-        onMintError={onMintError}
-        onBlockedSubmit={onBlockedSubmit}
-        resumeIntent={resumeIntent}
-        onResumeIntentHandled={() => {
-          onResumeIntentHandled();
-          setResumeIntent(false);
-        }}
-      />
+      <>
+        <IntentInput
+          intent={intent}
+          onIntentChange={(value) => {
+            onDraft(value);
+            setIntent(value);
+          }}
+          onMintError={onMintError}
+          onBlockedSubmit={onBlockedSubmit}
+          resumeIntent={resumeIntent}
+          onResumeIntentHandled={() => {
+            onResumeIntentHandled();
+            setResumeIntent(false);
+          }}
+        />
+        {speechTransport && (
+          <StandaloneSpeech
+            disconnectConversation={disconnectConversation}
+            testTransport={speechTransport}
+            createAudioContext={createSpeechAudioContext}
+          />
+        )}
+      </>
     );
   }
   let view!: ReturnType<typeof render>;
@@ -202,6 +278,77 @@ async function setup(
       }),
   };
 }
+
+it('serializes a VoiceOrb start racing synthesis through buffered playback retirement', async () => {
+  let finishGeneration!: () => void;
+  const transport: SpeechTransport = async (_request, emit) => {
+    speechEvents.push('transport');
+    emit({ type: 'audio', audio: new Uint8Array([0, 64]) });
+    await new Promise<void>((resolve) => {
+      finishGeneration = () => {
+        emit({ type: 'completed' });
+        resolve();
+      };
+    });
+  };
+  const shutdown = deferred<void>();
+  const pendingVoiceConnect = deferred<void>();
+  disconnectConversation.mockImplementationOnce(() => {
+    speechEvents.push('disconnect');
+    return shutdown.promise;
+  });
+  voiceOrbStart.mockImplementation(() => {
+    speechEvents.push('connect');
+    return pendingVoiceConnect.promise;
+  });
+  const { view } = await setup(undefined, false, false, transport);
+
+  fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(speechEvents).toEqual(['connect']);
+  fireEvent.click(view.getByRole('button', { name: /elevenlabs speech/i }));
+  fireEvent.change(view.getByLabelText(/elevenlabs api key/i), {
+    target: { value: 'visitor-key' },
+  });
+  fireEvent.change(view.getByLabelText(/elevenlabs voice id/i), {
+    target: { value: 'visitor-voice' },
+  });
+  fireEvent.click(view.getByRole('button', { name: /save/i }));
+  await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+  fireEvent.change(view.getByLabelText(/complete text/i), {
+    target: { value: 'complete synthesis text' },
+  });
+  fireEvent.click(view.getByRole('button', { name: /speak/i }));
+  expect(speechAdmissionStore.state.owner).not.toBeNull();
+
+  fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(speechEvents).toEqual(['connect', 'disconnect']);
+  shutdown.resolve();
+  await waitFor(() => expect(audioSources).toHaveLength(1));
+  pendingVoiceConnect.resolve();
+  expect(speechEvents).toEqual(['connect', 'disconnect', 'transport']);
+
+  fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(speechEvents).toEqual(['connect', 'disconnect', 'transport']);
+  finishGeneration();
+  await waitFor(() => expect(speechAdmissionStore.state.owner).not.toBeNull());
+  audioSources[0]?.onended?.();
+  await waitFor(() => expect(speechAdmissionStore.state.owner).toBeNull());
+  fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(speechEvents.at(-1)).toBe('connect');
+});
+
+it('blocks VoiceOrb start clicks while standalone speech owns the shared admission', async () => {
+  const { view } = await setup();
+  const owner = reserveSpeechAdmission();
+  expect(owner).not.toBeNull();
+
+  fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(voiceOrbStart).not.toHaveBeenCalled();
+
+  releaseSpeechAdmission(owner!);
+  fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(voiceOrbStart).toHaveBeenCalledOnce();
+});
 
 it('keeps typing and Send usable during a 3s resize; shows FIFO queued, processing and applied without erasing new drafts', async () => {
   vi.useFakeTimers();

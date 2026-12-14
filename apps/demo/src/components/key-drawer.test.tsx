@@ -1,8 +1,15 @@
 // @vitest-environment happy-dom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  clearElevenLabsApiKey,
   clearPlaygroundKey,
   playgroundKeyStore,
   setPlaygroundKey,
@@ -12,15 +19,183 @@ import { KeyDrawer } from './key-drawer';
 beforeEach(() => {
   localStorage.clear();
   clearPlaygroundKey();
+  clearElevenLabsApiKey();
 });
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
   clearPlaygroundKey();
+  clearElevenLabsApiKey();
 });
 
 describe('KeyDrawer', () => {
+  it('uses unique accessible identifiers when provider drawers are open concurrently', () => {
+    render(
+      <>
+        <KeyDrawer
+          provider="elevenlabs"
+          isOpen
+          onClose={() => {}}
+          onSave={() => {}}
+        />
+        <KeyDrawer
+          provider="openai"
+          isOpen
+          onClose={() => {}}
+          onSave={() => {}}
+        />
+      </>,
+    );
+    const dialogs = screen.getAllByRole('dialog');
+    expect(dialogs).toHaveLength(2);
+    const labelledIds = dialogs.map((dialog) =>
+      dialog.getAttribute('aria-labelledby'),
+    );
+    expect(new Set(labelledIds).size).toBe(2);
+    const inputIds = [
+      within(dialogs[0]!).getByLabelText('ElevenLabs API key').id,
+      within(dialogs[1]!).getByLabelText('API key').id,
+    ];
+    expect(new Set(inputIds).size).toBe(2);
+    expect(within(dialogs[1]!).getByLabelText('API key')).toBeTruthy();
+  });
+
+  it('collects the three setup inputs in memory and provisions only on Save', async () => {
+    const onSave = vi.fn();
+    const onSaveElevenLabsSetup = vi.fn().mockResolvedValue(undefined);
+    render(
+      <KeyDrawer
+        provider="elevenlabs"
+        isOpen
+        onClose={() => {}}
+        onSave={onSave}
+        onSaveElevenLabsSetup={onSaveElevenLabsSetup}
+      />,
+    );
+
+    expect(
+      screen.getByRole('heading', { name: /elevenlabs key/i }),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(/openai key is only for maelstrom engine planning/i),
+    ).toBeTruthy();
+    expect(screen.getByText(/vendor-side resources are durable/i)).toBeTruthy();
+    expect(screen.getByText(/sent directly to elevenlabs/i)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'short-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/openai planning api key/i), {
+      target: { value: 'sk-test-openai-planning-key-123456' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'shared-voice' },
+    });
+    expect(onSaveElevenLabsSetup).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await vi.waitFor(() => expect(onSaveElevenLabsSetup).toHaveBeenCalled());
+
+    expect(onSave).not.toHaveBeenCalled();
+    expect(onSaveElevenLabsSetup).toHaveBeenCalledWith({
+      openAIApiKey: 'sk-test-openai-planning-key-123456',
+      apiKey: 'short-key',
+      voiceId: 'shared-voice',
+      signal: expect.any(AbortSignal),
+    });
+    expect(playgroundKeyStore.state.apiKey).toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('accepts a visitor-provided voice ID without requiring a manual agent ID', () => {
+    const onSaveElevenLabsSetup = vi.fn();
+    render(
+      <KeyDrawer
+        provider="elevenlabs"
+        isOpen
+        onClose={() => {}}
+        onSave={() => {}}
+        onSaveElevenLabsSetup={onSaveElevenLabsSetup}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'visitor-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/openai planning api key/i), {
+      target: { value: 'sk-test-openai-planning-key-123456' },
+    });
+    const voiceField = screen.getByLabelText(/elevenlabs voice id/i);
+    fireEvent.change(voiceField, { target: { value: 'voice-id' } });
+    expect(
+      (screen.getByRole('button', { name: /save/i }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+    expect(onSaveElevenLabsSetup).not.toHaveBeenCalled();
+  });
+
+  it('aborts an in-flight provisioning request when setup is cancelled', async () => {
+    let resolveSetup!: () => void;
+    const onSaveElevenLabsSetup = vi.fn(
+      (_setup: {
+        readonly openAIApiKey?: string;
+        readonly apiKey: string;
+        readonly voiceId: string;
+        readonly signal: AbortSignal;
+      }) =>
+        new Promise<void>((resolve) => {
+          resolveSetup = resolve;
+        }),
+    );
+    render(
+      <KeyDrawer
+        provider="elevenlabs"
+        isOpen
+        onClose={() => {}}
+        onSave={() => {}}
+        onSaveElevenLabsSetup={onSaveElevenLabsSetup}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'visitor-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/openai planning api key/i), {
+      target: { value: 'sk-test-openai-planning-key-123456' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'voice-id' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await vi.waitFor(() => expect(onSaveElevenLabsSetup).toHaveBeenCalled());
+    const signal = onSaveElevenLabsSetup.mock.calls[0]?.[0].signal;
+    fireEvent.click(screen.getByRole('button', { name: /cancel setup/i }));
+    expect(signal?.aborted).toBe(true);
+    resolveSetup();
+  });
+
+  it('cancelling an incomplete setup does not store any entered value', () => {
+    render(
+      <KeyDrawer
+        provider="elevenlabs"
+        isOpen
+        onClose={() => {}}
+        onSave={() => {}}
+        onSaveElevenLabsSetup={async () => {}}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'visitor-secret' },
+    });
+    fireEvent.change(screen.getByLabelText(/openai planning api key/i), {
+      target: { value: 'sk-test-openai-planning-key-123456' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+
+    expect(playgroundKeyStore.state.apiKey).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsApiKey).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsAgentId).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsVoiceId).toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+
   it('renders nothing when closed', () => {
     const { container } = render(
       <KeyDrawer isOpen={false} onClose={() => {}} onSave={() => {}} />,
@@ -51,8 +226,17 @@ describe('KeyDrawer', () => {
     expect(dialog.getAttribute('aria-modal')).toBe('true');
   });
 
-  it('moves focus to the API key input when opened', () => {
-    render(<KeyDrawer isOpen onClose={() => {}} onSave={() => {}} />);
+  it('portals the dialog outside filtered ancestors and moves focus to the key field', () => {
+    render(
+      <div className="surface" style={{ backdropFilter: 'blur(8px)' }}>
+        <KeyDrawer isOpen onClose={() => {}} onSave={() => {}} />
+      </div>,
+    );
+    const dialog = screen.getByRole('dialog');
+
+    expect(dialog.parentElement).toBe(document.body);
+    expect(dialog.classList.contains('fixed')).toBe(true);
+    expect(dialog.classList.contains('inset-0')).toBe(true);
     expect(document.activeElement).toBe(screen.getByLabelText(/api key/i));
   });
 
@@ -193,7 +377,7 @@ describe('KeyDrawer', () => {
 
     fireEvent.change(input, { target: { value: 'sk-short' } });
     expect(saveButton.disabled).toBe(true);
-    expect(screen.getByText(/at least 20 characters/i)).toBeTruthy();
+    expect(screen.getByText(/enter the complete api key/i)).toBeTruthy();
 
     fireEvent.change(input, { target: { value: 'sk-long-enough-key-123456' } });
     expect(saveButton.disabled).toBe(false);

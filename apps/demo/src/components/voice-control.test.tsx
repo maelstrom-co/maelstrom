@@ -12,6 +12,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EMPTY_VOICE_OBSERVATIONS } from '../lib/__tests__/fake-realtime-session';
 import { createVoiceMuteToggleStub } from '../lib/__tests__/voice-mute-toggle-stub';
+import {
+  releaseSpeechAdmission,
+  reserveSpeechAdmission,
+  speechAdmissionStore,
+} from '../lib/speech-admission';
 import type { DemoVoiceProvider } from '../lib/voice-provider';
 
 // voice-control.tsx only touches `m.useVoice`, `m.useVoiceObservations`,
@@ -74,6 +79,36 @@ function makeVoiceResult(
 
 afterEach(() => {
   cleanup();
+  const owner = speechAdmissionStore.state.owner;
+  if (owner) releaseSpeechAdmission(owner);
+});
+
+describe('VoiceControl speech reservation', () => {
+  it('disables and guards the live Start action while standalone synthesis owns admission', () => {
+    const connect = vi.fn(async () => {});
+    const owner = reserveSpeechAdmission()!;
+    voiceResult = {
+      ...makeVoiceResult('idle', undefined),
+      provider: 'live',
+      connect,
+    };
+    const { getByRole, rerender } = render(<VoiceControl />);
+    const start = getByRole('button', {
+      name: 'Start voice',
+    }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.click(start);
+    expect(connect).not.toHaveBeenCalled();
+
+    releaseSpeechAdmission(owner);
+    rerender(<VoiceControl />);
+    const enabled = getByRole('button', {
+      name: 'Start voice',
+    }) as HTMLButtonElement;
+    expect(enabled.disabled).toBe(false);
+    fireEvent.click(enabled);
+    expect(connect).toHaveBeenCalledOnce();
+  });
 });
 
 describe('VoiceControl greeting Skip action', () => {

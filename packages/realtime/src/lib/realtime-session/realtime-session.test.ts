@@ -1288,6 +1288,36 @@ describe('RealtimeSession — domain-data boundary', () => {
     expect(typeof instance.submitted[0]).toBe('string');
   });
 
+  it('does not log provider tool payloads or submitted intent text', async () => {
+    const debugSpy = spyOn(console, 'debug').mockImplementation(() => {});
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { session, adapter } = makeHarness(
+        emptySnapshot,
+        emptyCapabilitySnapshot,
+        {},
+        true,
+      );
+      await session.connect();
+      const canary = 'private-voice-payload-7f4135';
+      adapter.emitToolCall({
+        callId: 'sensitive-call-id',
+        name: 'submit_intent',
+        argumentsJson: JSON.stringify({ intent: canary }),
+      });
+      await flushMicrotasks();
+      const logged = JSON.stringify([
+        ...debugSpy.mock.calls,
+        ...warnSpy.mock.calls,
+      ]);
+      expect(logged).not.toContain(canary);
+      expect(logged).not.toContain('sensitive-call-id');
+    } finally {
+      debugSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
   it('the get_ui_state snapshot carries only structural keys, no vessel contents', async () => {
     const { session, adapter } = makeHarness(populatedSnapshot);
     await session.connect();

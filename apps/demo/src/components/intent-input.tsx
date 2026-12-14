@@ -14,6 +14,8 @@ import { usesBrowserKey } from '../lib/hosted-mode';
 import { isInvalidKeyError } from '../lib/invalid-key-error';
 import { m } from '../lib/maelstrom';
 import { playgroundKeyStore } from '../lib/playground-key-store';
+import { canStartDemoConversation } from '../lib/speech-admission';
+import { speechAdmissionStore } from '../lib/speech-admission';
 import { ActionReceiptLine } from './action-receipt-line';
 import { AssistantResponse } from './assistant-response';
 import { Captions } from './captions';
@@ -44,6 +46,10 @@ export function IntentInput({
   const browserKeyMode = usesBrowserKey();
   const apiKey = useStore(playgroundKeyStore, (state) => state.apiKey);
   const needsKey = browserKeyMode && !apiKey;
+  const speechReserved = useStore(
+    speechAdmissionStore,
+    (state) => state.owner !== null,
+  );
   const [entries, setEntries] = useState<FeedbackEntry[]>([]);
   const outcomes = m.useRequestOutcomes();
   const draftRevision = useRef(0);
@@ -152,9 +158,14 @@ export function IntentInput({
     .join(' · ');
 
   // VoiceOrb owns its own click handler internally (no onClick prop) — a
-  // capture-phase listener on the wrapper intercepts the click before it
-  // reaches the orb's button when no key is on hand yet.
+  // capture-phase admission check runs before VoiceOrb's internal connect click;
+  // it still lets an active orb click disconnect the existing session.
   const handleOrbClickCapture = (e: React.MouseEvent) => {
+    if (!voiceActive && !canStartDemoConversation()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     if (!needsKey) return;
     e.preventDefault();
     e.stopPropagation();
@@ -187,7 +198,16 @@ export function IntentInput({
       </div>
       <form onSubmit={handleSubmit} className="max-w-4xl mx-auto">
         <div className="intent-row flex items-center gap-2">
-          <div onClickCapture={handleOrbClickCapture} className="mr-1 shrink-0">
+          <div
+            onClickCapture={handleOrbClickCapture}
+            aria-disabled={(speechReserved && !voiceActive) || needsKey}
+            title={
+              speechReserved && !voiceActive
+                ? 'Voice is paused during speech synthesis.'
+                : undefined
+            }
+            className={`mr-1 shrink-0 ${speechReserved && !voiceActive ? 'opacity-50' : ''}`}
+          >
             <m.VoiceOrb size={44} className="voice-orb" />
           </div>
           <input

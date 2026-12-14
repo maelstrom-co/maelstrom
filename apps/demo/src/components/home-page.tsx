@@ -22,6 +22,7 @@ import {
   playgroundKeyStore,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
+import { startDemoConversation } from '../lib/speech-admission';
 import { useFlashInstances } from '../lib/use-touched-instances';
 import {
   availableVoiceProviders,
@@ -32,6 +33,7 @@ import { FirstRunHint } from './first-run-hint';
 import { IntentInput } from './intent-input';
 import { KeyDrawer } from './key-drawer';
 import { KeylessDemo } from './keyless-demo';
+import { StandaloneSpeech } from './standalone-speech';
 import { SuggestionChips } from './suggestion-chips';
 import { VesselOptionSync } from './vessel-option-sync';
 import { VoiceProviderSelect } from './voice-provider-select';
@@ -50,6 +52,19 @@ export function HomePage() {
   // session boundary from outside the provider tree — needed when an existing
   // key changes or is cleared.
   const [keyEpoch, setKeyEpoch] = useState(0);
+  const [speechPanelRequest, setSpeechPanelRequest] = useState(false);
+  const elevenLabsSetupReceiptRef = useRef<object | null>(null);
+  const elevenLabsSetupGenerationRef = useRef(0);
+  const saveElevenLabsSetupOpenAIKey = useCallback(
+    (key: string) => {
+      if (playgroundKeyStore.state.apiKey === key) return;
+      setPlaygroundKey(key);
+      if (!browserKeyMode) return;
+      diagnosticCapture.stop();
+      setKeyEpoch((epoch) => epoch + 1);
+    },
+    [browserKeyMode],
+  );
   // Start closed on both server and client to keep hydration deterministic.
   // A browser-owned localhost key is memory-only, so prompt after hydration
   // whenever the local server starts without its own OpenAI key.
@@ -107,13 +122,14 @@ export function HomePage() {
         : DEFAULT_LAYOUT,
     [layoutHostWidth],
   );
+  const connectorApiKey = browserKeyMode ? apiKey : null;
   const connector = useMemo(() => {
-    if (browserKeyMode && !apiKey) return null;
+    if (browserKeyMode && !connectorApiKey) return null;
     return createDemoConnector({
       sessionId,
       getApiKey: () => playgroundKeyStore.state.apiKey,
     });
-  }, [apiKey, browserKeyMode, sessionId]);
+  }, [browserKeyMode, connectorApiKey, sessionId]);
   useEffect(() => {
     if (connector && layoutHostWidth !== null) return;
     const layoutHost = layoutHostRef.current;
@@ -152,6 +168,12 @@ export function HomePage() {
             onResumeIntentHandled={() => setResumeIntent(false)}
             autoStartVoice={autoStartVoice}
             onAutoStartVoiceHandled={() => setAutoStartVoice(false)}
+            onOpenAIApiKeySave={saveElevenLabsSetupOpenAIKey}
+            requestSpeechPanel={speechPanelRequest}
+            onSpeechPanelRequestHandled={() => setSpeechPanelRequest(false)}
+            onSpeechSetupSaved={() => setSpeechPanelRequest(true)}
+            setupReceiptRef={elevenLabsSetupReceiptRef}
+            setupGenerationRef={elevenLabsSetupGenerationRef}
           />
         </m.Provider>
       ) : connector ? null : (
@@ -163,6 +185,9 @@ export function HomePage() {
             setBlockedSubmit(true);
             setDrawerOpen(true);
           }}
+          onSpeechSetupSaved={() => setSpeechPanelRequest(true)}
+          setupReceiptRef={elevenLabsSetupReceiptRef}
+          setupGenerationRef={elevenLabsSetupGenerationRef}
         />
       )}
       <m.Devtools />
@@ -223,6 +248,12 @@ interface DemoAppProps {
   readonly onResumeIntentHandled: () => void;
   readonly autoStartVoice: boolean;
   readonly onAutoStartVoiceHandled: () => void;
+  readonly onOpenAIApiKeySave: (apiKey: string) => void;
+  readonly requestSpeechPanel: boolean;
+  readonly onSpeechPanelRequestHandled: () => void;
+  readonly onSpeechSetupSaved: () => void;
+  readonly setupReceiptRef: { current: object | null };
+  readonly setupGenerationRef: { current: number };
 }
 
 function DemoApp({
@@ -235,21 +266,30 @@ function DemoApp({
   onResumeIntentHandled,
   autoStartVoice,
   onAutoStartVoiceHandled,
+  onOpenAIApiKeySave,
+  requestSpeechPanel,
+  onSpeechPanelRequestHandled,
+  onSpeechSetupSaved,
+  setupReceiptRef,
+  setupGenerationRef,
 }: DemoAppProps) {
   const { isProcessing } = m.useMaelstrom();
   const {
     state: voiceState,
     error: voiceError,
     connect: connectVoice,
+    disconnect: disconnectVoice,
+    switchProvider: switchVoiceProvider,
   } = m.useVoice();
   const thinking = isProcessing || voiceState === 'thinking';
   const browserKeyMode = usesBrowserKey();
   const browserOpenAIVoice = usesBrowserOpenAIVoice();
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
 
   useEffect(() => {
     if (!autoStartVoice) return;
     onAutoStartVoiceHandled();
-    void connectVoice().catch(() => {});
+    startDemoConversation(connectVoice);
   }, [autoStartVoice, connectVoice, onAutoStartVoiceHandled]);
 
   // For browser-key OpenAI voice, a mint failure or a Live exchange the key
@@ -283,7 +323,27 @@ function DemoApp({
         <VoiceProviderSelect
           useVoice={m.useVoice}
           options={availableVoiceProviders()}
-        />
+          compactMenu
+          onSetupRequired={() =>
+            setConversationSetupRequest((request) => request + 1)
+          }
+        >
+          <StandaloneSpeech
+            embedded
+            disconnectConversation={disconnectVoice}
+            onOpenAIApiKeySave={onOpenAIApiKeySave}
+            requestConversationSetup={conversationSetupRequest}
+            requestSpeechPanel={requestSpeechPanel}
+            onSpeechSetupSaved={onSpeechSetupSaved}
+            setupReceiptRef={setupReceiptRef}
+            setupGenerationRef={setupGenerationRef}
+            onSpeechPanelRequestHandled={onSpeechPanelRequestHandled}
+            onSpeechPanelClosed={onSpeechPanelRequestHandled}
+            onConversationSetupSaved={() => {
+              void switchVoiceProvider('elevenlabs').catch(() => {});
+            }}
+          />
+        </VoiceProviderSelect>
         {browserKeyMode && (
           <button
             type="button"

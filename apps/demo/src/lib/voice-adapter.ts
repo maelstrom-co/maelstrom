@@ -1,5 +1,9 @@
 import type { SessionId } from '@maelstrom-co/protocol';
 import type { RealtimeProviderAdapter } from '@maelstrom-co/realtime';
+import {
+  ElevenLabsAdapter,
+  type ElevenLabsAdapterOptions,
+} from '@maelstrom-co/realtime-elevenlabs';
 import { LiveKitAdapter } from '@maelstrom-co/realtime-livekit';
 import { OpenAIAdapter } from '@maelstrom-co/realtime-openai';
 import { OpenAILiveAdapter } from '@maelstrom-co/realtime-openai-live';
@@ -10,6 +14,8 @@ import {
   createLocalDemoGreetingSynthesizer,
   DEMO_OPENAI_VOICE,
 } from './demo-greeting-tts';
+import { isElevenLabsLocalTestingAvailable } from './elevenlabs-local-testing';
+import { getElevenLabsSignedUrl } from './elevenlabs-signed-url';
 import { isHosted, usesBrowserKey } from './hosted-mode';
 import { HOSTED_VAD_MODEL } from './hosted-vad';
 import { createDemoLiveExchange } from './live-exchange';
@@ -19,6 +25,10 @@ import { playgroundKeyStore } from './playground-key-store';
 import { DEFAULT_REALTIME_MODEL } from './realtime-model';
 import { type DemoVoiceProvider, voiceProviderStore } from './voice-provider';
 import { getLivekitToken } from './voice/get-livekit-token';
+
+type ElevenLabsAdapterOverrides = Partial<
+  Omit<ElevenLabsAdapterOptions, 'getSignedUrl' | 'voiceId'>
+> & { readonly request?: typeof fetch };
 
 // Factories only. No network at module load.
 const localSynthesizeGreeting = createLocalDemoGreetingSynthesizer();
@@ -58,8 +68,48 @@ export function prepareBrowserOpenAIVoice(
 export function createAdapter(
   provider: DemoVoiceProvider,
   sessionId: SessionId,
+  elevenLabsOverrides: ElevenLabsAdapterOverrides = {},
 ): RealtimeProviderAdapter {
   const browserKeyMode = usesBrowserKey();
+  if (provider === 'elevenlabs') {
+    if (!isElevenLabsLocalTestingAvailable()) {
+      throw new Error('ElevenLabs is available only for local testing');
+    }
+    const setup = playgroundKeyStore.state;
+    const initialVoiceId = setup.elevenLabsVoiceId ?? 'setup-required';
+    const { request, ...transportOverrides } = elevenLabsOverrides;
+    let connectionSetup = setup;
+    return new ElevenLabsAdapter({
+      ...transportOverrides,
+      get voiceId() {
+        return connectionSetup.elevenLabsVoiceId ?? initialVoiceId;
+      },
+      getSignedUrl: async (signal) => {
+        const currentSetup = playgroundKeyStore.state;
+        if (
+          signal.aborted ||
+          !isElevenLabsLocalTestingAvailable() ||
+          !currentSetup.apiKey ||
+          !currentSetup.elevenLabsApiKey ||
+          !currentSetup.elevenLabsAgentId ||
+          !currentSetup.elevenLabsVoiceId
+        ) {
+          throw new Error('ElevenLabs connection setup failed');
+        }
+        connectionSetup = currentSetup;
+        const signedUrl = await getElevenLabsSignedUrl(
+          currentSetup.elevenLabsApiKey,
+          currentSetup.elevenLabsAgentId,
+          signal,
+          request,
+        );
+        if (signal.aborted || playgroundKeyStore.state !== currentSetup) {
+          throw new Error('ElevenLabs connection setup failed');
+        }
+        return signedUrl;
+      },
+    });
+  }
   if (provider === 'livekit') {
     return new LiveKitAdapter({
       mintToken: (roomName) => getLivekitToken({ data: { roomName } }),

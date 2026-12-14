@@ -4,6 +4,9 @@ const LEGACY_STORAGE_KEY = 'maelstrom-playground-key';
 
 export interface PlaygroundKeyState {
   readonly apiKey: string | null;
+  readonly elevenLabsApiKey: string | null;
+  readonly elevenLabsAgentId: string | null;
+  readonly elevenLabsVoiceId: string | null;
 }
 
 /**
@@ -38,13 +41,58 @@ if (typeof window !== 'undefined') {
 
 export const playgroundKeyStore = new Store<PlaygroundKeyState>({
   apiKey: null,
+  elevenLabsApiKey: null,
+  elevenLabsAgentId: null,
+  elevenLabsVoiceId: null,
 });
 
 export function setPlaygroundKey(apiKey: string): void {
-  playgroundKeyStore.setState(() => ({ apiKey }));
+  playgroundKeyStore.setState((state) =>
+    state.apiKey === apiKey ? state : { ...state, apiKey },
+  );
 }
 
 export function clearPlaygroundKey(): void {
-  playgroundKeyStore.setState(() => ({ apiKey: null }));
+  playgroundKeyStore.setState((state) => ({ ...state, apiKey: null }));
   removeLegacyPersistedKey();
+}
+
+export function setElevenLabsApiKey(elevenLabsApiKey: string): void {
+  playgroundKeyStore.setState((state) =>
+    state.elevenLabsApiKey === elevenLabsApiKey
+      ? state
+      : { ...state, elevenLabsApiKey },
+  );
+}
+
+export function clearElevenLabsApiKey(): void {
+  playgroundKeyStore.setState((state) => ({
+    ...state,
+    elevenLabsApiKey: null,
+    elevenLabsAgentId: null,
+    elevenLabsVoiceId: null,
+  }));
+}
+
+export function clearElevenLabsAgentId(): void {
+  playgroundKeyStore.setState((state) => ({
+    ...state,
+    elevenLabsAgentId: null,
+  }));
+}
+
+export function setElevenLabsAgentId(elevenLabsAgentId: string): void {
+  playgroundKeyStore.setState((state) =>
+    state.elevenLabsAgentId === elevenLabsAgentId
+      ? state
+      : { ...state, elevenLabsAgentId },
+  );
+}
+
+export function setElevenLabsVoiceId(elevenLabsVoiceId: string): void {
+  playgroundKeyStore.setState((state) =>
+    state.elevenLabsVoiceId === elevenLabsVoiceId
+      ? state
+      : { ...state, elevenLabsVoiceId },
+  );
 }

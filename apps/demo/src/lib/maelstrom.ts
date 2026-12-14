@@ -14,7 +14,7 @@ import { demoVoiceOpening } from './demo-voice';
 import { diagnosticCapture } from './diagnostic-capture';
 import { orchestrationLegibility } from './orchestration-legibility';
 import { createAdapter, prepareBrowserOpenAIVoice } from './voice-adapter';
-import { DEMO_VOICE_PROVIDERS, voiceProviderStore } from './voice-provider';
+import { availableVoiceProviders, voiceProviderStore } from './voice-provider';
 
 export { DEMO_GREETING, DEMO_OPENAI_VOICE, prepareBrowserOpenAIVoice };
 
@@ -35,7 +35,7 @@ export const m = createMaelstrom({
 })
   .with(
     maelstromRealtime({
-      providers: DEMO_VOICE_PROVIDERS,
+      providers: availableVoiceProviders(),
       initialProvider: () => voiceProviderStore.state.provider,
       createAdapter: ({ provider, sessionId }) =>
         createAdapter(provider, sessionId),
