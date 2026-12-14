@@ -14,10 +14,40 @@ const originalStorage = Object.getOwnPropertyDescriptor(
   globalThis,
   'localStorage',
 );
+const originalNavigator = Object.getOwnPropertyDescriptor(
+  globalThis,
+  'navigator',
+);
 const storage = new Map<string, string>();
+
+function createLockManager() {
+  let tail = Promise.resolve();
+  return {
+    request<T>(
+      _name: string,
+      options: { signal?: AbortSignal },
+      callback: () => Promise<T> | T,
+    ): Promise<T> {
+      const result = tail.then(() => {
+        if (options.signal?.aborted)
+          throw new DOMException('Aborted', 'AbortError');
+        return callback();
+      });
+      tail = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
+    },
+  };
+}
 
 beforeEach(() => {
   storage.clear();
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { locks: createLockManager() },
+  });
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
     value: {
@@ -30,6 +60,9 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  if (originalNavigator)
+    Object.defineProperty(globalThis, 'navigator', originalNavigator);
+  else Reflect.deleteProperty(globalThis, 'navigator');
   if (originalStorage) {
     Object.defineProperty(globalThis, 'localStorage', originalStorage);
   } else {
@@ -896,6 +929,284 @@ describe('setupElevenLabsAgent', () => {
     expect(requests.filter(({ method }) => method === 'POST')).toHaveLength(8);
   });
 
+  it('serializes independent module contexts across a delayed empty discovery', async () => {
+    const importContext = new Function(
+      'specifier',
+      'return import(specifier)',
+    ) as (
+      specifier: string,
+    ) => Promise<typeof import('./setup-elevenlabs-agent.js')>;
+    const first = await importContext(
+      new URL('./setup-elevenlabs-agent.js?context=first', import.meta.url)
+        .href,
+    );
+    const second = await importContext(
+      new URL('./setup-elevenlabs-agent.js?context=second', import.meta.url)
+        .href,
+    );
+    const apiKey = 'key-cross-context-lock';
+    const voiceId = 'voice-cross-context-lock';
+    const agentId = 'agent-cross-context-lock';
+    const toolIds: string[] = [];
+    let attemptId = FIXTURE_ATTEMPT_ID;
+    let toolIndex = 0;
+    let posts = 0;
+    const delayedDiscovery = deferred<Response>();
+    let signalDiscovery!: () => void;
+    const discoveryStarted = new Promise<void>((resolve) => {
+      signalDiscovery = resolve;
+    });
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      if (init?.method === 'GET' && url.includes('/agents?')) {
+        if (posts === 0) {
+          signalDiscovery();
+          return delayedDiscovery.promise;
+        }
+        return Response.json({
+          agents: [{ agent_id: agentId, tags: setupTags(voiceId, attemptId) }],
+          has_more: false,
+          next_cursor: null,
+        });
+      }
+      if (init?.method === 'GET' && url.endsWith(`/agents/${agentId}`))
+        return Response.json(agentDetail(agentId, voiceId, toolIds, attemptId));
+      if (init?.method === 'GET') {
+        const index = toolIds.findIndex((id) => url.endsWith(`/tools/${id}`));
+        if (index >= 0)
+          return Response.json(toolDetail(toolIds[index]!, index));
+      }
+      if (init?.method === 'POST' && url.endsWith('/tools')) {
+        posts++;
+        const id = `cross-tool-${toolIndex++}`;
+        toolIds.push(id);
+        return Response.json({ id });
+      }
+      if (init?.method === 'POST' && url.endsWith('/agents/create')) {
+        posts++;
+        const body = JSON.parse(String(init.body));
+        attemptId = String(body.tags.at(-1)).slice(
+          'maelstrom:attempt:v1:'.length,
+        );
+        return Response.json({ agent_id: agentId });
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    const firstSetup = first.setupElevenLabsAgent({ apiKey, voiceId });
+    await discoveryStarted;
+    const secondSetup = second.setupElevenLabsAgent({ apiKey, voiceId });
+    await Promise.resolve();
+    expect(posts).toBe(0);
+    delayedDiscovery.resolve(
+      Response.json({ agents: [], has_more: false, next_cursor: null }),
+    );
+    const [firstResult, secondResult] = await Promise.all([
+      firstSetup,
+      secondSetup,
+    ]);
+    expect(firstResult.agentId).toBe(agentId);
+    expect(secondResult.agentId).toBe(agentId);
+    expect(posts).toBe(4);
+  });
+
+  it('clears creation uncertainty only after the exact pending attempt is fully verified', async () => {
+    const apiKey = 'key-exact-attempt-recovery';
+    const voiceId = 'voice-exact-attempt-recovery';
+    const attemptToolIds = [
+      'exact-recovery-1',
+      'exact-recovery-2',
+      'exact-recovery-3',
+    ];
+    let initialPosts = 0;
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'GET')
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'POST' && String(_input).endsWith('/tools')) {
+        if (++initialPosts === 1)
+          return Response.json({ id: attemptToolIds[0] });
+        throw new TypeError('lost tool response');
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    await expect(
+      setupElevenLabsAgent({ apiKey, voiceId }),
+    ).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    const pendingAttempt = storage.get(
+      'maelstrom-realtime-elevenlabs-setup-pending',
+    );
+    expect(pendingAttempt).toBeDefined();
+    const matchingAgentId = 'agent-exact-attempt-recovery';
+    const matchingTools = attemptToolIds.map((id) => id);
+    let otherVoicePosts = 0;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      if (init?.method === 'GET' && url.includes('/agents?'))
+        return Response.json({
+          agents: [
+            {
+              agent_id: matchingAgentId,
+              tags: setupTags(voiceId, pendingAttempt),
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'GET' && url.endsWith(`/agents/${matchingAgentId}`))
+        return Response.json(
+          agentDetail(matchingAgentId, voiceId, matchingTools, pendingAttempt),
+        );
+      if (init?.method === 'GET') {
+        const index = matchingTools.findIndex((id) =>
+          url.endsWith(`/tools/${id}`),
+        );
+        if (index >= 0)
+          return Response.json(toolDetail(matchingTools[index]!, index));
+      }
+      if (init?.method === 'POST' && url.endsWith('/tools')) {
+        otherVoicePosts++;
+        if (otherVoicePosts === 1)
+          return Response.json({ id: 'other-voice-tool-1' });
+        throw new TypeError('stop after proving the gate was cleared');
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    const recovered = await setupElevenLabsAgent({ apiKey, voiceId });
+    expect(recovered).toEqual({ agentId: matchingAgentId });
+    expect(storage.has('maelstrom-realtime-elevenlabs-setup-pending')).toBe(
+      false,
+    );
+    await expect(
+      setupElevenLabsAgent({ apiKey, voiceId: 'voice-other-after-recovery' }),
+    ).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    expect(otherVoicePosts).toBe(2);
+  });
+
+  it('clears only a definitive first-tool permission denial marker', async () => {
+    const apiKey = 'key-first-tool-denied';
+    const voiceId = 'voice-first-tool-denied';
+    const deny = true;
+    let posts = 0;
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'GET')
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'POST' && String(_input).endsWith('/tools')) {
+        posts++;
+        return deny
+          ? Response.json({}, { status: 403 })
+          : Response.json({ id: `tool-${posts}` });
+      }
+      throw new TypeError('unexpected request');
+    }) as typeof fetch;
+    await expect(
+      setupElevenLabsAgent({ apiKey, voiceId }),
+    ).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+    expect(storage.has('maelstrom-realtime-elevenlabs-setup-pending')).toBe(
+      false,
+    );
+    expect(posts).toBe(1);
+  });
+
+  it('keeps the marker when a later tool write is denied', async () => {
+    const apiKey = 'key-later-tool-denied';
+    const voiceId = 'voice-later-tool-denied';
+    let posts = 0;
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'GET')
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'POST' && String(_input).endsWith('/tools')) {
+        posts++;
+        return posts === 1
+          ? Response.json({ id: 'tool-created-first' })
+          : Response.json({}, { status: 403 });
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    await expect(
+      setupElevenLabsAgent({ apiKey, voiceId }),
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(posts).toBe(2);
+    expect(storage.has('maelstrom-realtime-elevenlabs-setup-pending')).toBe(
+      true,
+    );
+  });
+
+  it('preserves unknown setup outcome when an admitted tool POST is aborted', async () => {
+    const apiKey = 'key-aborted-tool-post';
+    const voiceId = 'voice-aborted-tool-post';
+    const controller = new AbortController();
+    const postStarted = deferred<void>();
+    let posts = 0;
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'GET')
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'POST' && String(_input).endsWith('/tools')) {
+        posts++;
+        postStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener(
+            'abort',
+            () => reject(new TypeError('aborted')),
+            { once: true },
+          );
+        });
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    const setup = setupElevenLabsAgent({
+      apiKey,
+      voiceId,
+      signal: controller.signal,
+    });
+    await postStarted.promise;
+    controller.abort();
+    await expect(setup).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    expect(posts).toBe(1);
+    expect(storage.has('maelstrom-realtime-elevenlabs-setup-pending')).toBe(
+      true,
+    );
+    storage.delete('maelstrom-realtime-elevenlabs-setup-pending');
+    await expect(
+      setupElevenLabsAgent({ apiKey, voiceId }),
+    ).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    expect(posts).toBe(1);
+  });
+
   it('does not retry or replay after a partial or unknown create', async () => {
     const calls: { url: string; method: string }[] = [];
     globalThis.fetch = (async (
@@ -1277,6 +1588,86 @@ describe('cleanupElevenLabsAgent', () => {
     }
   });
 
+  it('refuses mutations without Web Locks but permits verified read-only reuse', async () => {
+    const apiKey = 'key-without-locks';
+    const voiceId = 'voice-without-locks';
+    let posts = 0;
+    const toolIds = ['without-lock-1', 'without-lock-2', 'without-lock-3'];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      if (init?.method === 'POST') {
+        posts++;
+        return Response.json({});
+      }
+      if (url.includes('/agents?'))
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (url.endsWith('/agents/read-only-agent'))
+        return Response.json(
+          agentDetail('read-only-agent', voiceId, toolIds, FIXTURE_ATTEMPT_ID),
+        );
+      const index = toolIds.findIndex((id) => url.endsWith(`/tools/${id}`));
+      if (index >= 0) return Response.json(toolDetail(toolIds[index]!, index));
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    await expect(
+      setupElevenLabsAgent({ apiKey, voiceId }),
+    ).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+    expect(posts).toBe(0);
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/agents?'))
+        return Response.json({
+          agents: [{ agent_id: 'read-only-agent', tags: setupTags(voiceId) }],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (url.endsWith('/agents/read-only-agent'))
+        return Response.json(
+          agentDetail('read-only-agent', voiceId, toolIds, FIXTURE_ATTEMPT_ID),
+        );
+      const index = toolIds.findIndex((id) => url.endsWith(`/tools/${id}`));
+      if (index >= 0) return Response.json(toolDetail(toolIds[index]!, index));
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    await expect(setupElevenLabsAgent({ apiKey, voiceId })).resolves.toEqual({
+      agentId: 'read-only-agent',
+    });
+    expect(posts).toBe(0);
+  });
+
+  it('does not attempt cleanup mutation when Web Locks are unavailable', async () => {
+    const apiKey = 'key-cleanup-without-locks';
+    const voiceId = 'voice-cleanup-without-locks';
+    const agentId = 'agent-cleanup-without-locks';
+    const toolIds = [
+      'cleanup-without-lock-1',
+      'cleanup-without-lock-2',
+      'cleanup-without-lock-3',
+    ];
+    const lifecycle = makeAgentLifecycle(agentId, voiceId, toolIds);
+    globalThis.fetch = lifecycle.fetch;
+    const setup = await setupElevenLabsAgent({ apiKey, voiceId });
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {},
+    });
+    await expect(
+      cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! }),
+    ).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+    expect(lifecycle.deleteCount()).toBe(0);
+  });
+
   it('requires a receipt issued by this runtime', async () => {
     let called = false;
     globalThis.fetch = (async () => {
@@ -1291,6 +1682,207 @@ describe('cleanupElevenLabsAgent', () => {
       }),
     ).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONFIGURATION' });
     expect(called).toBe(false);
+  });
+
+  it('rechecks the agent after tool verification and refuses an intervening edit', async () => {
+    const apiKey = 'key-cleanup-final-read';
+    const voiceId = 'voice-cleanup-final-read';
+    const agentId = 'agent-cleanup-final-read';
+    const toolIds = ['final-read-1', 'final-read-2', 'final-read-3'];
+    let attemptId = FIXTURE_ATTEMPT_ID;
+    let agentReads = 0;
+    let toolPosts = 0;
+    let deleteCount = 0;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      if (init?.method === 'GET' && url.includes('/agents?'))
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'GET' && url.endsWith(`/agents/${agentId}`)) {
+        const detail = agentDetail(agentId, voiceId, toolIds, attemptId);
+        if (++agentReads === 3)
+          detail.conversation_config.agent.first_message = 'dashboard edit';
+        return Response.json(detail);
+      }
+      if (init?.method === 'GET') {
+        const index = toolIds.findIndex((id) => url.endsWith(`/tools/${id}`));
+        if (index >= 0)
+          return Response.json(toolDetail(toolIds[index]!, index));
+      }
+      if (init?.method === 'POST') {
+        if (url.endsWith('/tools'))
+          return Response.json({ id: toolIds[toolPosts++] });
+        const body = JSON.parse(String(init.body));
+        attemptId = String(body.tags.at(-1)).slice(
+          'maelstrom:attempt:v1:'.length,
+        );
+        return Response.json({ agent_id: agentId });
+      }
+      if (init?.method === 'DELETE') deleteCount++;
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    const setup = await setupElevenLabsAgent({ apiKey, voiceId });
+    await expect(
+      cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! }),
+    ).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONFIGURATION' });
+    expect(agentReads).toBe(3);
+    expect(deleteCount).toBe(0);
+  });
+
+  it('preserves ambiguous DELETE outcome when an admitted delete is aborted and consumes its receipt', async () => {
+    const apiKey = 'key-aborted-delete';
+    const voiceId = 'voice-aborted-delete';
+    const agentId = 'agent-aborted-delete';
+    const toolIds = [
+      'aborted-delete-1',
+      'aborted-delete-2',
+      'aborted-delete-3',
+    ];
+    const lifecycle = makeAgentLifecycle(agentId, voiceId, toolIds);
+    globalThis.fetch = lifecycle.fetch;
+    const setup = await setupElevenLabsAgent({ apiKey, voiceId });
+    const controller = new AbortController();
+    const deleteStarted = deferred<void>();
+    let deleteRequests = 0;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'DELETE') {
+        deleteRequests++;
+        deleteStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener(
+            'abort',
+            () => reject(new TypeError('aborted')),
+            { once: true },
+          );
+        });
+      }
+      return lifecycle.fetch(input, init);
+    }) as typeof fetch;
+    const cleanup = cleanupElevenLabsAgent({
+      apiKey,
+      agentId,
+      receipt: setup.receipt!,
+      signal: controller.signal,
+    });
+    await deleteStarted.promise;
+    controller.abort();
+    await expect(cleanup).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    await expect(
+      cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! }),
+    ).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONFIGURATION' });
+    expect(deleteRequests).toBe(1);
+  });
+
+  it('retains a receipt after DELETE permission denial and revalidates on retry', async () => {
+    const apiKey = 'key-cleanup-denied-retry';
+    const voiceId = 'voice-cleanup-denied-retry';
+    const agentId = 'agent-cleanup-denied-retry';
+    const toolIds = ['denied-retry-1', 'denied-retry-2', 'denied-retry-3'];
+    const lifecycle = makeAgentLifecycle(agentId, voiceId, toolIds);
+    const original = globalThis.fetch;
+    globalThis.fetch = lifecycle.fetch;
+    const setup = await setupElevenLabsAgent({ apiKey, voiceId });
+    let deny = true;
+    let reads = 0;
+    let deletes = 0;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'DELETE') {
+        deletes++;
+        return deny
+          ? Response.json({}, { status: 403 })
+          : new Response(null, { status: 204 });
+      }
+      reads++;
+      return lifecycle.fetch(input, init);
+    }) as typeof fetch;
+    try {
+      await expect(
+        cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! }),
+      ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      const readsAfterDenial = reads;
+      deny = false;
+      await cleanupElevenLabsAgent({
+        apiKey,
+        agentId,
+        receipt: setup.receipt!,
+      });
+      expect(reads).toBeGreaterThan(readsAfterDenial);
+      expect(deletes).toBe(2);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('settles canceled cleanup waits without consuming the receipt or canceling setup', async () => {
+    const apiKey = 'key-cancel-cleanup-wait';
+    const voiceId = 'voice-cancel-cleanup-wait';
+    const agentId = 'agent-cancel-cleanup-wait';
+    const toolIds = ['cancel-wait-1', 'cancel-wait-2', 'cancel-wait-3'];
+    const lifecycle = makeAgentLifecycle(agentId, voiceId, toolIds);
+    globalThis.fetch = lifecycle.fetch;
+    const setup = await setupElevenLabsAgent({ apiKey, voiceId });
+    const attemptId = lifecycle.attemptId();
+    const deferredList = deferred<Response>();
+    let markListStarted!: () => void;
+    const listStarted = new Promise<void>((resolve) => {
+      markListStarted = resolve;
+    });
+    let deleteCount = 0;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      if (init?.method === 'GET' && url.includes('/agents?')) {
+        markListStarted();
+        return deferredList.promise;
+      }
+      if (init?.method === 'GET' && url.endsWith(`/agents/${agentId}`))
+        return Response.json(agentDetail(agentId, voiceId, toolIds, attemptId));
+      if (init?.method === 'GET') {
+        const index = toolIds.findIndex((id) => url.endsWith(`/tools/${id}`));
+        if (index >= 0)
+          return Response.json(toolDetail(toolIds[index]!, index));
+      }
+      if (init?.method === 'DELETE') {
+        deleteCount++;
+        return new Response(null, { status: 204 });
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    const revalidation = setupElevenLabsAgent({ apiKey, voiceId });
+    await listStarted;
+    const controller = new AbortController();
+    const cleanup = cleanupElevenLabsAgent({
+      apiKey,
+      agentId,
+      receipt: setup.receipt!,
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(cleanup).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+    deferredList.resolve(
+      Response.json({
+        agents: [{ agent_id: agentId, tags: setupTags(voiceId, attemptId) }],
+        has_more: false,
+        next_cursor: null,
+      }),
+    );
+    await revalidation;
+    await cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! });
+    expect(deleteCount).toBe(1);
   });
 
   it('refuses deletion when the issued agent configuration has drifted', async () => {
