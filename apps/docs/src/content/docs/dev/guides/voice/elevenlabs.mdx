@@ -1,0 +1,57 @@
+---
+title: ElevenLabs Conversations
+description: Set up an ElevenLabs agent with Maelstrom's client tools and connect it to the shared voice session.
+---
+
+ElevenLabs handles speech; Maelstrom's Engine still plans UI changes from the client-owned Chart snapshot. `setupElevenLabsAgent` provisions everything the Maelstrom conversation needs on an ElevenLabs agent. **You do not need to configure an agent or its tools manually.**
+
+## Set up an agent
+
+Pass a visitor-owned ElevenLabs API key and a voice ID to create or safely reuse a dedicated agent:
+
+```ts
+import { setupElevenLabsAgent } from '@maelstrom-co/realtime-elevenlabs';
+
+const { agentId, receipt } = await setupElevenLabsAgent({ apiKey, voiceId });
+```
+
+That gives you an authenticated agent with the Maelstrom prompt, your selected voice, and all three client tools already configured.
+
+You can make it your own in ElevenLabs. For example, adjust [turn eagerness](https://elevenlabs.io/docs/eleven-agents/customization/conversation-flow#turn-eagerness) to control how long the agent waits before replying, or add a [pronunciation dictionary](https://elevenlabs.io/docs/eleven-agents/customization/voice/pronunciation-dictionary) for product names. Keep the three Maelstrom tools intact. Changes to the agent's verified configuration can prevent managed reuse or cleanup. At connection time, [session overrides](https://elevenlabs.io/docs/eleven-agents/customization/personalization/overrides#enable-overrides) supply the Maelstrom prompt and selected voice.
+
+The three tools run in the browser:
+
+- `submit_intent` sends the user's request to the Engine.
+- `get_ui_state` reads the current layout.
+- `get_capabilities` lists available views, Actions, and parameter values.
+
+Your ElevenLabs key needs permission to read and create agents and tools. Maelstrom verifies ownership and configuration before reusing a matching agent.
+
+## Connect it to Maelstrom
+
+Use the returned `agentId` to request a fresh signed URL each time the adapter connects:
+
+```ts
+import { ElevenLabsAdapter } from '@maelstrom-co/realtime-elevenlabs';
+
+const adapter = new ElevenLabsAdapter({
+  getSignedUrl: (signal) => getFreshSignedUrl({ agentId, signal }),
+  voiceId,
+});
+```
+
+`getFreshSignedUrl` is application code, not a Maelstrom API. Do not cache signed URLs. Keep an application-owned ElevenLabs API key on your server; the browser adapter needs only the signed URL callback and voice ID. If you use a visitor-owned key, keep it in memory and send it directly to ElevenLabs rather than bundling an application credential. See the [React voice API reference](/reference/react-realtime/readme/) for attaching the adapter to a voice session.
+
+## Try it in the local demo
+
+Open **Voice → ElevenLabs Agents (local testing)**. Enter your OpenAI planning key, ElevenLabs API key, and voice ID. Choose **Save** to set up the agent, then click the orb to start talking. Saving alone doesn't activate the microphone.
+
+The local demo sends the ElevenLabs key directly to ElevenLabs. In browser-key mode, it sends the OpenAI key to Maelstrom's Engine for planning. Neither key is saved to browser storage. This setup flow is disabled in the hosted Playground.
+
+The demo also offers ElevenLabs standalone text-to-speech. That is a separate speech feature: it does not create an agent, use Maelstrom's tools, or send intent to the Engine.
+
+## Cleanup
+
+A successful setup result may include an in-memory `receipt` when this runtime created the agent. Import `cleanupElevenLabsAgent` from `@maelstrom-co/realtime-elevenlabs` and pass it that receipt, the same key, and `agentId` to delete the unchanged agent. Cleanup is available only with that receipt; an agent safely discovered from the account does not return one. Cleanup deletes the agent but retains its tools. If you edit the agent's verified setup configuration, cleanup fails closed rather than deleting the changed agent.
+
+For other provider choices, see the [voice overview](/guides/voice/overview/), [OpenAI Realtime](/guides/voice/openai-realtime/), and [LiveKit cascade](/guides/voice/livekit-cascade/) guides.

@@ -81,6 +81,8 @@ const [realtimeLivekitAgentTypeDoc, realtimeLivekitAgentTypeDocSidebarGroup] =
   createStarlightTypeDocPlugin();
 const [realtimeVadTypeDoc, realtimeVadTypeDocSidebarGroup] =
   createStarlightTypeDocPlugin();
+const [speechElevenLabsTypeDoc, speechElevenLabsTypeDocSidebarGroup] =
+  createStarlightTypeDocPlugin();
 
 // Git discovery makes TypeDoc's {path} repository-relative. `basePath` remains
 // the workspace root for displayed paths and relative documentation assets.
@@ -240,6 +242,7 @@ const generatedApiReference: SidebarItem[] = [
       realtimeLivekitServerTypeDocSidebarGroup,
       realtimeLivekitAgentTypeDocSidebarGroup,
       realtimeVadTypeDocSidebarGroup,
+      speechElevenLabsTypeDocSidebarGroup,
     ],
   },
 ];
@@ -345,6 +348,7 @@ function docsSidebar(apiReference: SidebarItem[]): SidebarItem[] {
           items: [
             { slug: 'guides/voice/overview' },
             { slug: 'guides/voice/openai-realtime' },
+            { slug: 'guides/voice/elevenlabs' },
             { slug: 'guides/voice/live-opening-recovery' },
             { slug: 'guides/voice/livekit-cascade' },
           ],
@@ -764,6 +768,16 @@ export default defineConfig({
           tsconfig: '../../packages/realtime-vad/tsconfig.lib.json',
           output: 'dev/reference/realtime-vad',
           sidebar: { label: '@maelstrom-co/realtime-vad', collapsed: true },
+          typeDoc: multiEntryTypeDocOptions,
+        }),
+        speechElevenLabsTypeDoc({
+          entryPoints: ['../../packages/speech-elevenlabs/src/index.ts'],
+          tsconfig: '../../packages/speech-elevenlabs/tsconfig.lib.json',
+          output: 'dev/reference/speech-elevenlabs',
+          sidebar: {
+            label: '@maelstrom-co/speech-elevenlabs',
+            collapsed: true,
+          },
           typeDoc: multiEntryTypeDocOptions,
         }),
       ],
