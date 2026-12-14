@@ -851,6 +851,113 @@ describe('setupElevenLabsAgent', () => {
     expect(writes).toHaveLength(2);
   });
 
+  it('bounds discovery response-body reads and performs no mutation on timeout', async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    let expireDeadline!: () => void;
+    let markBodyRead!: () => void;
+    const bodyRead = new Promise<void>((resolve) => {
+      markBodyRead = resolve;
+    });
+    const posts: string[] = [];
+    globalThis.setTimeout = ((
+      callback: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 15_000 && typeof callback === 'function') {
+        expireDeadline = () => callback(...args);
+        return 0 as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    }) as typeof setTimeout;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'POST') posts.push(String(input));
+      markBodyRead();
+      return {
+        ok: true,
+        json: () =>
+          new Promise((_, reject) => {
+            const signal = init?.signal;
+            const rejectAborted = () =>
+              reject(new DOMException('Aborted', 'AbortError'));
+            if (signal?.aborted) rejectAborted();
+            else
+              signal?.addEventListener('abort', rejectAborted, { once: true });
+          }),
+      } as Response;
+    }) as typeof fetch;
+    try {
+      const setup = setupElevenLabsAgent({
+        apiKey: 'key-body-timeout',
+        voiceId: 'voice-body-timeout',
+      });
+      await bodyRead;
+      expireDeadline();
+      await expect(setup).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+      expect(posts).toEqual([]);
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+    }
+  });
+
+  it('cancels only the joining setup caller wait', async () => {
+    const apiKey = 'key-cancel-joiner';
+    const voiceId = 'voice-cancel-joiner';
+    const lifecycle = makeAgentLifecycle('agent-cancel-joiner', voiceId, [
+      'cancel-joiner-tool-1',
+      'cancel-joiner-tool-2',
+      'cancel-joiner-tool-3',
+    ]);
+    const listResponse = deferred<Response>();
+    let markListStarted!: () => void;
+    const listStarted = new Promise<void>((resolve) => {
+      markListStarted = resolve;
+    });
+    let delayed = true;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (
+        delayed &&
+        init?.method === 'GET' &&
+        String(input).includes('/agents?')
+      ) {
+        delayed = false;
+        markListStarted();
+        return listResponse.promise;
+      }
+      return lifecycle.fetch(input, init);
+    }) as typeof fetch;
+
+    const owner = setupElevenLabsAgent({ apiKey, voiceId });
+    await listStarted;
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    await expect(
+      setupElevenLabsAgent({ apiKey, voiceId, signal: alreadyAborted.signal }),
+    ).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+
+    const joiner = new AbortController();
+    const joined = setupElevenLabsAgent({
+      apiKey,
+      voiceId,
+      signal: joiner.signal,
+    });
+    joiner.abort();
+    await expect(joined).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+
+    listResponse.resolve(
+      Response.json({ agents: [], has_more: false, next_cursor: null }),
+    );
+    const result = await owner;
+    expect(result.agentId).toBe('agent-cancel-joiner');
+    expect(result.receipt).toBeDefined();
+  });
+
   it('single-flights concurrent identical setup and isolates different credentials', async () => {
     const requests: { url: string; method: string }[] = [];
     const toolDetails = new Map<string, number>();
@@ -1273,6 +1380,7 @@ describe('cleanupElevenLabsAgent', () => {
     let deleted = false;
     let listReads = 0;
     let deleteCount = 0;
+    let replacementPosts = 0;
     globalThis.fetch = (async (
       input: RequestInfo | URL,
       init?: RequestInit,
@@ -1304,8 +1412,10 @@ describe('cleanupElevenLabsAgent', () => {
         deleted = true;
         return new Response(null, { status: 204 });
       }
-      if (init?.method === 'POST')
+      if (init?.method === 'POST') {
+        replacementPosts++;
         throw new TypeError('unexpected replacement create');
+      }
       throw new Error('Unexpected request');
     }) as typeof fetch;
     try {
@@ -1316,10 +1426,16 @@ describe('cleanupElevenLabsAgent', () => {
         agentId,
         receipt: setup.receipt!,
       });
+      const cancelledCleanupWaiter = new AbortController();
       const secondCleanup = cleanupElevenLabsAgent({
         apiKey,
         agentId,
         receipt: setup.receipt!,
+        signal: cancelledCleanupWaiter.signal,
+      });
+      cancelledCleanupWaiter.abort();
+      await expect(secondCleanup).rejects.toMatchObject({
+        code: 'REQUEST_FAILED',
       });
       expect(deleteCount).toBe(0);
       releaseSecondTool(Response.json(toolDetail(toolIds[1]!, 1)));
@@ -1327,7 +1443,7 @@ describe('cleanupElevenLabsAgent', () => {
         agentId,
         receipt: setup.receipt,
       });
-      await Promise.all([firstCleanup, secondCleanup]);
+      await firstCleanup;
       expect(deleteCount).toBe(1);
       const listReadsAfterDelete = listReads;
       await expect(
@@ -1336,6 +1452,7 @@ describe('cleanupElevenLabsAgent', () => {
         code: 'UNKNOWN_OUTCOME',
       });
       expect(listReads).toBeGreaterThan(listReadsAfterDelete);
+      expect(replacementPosts).toBe(1);
       expect(deleteCount).toBe(1);
     } finally {
       globalThis.fetch = original;
