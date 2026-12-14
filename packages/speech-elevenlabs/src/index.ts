@@ -158,6 +158,7 @@ export async function synthesizeSpeech(
   if (state === 'active') {
     let run: Promise<void>;
     const emit = (frame: SpeechFrame) => {
+      if (state === 'canceled') return;
       if (state !== 'active' || terminalFrame) {
         const error = new Error('Invalid speech frame after terminal');
         fail(error);

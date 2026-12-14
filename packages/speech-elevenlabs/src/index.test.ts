@@ -201,6 +201,33 @@ describe('synthesizeSpeech public contract', () => {
     await expect(reader.read()).rejects.toThrow('sync partial');
   });
 
+  it('ignores host frames after reader cancellation while allowing host completion', async () => {
+    let emitFrame!: (frame: SpeechFrame) => void;
+    let releaseHost!: () => void;
+    const hostBarrier = new Promise<void>((resolve) => {
+      releaseHost = resolve;
+    });
+    let markHostComplete!: () => void;
+    const hostCompletion = new Promise<void>((resolve) => {
+      markHostComplete = resolve;
+    });
+    const stream = await synthesizeSpeech(
+      options(async (emit) => {
+        emitFrame = emit;
+        emit({ type: 'audio', audio: new Uint8Array([3]) });
+        await hostBarrier;
+        markHostComplete();
+      }),
+    );
+    const reader = stream.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([3]));
+    await reader.cancel();
+
+    expect(() => emitFrame({ type: 'completed' })).not.toThrow();
+    releaseHost();
+    await hostCompletion;
+  });
+
   it('does not close a consumer-canceled stream when transport settles later', async () => {
     let finish!: () => void;
     const delayed = new Promise<void>((resolve) => {

@@ -519,7 +519,15 @@ describe('RealtimeSession agent message submission', () => {
           args.includes('submit_intent: sendAgentMessage rejected'),
         ),
       ).toBe(true);
-      expect(JSON.stringify(warn.mock.calls)).not.toContain(rejection.message);
+      const warningArguments = warn.mock.calls.flat();
+      expect(warningArguments).not.toContain(rejection);
+      expect(
+        warningArguments
+          .filter(
+            (argument): argument is string => typeof argument === 'string',
+          )
+          .join('\n'),
+      ).not.toContain(rejection.message);
     } finally {
       warn.mockRestore();
     }
