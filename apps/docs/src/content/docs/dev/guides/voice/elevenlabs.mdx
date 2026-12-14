@@ -48,7 +48,7 @@ Open **Voice → ElevenLabs Agents (local testing)**. Enter your OpenAI planning
 
 The local demo sends the ElevenLabs key directly to ElevenLabs. In browser-key mode, it sends the OpenAI key to Maelstrom's Engine for planning. Neither key is saved to browser storage. This setup flow is disabled in the hosted Playground.
 
-The demo also offers ElevenLabs standalone text-to-speech. That is a separate speech feature: it does not create an agent, use Maelstrom's tools, or send intent to the Engine.
+The demo also offers ElevenLabs standalone text-to-speech, which is separate from conversations: speaking text does not use Maelstrom's tools or send intent to the Engine. However, the demo still requires an agent for this feature. If you do not already have one, saving the setup runs `setupElevenLabsAgent` to create or reuse an agent and configure its tools. Those provider resources can persist in your account and may incur charges.
 
 ## Cleanup
 
