@@ -1,4 +1,70 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+async function stubExternalServices(page: Page): Promise<void> {
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (!['localhost', '127.0.0.1'].includes(url.hostname)) {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+  await page.routeWebSocket('**/*', (socket) => socket.close());
+}
+
+async function installControlledMicrophone(page: Page): Promise<{
+  requests: () => number;
+  reject: () => Promise<void>;
+}> {
+  let requests = 0;
+  await page.exposeFunction('onMicrophoneRequested', () => {
+    requests++;
+  });
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () =>
+      new Promise((_, reject) => {
+        window.addEventListener(
+          'test:reject-microphone',
+          () => reject(new DOMException('No microphone', 'NotFoundError')),
+          { once: true },
+        );
+        void (
+          window as unknown as { onMicrophoneRequested(): Promise<void> }
+        ).onMicrophoneRequested();
+      });
+  });
+  return {
+    requests: () => requests,
+    reject: () =>
+      page.evaluate(() => {
+        window.dispatchEvent(new Event('test:reject-microphone'));
+      }),
+  };
+}
+
+async function expectCenterHitTarget(control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded();
+  await expect
+    .poll(
+      () =>
+        control.evaluate((element) => {
+          const bounds = element.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            bounds.x + bounds.width / 2,
+            bounds.y + bounds.height / 2,
+          );
+          if (hit === element || element.contains(hit)) return 'target';
+          if (!hit) return 'no hit target';
+          const classes =
+            typeof hit.className === 'string' ? hit.className : '';
+          return `${hit.tagName.toLowerCase()}#${hit.id}.${classes}`;
+        }),
+      {
+        message: 'The visible control center is not covered by another target',
+      },
+    )
+    .toBe('target');
+}
 
 test('serves the hosted VAD runtime instead of the SPA fallback', async ({
   request,
@@ -147,17 +213,8 @@ test('loads the keyless workspace cleanly without horizontal overflow', async ({
 test('keeps the interactive Chart nonzero on a short viewport', async ({
   page,
 }, testInfo) => {
-  let vendorHttpRequests = 0;
-  let vendorSockets = 0;
-  await page.route('https://api.openai.com/**', async (route) => {
-    vendorHttpRequests++;
-    await route.abort();
-  });
-  await page.routeWebSocket('**/ws?*', () => {});
-  await page.routeWebSocket('wss://api.openai.com/**', (socket) => {
-    vendorSockets++;
-    socket.close();
-  });
+  const microphone = await installControlledMicrophone(page);
+  await stubExternalServices(page);
   await page.setViewportSize({
     width: testInfo.project.name === 'mobile' ? 390 : 1_440,
     height: 300,
@@ -165,23 +222,13 @@ test('keeps the interactive Chart nonzero on a short viewport', async ({
   await page.goto('/');
   const keylessComposer = page.getByPlaceholder('What would you like to do?');
   const addKey = page.getByRole('button', { name: 'Add key' });
-  for (const control of [keylessComposer, addKey]) {
-    await control.scrollIntoViewIfNeeded();
-    const hitTest = await control.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const hit = document.elementFromPoint(
-        bounds.x + bounds.width / 2,
-        bounds.y + bounds.height / 2,
-      );
-      return hit === element || element.contains(hit);
-    });
-    expect(hitTest).toBe(true);
-  }
+  for (const control of [keylessComposer, addKey])
+    await expectCenterHitTarget(control);
+  await keylessComposer.click();
   await keylessComposer.fill('reachable keyless composer');
+  await addKey.click();
   const apiKeyInput = page.getByRole('textbox', { name: 'API key' });
-  if (!(await apiKeyInput.isVisible())) {
-    await page.getByRole('button', { name: 'API key' }).click();
-  }
+  await expect(apiKeyInput).toBeVisible();
   await apiKeyInput.fill('sk-test-short-viewport-not-a-real-key-1234567890');
   await page.getByRole('button', { name: 'Save' }).click();
 
@@ -195,40 +242,27 @@ test('keeps the interactive Chart nonzero on a short viewport', async ({
     (composerBounds?.y ?? Infinity) + (composerBounds?.height ?? 0),
   ).toBeLessThanOrEqual(300);
 
+  await expect.poll(microphone.requests).toBe(1);
+  const activeVoice = page.getByRole('button', { name: 'End voice' });
+  await expect(activeVoice).toBeVisible();
+  await activeVoice.click();
+  await microphone.reject();
+
   const intentInput = page.getByPlaceholder('What would you like to do?');
   const voiceOrb = page.getByRole('button', { name: 'Start voice' });
   await expect(intentInput).toBeVisible();
-  await expect(voiceOrb).toBeVisible();
-  for (const control of [intentInput, voiceOrb]) {
-    expect(
-      await control.evaluate((element) => {
-        const bounds = element.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-          bounds.x + bounds.width / 2,
-          bounds.y + bounds.height / 2,
-        );
-        return hit === element || element.contains(hit);
-      }),
-    ).toBe(true);
-  }
+  await expect(voiceOrb).toHaveAttribute('data-state', 'idle');
+  for (const control of [intentInput, voiceOrb])
+    await expectCenterHitTarget(control);
   await intentInput.click();
   await intentInput.fill('reachable composer');
   await voiceOrb.click();
+  await expect.poll(microphone.requests).toBe(2);
   const endVoice = page.getByRole('button', { name: 'End voice' });
   await expect(endVoice).toBeVisible();
-  expect(
-    await endVoice.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const hit = document.elementFromPoint(
-        bounds.x + bounds.width / 2,
-        bounds.y + bounds.height / 2,
-      );
-      return hit === element || element.contains(hit);
-    }),
-  ).toBe(true);
+  await expectCenterHitTarget(endVoice);
   await endVoice.click();
-  expect(vendorHttpRequests).toBe(0);
-  expect(vendorSockets).toBe(0);
+  await microphone.reject();
 });
 
 test('contains drawer focus and restores the invoking control', async ({

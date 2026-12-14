@@ -54,6 +54,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   FakeSocket.instances = [];
@@ -207,7 +208,6 @@ describe('ElevenLabs TTD transport', () => {
     await vi.advanceTimersByTimeAsync(25_000);
     socket.message({ is_final: true });
     await expect(healthy).resolves.toBeUndefined();
-    vi.useRealTimers();
   });
 
   it('maps the other explicit model to its own fixed endpoint', async () => {
