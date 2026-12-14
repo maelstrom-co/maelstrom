@@ -20,7 +20,9 @@ export function EnablePlaybackButton({
     <button
       type="button"
       className={className}
-      disabled={!isVoiceConnected(state) || switching}
+      disabled={
+        (state !== 'connecting' && !isVoiceConnected(state)) || switching
+      }
       onClick={() => {
         void onResume().catch(() => {});
       }}

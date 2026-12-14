@@ -150,6 +150,66 @@ describe('ElevenLabs TTD transport', () => {
     expect(socket.readyState).toBe(3);
   });
 
+  it('accepts null alignment metadata while rejecting malformed values', async () => {
+    const transport = createElevenLabsTTDTransport({
+      getSetup: completeSetup,
+      socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
+    });
+    const run = transport(
+      { text: 'text', model: 'eleven_v4', voiceId: 'v' },
+      () => {},
+    );
+    const socket = FakeSocket.instances[0]!;
+    socket.open();
+    socket.message({
+      audio: 'AQI=',
+      alignment: null,
+      normalized_alignment: null,
+    });
+    socket.message({ is_final: true });
+    await expect(run).resolves.toBeUndefined();
+
+    const invalid = transport(
+      { text: 'text', model: 'eleven_v4', voiceId: 'v' },
+      () => {},
+    );
+    const nextSocket = FakeSocket.instances[1]!;
+    nextSocket.open();
+    nextSocket.message({ audio: 'AQI=', alignment: 'invalid' });
+    await expect(invalid).rejects.toMatchObject({ category: 'stream' });
+  });
+
+  it('times out a silent socket and resets inactivity when audio arrives', async () => {
+    vi.useFakeTimers();
+    const transport = createElevenLabsTTDTransport({
+      getSetup: completeSetup,
+      socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
+    });
+    const silent = transport(
+      { text: 'text', model: 'eleven_v4', voiceId: 'v' },
+      () => {},
+    );
+    const silentFailure = expect(silent).rejects.toMatchObject({
+      category: 'transport',
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await silentFailure;
+    expect(FakeSocket.instances[0]?.readyState).toBe(3);
+
+    const healthy = transport(
+      { text: 'text', model: 'eleven_v4', voiceId: 'v' },
+      () => {},
+    );
+    const socket = FakeSocket.instances[1]!;
+    socket.open();
+    await vi.advanceTimersByTimeAsync(25_000);
+    socket.message({ audio: 'AQI=' });
+    await vi.advanceTimersByTimeAsync(25_000);
+    socket.message({ is_final: true });
+    await expect(healthy).resolves.toBeUndefined();
+    vi.useRealTimers();
+  });
+
   it('maps the other explicit model to its own fixed endpoint', async () => {
     FakeSocket.instances = [];
     const transport = createElevenLabsTTDTransport({

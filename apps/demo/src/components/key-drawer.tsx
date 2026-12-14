@@ -65,6 +65,7 @@ export function KeyDrawer({
   const inputId = `${id}-input`;
   const hintId = `${id}-hint`;
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const saveControllerRef = useRef<AbortController | null>(null);
@@ -166,12 +167,16 @@ export function KeyDrawer({
 
   useEffect(() => {
     if (!isOpen) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
     returnFocusRef.current =
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
+    dialog.showModal();
     inputRef.current?.focus();
     return () => {
+      if (dialog.open) dialog.close();
       const returnFocus = returnFocusRef.current;
       returnFocusRef.current = null;
       if (returnFocus?.isConnected) returnFocus.focus();
@@ -217,11 +222,15 @@ export function KeyDrawer({
   if (!isOpen) return null;
 
   return createPortal(
-    <div
-      role="dialog"
+    <dialog
+      ref={dialogRef}
       aria-modal="true"
       aria-labelledby={headingId}
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/50 p-4"
+      className="key-drawer fixed inset-0 m-0 flex h-full max-h-none w-full max-w-none items-center justify-center overflow-y-auto border-0 bg-black/50 p-4"
+      onCancel={(event) => {
+        event.preventDefault();
+        handleClose();
+      }}
     >
       <div
         ref={panelRef}
@@ -366,7 +375,7 @@ export function KeyDrawer({
           </div>
         </div>
       </div>
-    </div>,
+    </dialog>,
     document.body,
   );
 }

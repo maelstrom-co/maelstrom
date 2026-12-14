@@ -121,6 +121,7 @@ export function StandaloneSpeech({
   const audioContextRef = useRef<AudioContext | null>(null);
   const generationRef = useRef(0);
   const reservationRef = useRef<SpeechAdmissionOwner | null>(null);
+  const cleanupReservationRef = useRef<SpeechAdmissionOwner | null>(null);
   const storedKeyRef = useRef(setup);
   const currentSetup = useRef(setup);
   currentSetup.current = setup;
@@ -149,7 +150,7 @@ export function StandaloneSpeech({
     abortRef.current?.abort();
     abortRef.current = null;
     const owner = reservationRef.current;
-    if (owner) releaseOwner(owner);
+    if (owner && owner !== cleanupReservationRef.current) releaseOwner(owner);
     setStatus('Stopped. Any provider-side work may continue.');
   };
 
@@ -163,6 +164,12 @@ export function StandaloneSpeech({
       cleanupPending
     )
       return;
+    const cleanupOwner = reserveSpeechAdmission();
+    if (!cleanupOwner) return;
+    cleanupReservationRef.current = cleanupOwner;
+    reservationRef.current = cleanupOwner;
+    const cleanupController = new AbortController();
+    let cleanupTimeout: ReturnType<typeof setTimeout> | undefined;
     activeSetupGenerationRef.current += 1;
     const operationAgentId = agentId;
     const operationApiKey = apiKey;
@@ -172,7 +179,13 @@ export function StandaloneSpeech({
     stop();
     try {
       await disconnectConversation();
-      await cleanupElevenLabsAgent({ apiKey, agentId, receipt });
+      cleanupTimeout = setTimeout(() => cleanupController.abort(), 30_000);
+      await cleanupElevenLabsAgent({
+        apiKey,
+        agentId,
+        receipt,
+        signal: cleanupController.signal,
+      });
       const current = playgroundKeyStore.state;
       const sameSetup =
         current.elevenLabsApiKey === operationApiKey &&
@@ -199,6 +212,9 @@ export function StandaloneSpeech({
           : 'Cleanup could not be confirmed. Review the ElevenLabs account before trying again.',
       );
     } finally {
+      if (cleanupTimeout !== undefined) clearTimeout(cleanupTimeout);
+      cleanupReservationRef.current = null;
+      releaseOwner(cleanupOwner);
       setCleanupPending(false);
     }
   };
@@ -319,6 +335,7 @@ export function StandaloneSpeech({
           void audioContextRef.current.close().catch(() => undefined);
           audioContextRef.current = null;
         }
+        controller.abort();
         abortRef.current = null;
         const failure = error instanceof SpeechFailure ? error : null;
         const partial = failure?.audioReceived ?? audioBytesReceived;
@@ -561,7 +578,7 @@ export function StandaloneSpeech({
                   <button
                     type="button"
                     className="btn btn-ghost text-xs text-pink"
-                    disabled={cleanupPending}
+                    disabled={cleanupPending || speechReserved}
                     onClick={() => void cleanupAgent()}
                   >
                     {cleanupPending
@@ -580,11 +597,16 @@ export function StandaloneSpeech({
           document.body,
         )
       )}
-      {cleanupMessage && (
-        <p role="status" className="mt-2 text-sm text-ink-3">
-          {cleanupMessage}
-        </p>
-      )}
+      {cleanupMessage &&
+        createPortal(
+          <p
+            role="status"
+            className="surface fixed inset-x-4 bottom-4 z-50 mx-auto max-w-xl rounded-lg p-3 text-sm text-ink-3"
+          >
+            {cleanupMessage}
+          </p>,
+          document.body,
+        )}
       <KeyDrawer
         provider="elevenlabs"
         isOpen={drawerOpen}
@@ -624,11 +646,16 @@ export function StandaloneSpeech({
               signal,
             });
           } catch (error) {
-            setSetupError(
-              error instanceof Error
-                ? error.message
-                : 'ElevenLabs setup failed. Review your key and account permissions before trying again.',
-            );
+            if (
+              !signal.aborted &&
+              setupGeneration === activeSetupGenerationRef.current
+            ) {
+              setSetupError(
+                error instanceof Error
+                  ? error.message
+                  : 'ElevenLabs setup failed. Review your key and account permissions before trying again.',
+              );
+            }
             throw error;
           }
           if (

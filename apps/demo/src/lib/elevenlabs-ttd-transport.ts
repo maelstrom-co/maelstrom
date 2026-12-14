@@ -90,9 +90,8 @@ function parseServerMessage(data: unknown): TTDServerMessage {
   for (const field of ['alignment', 'normalized_alignment'] as const) {
     if (
       field in message &&
-      (message[field] === null ||
-        typeof message[field] !== 'object' ||
-        Array.isArray(message[field]))
+      message[field] !== null &&
+      (typeof message[field] !== 'object' || Array.isArray(message[field]))
     ) {
       throw new Error('Invalid response field.');
     }
@@ -168,7 +167,16 @@ export function createElevenLabsTTDTransport(
       let settled = false;
       let finalReceived = false;
       let audioReceived = false;
+      let startupTimer: ReturnType<typeof setTimeout> | undefined;
+      let inactivityTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearTimers = () => {
+        if (startupTimer !== undefined) clearTimeout(startupTimer);
+        if (inactivityTimer !== undefined) clearTimeout(inactivityTimer);
+        startupTimer = undefined;
+        inactivityTimer = undefined;
+      };
       const clean = () => {
+        clearTimers();
         request.signal?.removeEventListener('abort', abort);
         socket.onopen = null;
         socket.onmessage = null;
@@ -191,6 +199,7 @@ export function createElevenLabsTTDTransport(
       };
       const abort = () => fail('setup');
       request.signal?.addEventListener('abort', abort, { once: true });
+      startupTimer = setTimeout(() => fail('transport'), 15_000);
       if (request.signal?.aborted) {
         abort();
         return;
@@ -198,6 +207,9 @@ export function createElevenLabsTTDTransport(
 
       socket.onopen = () => {
         if (settled) return;
+        if (startupTimer !== undefined) clearTimeout(startupTimer);
+        startupTimer = undefined;
+        inactivityTimer = setTimeout(() => fail('transport'), 30_000);
         try {
           socket.send(
             JSON.stringify({ voices: [request.voiceId], xi_api_key: apiKey }),
@@ -236,7 +248,11 @@ export function createElevenLabsTTDTransport(
             const audio = Uint8Array.from(binary, (character) =>
               character.charCodeAt(0),
             );
-            if (audio.length) audioReceived = true;
+            if (audio.length) {
+              audioReceived = true;
+              if (inactivityTimer !== undefined) clearTimeout(inactivityTimer);
+              inactivityTimer = setTimeout(() => fail('transport'), 30_000);
+            }
             emit({ type: 'audio', audio });
           } catch {
             fail('stream');

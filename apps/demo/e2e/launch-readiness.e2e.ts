@@ -111,9 +111,13 @@ test('loads the keyless workspace cleanly without horizontal overflow', async ({
   expect(hostAppBounds?.y ?? Infinity).toBeLessThan(
     keyButtonBounds?.y ?? -Infinity,
   );
-  await expect(page.getByLabel('Voice provider')).toHaveValue('live');
-  await page.getByLabel('Voice provider').selectOption('realtime');
-  await expect(page.getByLabel('Voice provider')).toHaveValue('realtime');
+  const voiceSummary = page.locator('summary').filter({ hasText: 'Voice' });
+  await expect(voiceSummary).toContainText('GPT-Live');
+  await voiceSummary.click();
+  await page.getByRole('button', { name: 'OpenAI Realtime' }).click();
+  await expect(
+    page.getByText('OpenAI Realtime', { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText('DAY VIEW')).toBeVisible();
   await expect(page.getByText('Tasks', { exact: true })).toBeVisible();
   const intentInput = page.getByPlaceholder('What would you like to do?');
@@ -143,11 +147,37 @@ test('loads the keyless workspace cleanly without horizontal overflow', async ({
 test('keeps the interactive Chart nonzero on a short viewport', async ({
   page,
 }, testInfo) => {
+  let vendorHttpRequests = 0;
+  let vendorSockets = 0;
+  await page.route('https://api.openai.com/**', async (route) => {
+    vendorHttpRequests++;
+    await route.abort();
+  });
+  await page.routeWebSocket('**/ws?*', () => {});
+  await page.routeWebSocket('wss://api.openai.com/**', (socket) => {
+    vendorSockets++;
+    socket.close();
+  });
   await page.setViewportSize({
     width: testInfo.project.name === 'mobile' ? 390 : 1_440,
     height: 300,
   });
   await page.goto('/');
+  const keylessComposer = page.getByPlaceholder('What would you like to do?');
+  const addKey = page.getByRole('button', { name: 'Add key' });
+  for (const control of [keylessComposer, addKey]) {
+    await control.scrollIntoViewIfNeeded();
+    const hitTest = await control.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        bounds.x + bounds.width / 2,
+        bounds.y + bounds.height / 2,
+      );
+      return hit === element || element.contains(hit);
+    });
+    expect(hitTest).toBe(true);
+  }
+  await keylessComposer.fill('reachable keyless composer');
   const apiKeyInput = page.getByRole('textbox', { name: 'API key' });
   if (!(await apiKeyInput.isVisible())) {
     await page.getByRole('button', { name: 'API key' }).click();
@@ -164,6 +194,41 @@ test('keeps the interactive Chart nonzero on a short viewport', async ({
   expect(
     (composerBounds?.y ?? Infinity) + (composerBounds?.height ?? 0),
   ).toBeLessThanOrEqual(300);
+
+  const intentInput = page.getByPlaceholder('What would you like to do?');
+  const voiceOrb = page.getByRole('button', { name: 'Start voice' });
+  await expect(intentInput).toBeVisible();
+  await expect(voiceOrb).toBeVisible();
+  for (const control of [intentInput, voiceOrb]) {
+    expect(
+      await control.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(
+          bounds.x + bounds.width / 2,
+          bounds.y + bounds.height / 2,
+        );
+        return hit === element || element.contains(hit);
+      }),
+    ).toBe(true);
+  }
+  await intentInput.click();
+  await intentInput.fill('reachable composer');
+  await voiceOrb.click();
+  const endVoice = page.getByRole('button', { name: 'End voice' });
+  await expect(endVoice).toBeVisible();
+  expect(
+    await endVoice.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        bounds.x + bounds.width / 2,
+        bounds.y + bounds.height / 2,
+      );
+      return hit === element || element.contains(hit);
+    }),
+  ).toBe(true);
+  await endVoice.click();
+  expect(vendorHttpRequests).toBe(0);
+  expect(vendorSockets).toBe(0);
 });
 
 test('contains drawer focus and restores the invoking control', async ({

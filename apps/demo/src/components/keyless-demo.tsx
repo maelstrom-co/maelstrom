@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 import { availableVoiceProviders } from '../lib/voice-provider';
 import { useCalendarStore } from '../vessels/calendar.store';
@@ -30,6 +30,8 @@ export function KeylessDemo({
   setupGenerationRef,
 }: KeylessDemoProps) {
   const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const { events } = useCalendarStore();
   const { tasks } = useTasksStore();
   const taskItems = tasks.flatMap((task) => [task, ...task.subtasks]);
@@ -46,7 +48,9 @@ export function KeylessDemo({
     <div className="demo-shell keyless-shell relative z-[2]">
       <DemoHeader>
         <KeylessVoiceProviderSelect
-          options={availableVoiceProviders()}
+          options={availableVoiceProviders().filter(
+            (provider) => mounted || provider !== 'elevenlabs',
+          )}
           compactMenu
           onSetupRequired={() =>
             setConversationSetupRequest((request) => request + 1)

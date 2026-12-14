@@ -374,6 +374,7 @@ it('preserves an explicit TTS setup request across the browser-key session mount
       apiKey: 'visitor-elevenlabs-key',
       agentId: 'fixture-agent',
       receipt: { session: 'receipt-canary' },
+      signal: expect.any(AbortSignal),
     }),
   );
 });

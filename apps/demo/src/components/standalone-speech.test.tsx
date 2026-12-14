@@ -1,5 +1,6 @@
 import {
   cleanupElevenLabsAgent,
+  ElevenLabsSetupError,
   setupElevenLabsAgent,
 } from '@maelstrom-co/realtime-elevenlabs';
 import type {
@@ -8,6 +9,7 @@ import type {
 } from '@maelstrom-co/speech-elevenlabs';
 // @vitest-environment happy-dom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -32,7 +34,12 @@ import { StandaloneSpeech } from './standalone-speech';
 
 vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
   ElevenLabsSetupError: class extends Error {
-    readonly code = 'UNKNOWN_OUTCOME';
+    constructor(
+      readonly code = 'UNKNOWN_OUTCOME',
+      message = 'Setup failed',
+    ) {
+      super(message);
+    }
   },
   cleanupElevenLabsAgent: vi.fn(async () => {}),
   setupElevenLabsAgent: vi.fn(async () => ({
@@ -91,6 +98,7 @@ beforeEach(() => {
   if (owner) releaseSpeechAdmission(owner);
 });
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.unstubAllEnvs();
   clearElevenLabsApiKey();
@@ -264,10 +272,155 @@ describe('StandaloneSpeech', () => {
         apiKey: 'visitor-key',
         agentId: 'fixture-agent',
         receipt: expect.any(Object),
+        signal: expect.any(AbortSignal),
       }),
     );
     expect(screen.getByText(/three client tools remain/i)).toBeTruthy();
     expect(disconnect).toHaveBeenCalled();
+  });
+
+  it('bounds cleanup with its owned signal and releases admission after an unknown timeout outcome', async () => {
+    await chooseAndSaveKey();
+    vi.useFakeTimers();
+    vi.mocked(cleanupElevenLabsAgent).mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((_, reject) => {
+          signal?.addEventListener(
+            'abort',
+            () =>
+              reject(
+                new ElevenLabsSetupError(
+                  'UNKNOWN_OUTCOME',
+                  'Cleanup outcome is unknown.',
+                ),
+              ),
+            { once: true },
+          );
+        }),
+    );
+
+    await act(async () => {
+      fireEvent.click(
+        screen.getByRole('button', { name: /delete provisioned agent/i }),
+      );
+      await Promise.resolve();
+    });
+    expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce();
+    const signal = vi.mocked(cleanupElevenLabsAgent).mock.calls[0]?.[0].signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(speechAdmissionStore.state.owner).not.toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(speechAdmissionStore.state.owner).toBeNull();
+    expect(
+      screen
+        .getAllByRole('status')
+        .some((status) =>
+          status.textContent?.includes('Cleanup outcome is unknown.'),
+        ),
+    ).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('keeps the cleanup receipt retryable after a definitive predispatch failure', async () => {
+    await chooseAndSaveKey();
+    vi.mocked(cleanupElevenLabsAgent).mockRejectedValueOnce(
+      new ElevenLabsSetupError(
+        'REQUEST_FAILED',
+        'Verification request failed.',
+      ),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole('status')
+          .some((status) =>
+            status.textContent?.includes('Verification request failed.'),
+          ),
+      ).toBe(true),
+    );
+
+    const retry = screen.getByRole('button', {
+      name: /delete provisioned agent/i,
+    });
+    expect(retry).toBeTruthy();
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(cleanupElevenLabsAgent).toHaveBeenCalledTimes(2),
+    );
+  });
+
+  it('disables agent deletion while synthesis owns the admission reservation', async () => {
+    let started!: () => void;
+    const transport: SpeechTransport = (request, emit) =>
+      new Promise<void>((resolve) => {
+        started = resolve;
+        emit({ type: 'audio', audio: new Uint8Array([0, 64]) });
+        request.signal?.addEventListener('abort', () => resolve(), {
+          once: true,
+        });
+      });
+    await chooseAndSaveKey(transport);
+    fireEvent.change(screen.getByLabelText(/complete text/i), {
+      target: { value: 'complete text' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    await waitFor(() => expect(audioSources).toHaveLength(1));
+
+    const deletion = screen.getByRole('button', {
+      name: /delete provisioned agent/i,
+    }) as HTMLButtonElement;
+    expect(deletion.disabled).toBe(true);
+    expect(speechAdmissionStore.state.owner).not.toBeNull();
+    fireEvent.click(deletion);
+    expect(cleanupElevenLabsAgent).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /stop/i }));
+    await waitFor(() => expect(speechAdmissionStore.state.owner).toBeNull());
+    started();
+  });
+
+  it('keeps cleanup admission reserved through explicit Stop until cleanup settles', async () => {
+    await chooseAndSaveKey();
+    const pendingDisconnect = deferred();
+    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    );
+    await waitFor(() => expect(disconnect).toHaveBeenCalledOnce());
+
+    expect(speechAdmissionStore.state.owner).not.toBeNull();
+    expect(reserveSpeechAdmission()).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(speechAdmissionStore.state.owner).not.toBeNull();
+    expect(cleanupElevenLabsAgent).not.toHaveBeenCalled();
+
+    pendingDisconnect.resolve();
+    await waitFor(() => expect(speechAdmissionStore.state.owner).toBeNull());
+    expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce();
+  });
+
+  it('retains cleanup admission after unmount until the pending cleanup settles', async () => {
+    await chooseAndSaveKey();
+    const pendingDisconnect = deferred();
+    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    );
+    await waitFor(() => expect(disconnect).toHaveBeenCalledOnce());
+    cleanup();
+
+    expect(speechAdmissionStore.state.owner).not.toBeNull();
+    expect(reserveSpeechAdmission()).toBeNull();
+    pendingDisconnect.resolve();
+    await waitFor(() => expect(speechAdmissionStore.state.owner).toBeNull());
+    expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce();
   });
 
   it('does not let late cleanup completion clear a replacement setup', async () => {
@@ -313,14 +466,14 @@ describe('StandaloneSpeech', () => {
 
   it('disconnects the conversation before admitting synthesis and never reconnects it', async () => {
     const events: string[] = [];
-    disconnect.mockImplementationOnce(async () => {
-      events.push('disconnect');
-    });
     const transport: SpeechTransport = async (_request, emit) => {
       events.push('transport');
       emit({ type: 'completed' });
     };
     await chooseAndSaveKey(transport);
+    disconnect.mockImplementationOnce(async () => {
+      events.push('disconnect');
+    });
     fireEvent.change(screen.getByLabelText(/complete text/i), {
       target: { value: 'complete text' },
     });
@@ -335,11 +488,11 @@ describe('StandaloneSpeech', () => {
 
   it('Stop while conversation shutdown is pending fences vendor admission', async () => {
     const pendingDisconnect = deferred();
-    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     const transport = vi.fn<SpeechTransport>(async (_request, emit) => {
       emit({ type: 'completed' });
     });
     await chooseAndSaveKey(transport);
+    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     fireEvent.change(screen.getByLabelText(/complete text/i), {
       target: { value: 'complete text' },
     });
@@ -390,15 +543,17 @@ describe('StandaloneSpeech', () => {
 
   it('stale shutdown completion cannot release a newer reservation owner', async () => {
     const pendingDisconnect = deferred();
-    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     const transport = vi.fn<SpeechTransport>(async (_request, emit) => {
       emit({ type: 'completed' });
     });
     await chooseAndSaveKey(transport);
+    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     fireEvent.change(screen.getByLabelText(/complete text/i), {
       target: { value: 'complete text' },
     });
     fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(transport).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /stop/i }));
     const newerOwner = reserveSpeechAdmission();
     expect(newerOwner).not.toBeNull();
@@ -518,15 +673,17 @@ describe('StandaloneSpeech', () => {
 
   it('unmount while shutdown is pending fences vendor admission', async () => {
     const pendingDisconnect = deferred();
-    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     const transport = vi.fn<SpeechTransport>(async (_request, emit) => {
       emit({ type: 'completed' });
     });
     await chooseAndSaveKey(transport);
+    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     fireEvent.change(screen.getByLabelText(/complete text/i), {
       target: { value: 'complete text' },
     });
     fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(transport).not.toHaveBeenCalled();
     cleanup();
     pendingDisconnect.resolve();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -601,15 +758,17 @@ describe('StandaloneSpeech', () => {
 
   it('key replacement while shutdown is pending fences the old request', async () => {
     const pendingDisconnect = deferred();
-    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     const transport = vi.fn<SpeechTransport>(async (_request, emit) => {
       emit({ type: 'completed' });
     });
     await chooseAndSaveKey(transport);
+    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     fireEvent.change(screen.getByLabelText(/complete text/i), {
       target: { value: 'complete text' },
     });
     fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(transport).not.toHaveBeenCalled();
     fireEvent.click(
       screen.getByRole('button', { name: /manage elevenlabs key/i }),
     );
@@ -625,15 +784,17 @@ describe('StandaloneSpeech', () => {
 
   it('key clear while shutdown is pending fences the old request', async () => {
     const pendingDisconnect = deferred();
-    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     const transport = vi.fn<SpeechTransport>(async (_request, emit) => {
       emit({ type: 'completed' });
     });
     await chooseAndSaveKey(transport);
+    disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
     fireEvent.change(screen.getByLabelText(/complete text/i), {
       target: { value: 'complete text' },
     });
     fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(transport).not.toHaveBeenCalled();
     fireEvent.click(
       screen.getByRole('button', { name: /manage elevenlabs key/i }),
     );

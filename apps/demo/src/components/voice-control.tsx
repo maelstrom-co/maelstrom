@@ -150,27 +150,34 @@ export function VoiceControl({ showOrb = true }: VoiceControlProps = {}) {
           )}
         </>
       ) : provider === 'elevenlabs' ? (
-        <button
-          type="button"
-          className="status-pill min-h-11 rounded-full px-3 text-xs"
-          disabled={
-            switching ||
-            ((state === 'idle' || state === 'error') && speechReserved)
-          }
-          onClick={() => {
-            if (state === 'idle' || state === 'error') {
-              startDemoConversation(connect);
-              return;
+        <>
+          <button
+            type="button"
+            className="status-pill min-h-11 rounded-full px-3 text-xs"
+            disabled={
+              switching ||
+              ((state === 'idle' || state === 'error') && speechReserved)
             }
-            void disconnect().catch(() => {});
-          }}
-        >
-          {state === 'idle' || state === 'error'
-            ? snapshot.generation === 0
-              ? 'Start voice'
-              : 'Reconnect'
-            : 'End voice'}
-        </button>
+            onClick={() => {
+              if (state === 'idle' || state === 'error') {
+                startDemoConversation(connect);
+                return;
+              }
+              void disconnect().catch(() => {});
+            }}
+          >
+            {state === 'idle' || state === 'error'
+              ? snapshot.generation === 0
+                ? 'Start voice'
+                : 'Reconnect'
+              : 'End voice'}
+          </button>
+          <EnablePlaybackButton
+            state={state}
+            switching={switching}
+            onResume={resumePlayback}
+          />
+        </>
       ) : null}
       {isPreparing && (
         <button

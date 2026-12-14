@@ -111,6 +111,24 @@ describe('VoiceControl speech reservation', () => {
   });
 });
 
+describe('VoiceControl playback recovery', () => {
+  it('lets an ElevenLabs visitor enable playback while connecting', async () => {
+    const resumePlayback = vi.fn(async () => {});
+    voiceResult = {
+      ...makeVoiceResult('connecting', undefined),
+      provider: 'elevenlabs',
+      resumePlayback,
+    };
+    const { getByRole } = render(<VoiceControl />);
+    const enable = getByRole('button', {
+      name: 'Enable playback',
+    }) as HTMLButtonElement;
+    expect(enable.disabled).toBe(false);
+    await act(async () => fireEvent.click(enable));
+    expect(resumePlayback).toHaveBeenCalledOnce();
+  });
+});
+
 describe('VoiceControl greeting Skip action', () => {
   it('renders one native Skip greeting button only while actively preparing and activates it once per click', async () => {
     let skips = 0;

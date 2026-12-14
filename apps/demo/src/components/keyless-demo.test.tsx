@@ -1,6 +1,19 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanupElevenLabsAgent,
+  ElevenLabsSetupError,
+} from '@maelstrom-co/realtime-elevenlabs';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -11,20 +24,33 @@ import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
 import { CAPABILITY_NOTE } from './capability-note';
 import { KeylessDemo } from './keyless-demo';
 
+const localTesting = vi.hoisted(() => ({ available: true }));
+
 vi.mock('posthog-js', () => ({ PostHog: class {} }));
 vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
+  ElevenLabsSetupError: class extends Error {
+    constructor(
+      readonly code = 'UNKNOWN_OUTCOME',
+      message = 'Setup failed',
+    ) {
+      super(message);
+    }
+  },
+  cleanupElevenLabsAgent: vi.fn(async () => {}),
   setupElevenLabsAgent: vi.fn(async () => ({
     agentId: 'fixture-agent',
     receipt: {},
   })),
 }));
 vi.mock('../lib/elevenlabs-local-testing', () => ({
-  isElevenLabsLocalTestingAvailable: () => true,
+  isElevenLabsLocalTestingAvailable: () => localTesting.available,
 }));
 
 afterEach(() => {
   cleanup();
   clearPlaygroundKey();
+  vi.mocked(cleanupElevenLabsAgent).mockReset();
+  vi.mocked(cleanupElevenLabsAgent).mockResolvedValue(undefined);
 });
 
 function renderKeylessDemo() {
@@ -57,6 +83,40 @@ describe('KeylessDemo', () => {
     expect(
       screen.getByRole('region', { name: 'Example Dayline workspace' }),
     ).toBeTruthy();
+  });
+
+  it('hydrates the server-rendered provider menu without adding ElevenLabs before mount', async () => {
+    localTesting.available = false;
+    const props = {
+      intent: '',
+      onIntentChange: vi.fn(),
+      onRequireKey: vi.fn(),
+      onBlockedSubmit: vi.fn(),
+    };
+    const serverMarkup = renderToString(<KeylessDemo {...props} />);
+    expect(serverMarkup).not.toContain('ElevenLabs Agents (local testing)');
+
+    const host = document.createElement('div');
+    host.innerHTML = serverMarkup;
+    document.body.appendChild(host);
+    localTesting.available = true;
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let root!: ReturnType<typeof hydrateRoot>;
+    await act(async () => {
+      root = hydrateRoot(host, <KeylessDemo {...props} />);
+    });
+
+    expect(errors).not.toHaveBeenCalled();
+    fireEvent.click(host.querySelector('summary')!);
+    expect(
+      [...host.querySelectorAll('button')].some((button) =>
+        button.textContent?.includes('ElevenLabs Agents (local testing)'),
+      ),
+    ).toBe(true);
+    root.unmount();
+    host.remove();
+    errors.mockRestore();
+    localTesting.available = true;
   });
 
   it('explains the host-app relationship before the key step', () => {
@@ -181,6 +241,71 @@ describe('KeylessDemo', () => {
     expect(speechPanel?.parentElement).toBe(document.body);
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
     expect(voiceMenu.open).toBe(false);
+  });
+
+  it('keeps cleanup outcome visible outside the closed embedded Voice menu and retains receipt after permission denial', async () => {
+    selectVoiceProvider('live');
+    renderKeylessDemo();
+    fireEvent.click(screen.getByText('Voice').closest('summary')!);
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /elevenlabs agents \(local testing\)/i,
+      }),
+    );
+    fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
+      target: { value: 'visitor-elevenlabs-key' },
+    });
+    fireEvent.change(screen.getByLabelText('OpenAI planning API key'), {
+      target: { value: 'visitor-openai-key-for-keyless-transition' },
+    });
+    fireEvent.change(screen.getByLabelText('ElevenLabs voice ID'), {
+      target: { value: 'visitor-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    fireEvent.click(screen.getByText('Voice').closest('summary')!);
+    fireEvent.click(
+      screen.getByRole('button', { name: 'ElevenLabs text-to-speech' }),
+    );
+    vi.mocked(cleanupElevenLabsAgent).mockRejectedValueOnce(
+      new ElevenLabsSetupError('PERMISSION_DENIED', 'Permission denied.'),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole('status')
+          .some((status) => status.textContent?.includes('Permission denied.')),
+      ).toBe(true),
+    );
+    expect(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    );
+    await waitFor(() =>
+      expect(cleanupElevenLabsAgent).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getAllByRole('status')
+          .some((status) =>
+            status.textContent?.includes('three client tools remain'),
+          ),
+      ).toBe(true),
+    );
+    expect(screen.getByText('Voice').closest('details')?.open).toBe(false);
+    expect(
+      screen
+        .getAllByRole('status')
+        .find((status) => status.textContent?.includes('three client tools'))
+        ?.parentElement,
+    ).toBe(document.body);
   });
 
   it('asks what the visitor would like to do', () => {
