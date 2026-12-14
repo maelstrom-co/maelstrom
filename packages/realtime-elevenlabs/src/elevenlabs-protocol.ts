@@ -46,11 +46,21 @@ export type ElevenLabsFrame =
       readonly text: string;
     }
   | {
-      /** Final assistant response or correction discriminator. */
+      /** Final assistant response discriminator. */
       readonly type: 'agent_response';
       /** Provider event identity. */
       readonly event_id: number;
       /** Assistant response text. */
+      readonly text: string;
+    }
+  | {
+      /** Correction to an earlier assistant response. */
+      readonly type: 'agent_response_correction';
+      /** Correction event identity. */
+      readonly event_id: number;
+      /** Original response text used to correlate the utterance. */
+      readonly original_agent_response: string;
+      /** Corrected assistant response text. */
       readonly text: string;
     }
   | {
@@ -113,7 +123,7 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
         call.tool_call_id.length <= 256 &&
         typeof call.tool_name === 'string' &&
         isRecord(call.parameters) &&
-        JSON.stringify(call.parameters).length <= 64_000
+        hasSafeToolParameters(call.parameters)
         ? {
             type: 'client_tool_call',
             tool_call_id: call.tool_call_id,
@@ -146,10 +156,14 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
       return isRecord(parsed.agent_response_correction_event) &&
         typeof parsed.agent_response_correction_event
           .corrected_agent_response === 'string' &&
-        isEventId(parsed.agent_response_correction_event.event_id)
+        isEventId(parsed.agent_response_correction_event.event_id) &&
+        typeof parsed.agent_response_correction_event
+          .original_agent_response === 'string'
         ? {
-            type: 'agent_response',
+            type: 'agent_response_correction',
             event_id: Number(parsed.agent_response_correction_event.event_id),
+            original_agent_response:
+              parsed.agent_response_correction_event.original_agent_response,
             text: parsed.agent_response_correction_event
               .corrected_agent_response,
           }
@@ -158,6 +172,29 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
       return { type: 'error' };
     default:
       return undefined;
+  }
+}
+
+function hasSafeToolParameters(parameters: Record<string, unknown>): boolean {
+  const pending: Array<{ value: unknown; depth: number }> = [
+    { value: parameters, depth: 0 },
+  ];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (!current) continue;
+    if (current.depth > 100) return false;
+    if (Array.isArray(current.value)) {
+      for (const value of current.value)
+        pending.push({ value, depth: current.depth + 1 });
+    } else if (isRecord(current.value)) {
+      for (const value of Object.values(current.value))
+        pending.push({ value, depth: current.depth + 1 });
+    }
+  }
+  try {
+    return JSON.stringify(parameters).length <= 64_000;
+  } catch {
+    return false;
   }
 }
 

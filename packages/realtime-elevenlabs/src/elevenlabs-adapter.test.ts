@@ -233,7 +233,7 @@ test('disconnect aborts startup and closes the socket before metadata arrives', 
 
 test('successful fake conversation sends native microphone, ping and correlated tool envelopes', async () => {
   const { adapter, socket, context } = createHarness();
-  const events: unknown[] = [];
+  const events: RealtimeAdapterEvent[] = [];
   adapter.on((event) => events.push(event));
   const connecting = adapter.connect(connectOptions);
   await waitFor(() => socket.sent.length === 1);
@@ -246,6 +246,15 @@ test('successful fake conversation sends native microphone, ping and correlated 
     event_id: 17,
   });
 
+  socket.receive({
+    type: 'client_tool_call',
+    client_tool_call: {
+      tool_call_id: '   ',
+      tool_name: 'submit_intent',
+      parameters: { intent: 'invalid' },
+    },
+  });
+  expect(events.filter((event) => event.type === 'tool_call')).toHaveLength(0);
   socket.receive({
     type: 'client_tool_call',
     client_tool_call: {
@@ -306,6 +315,10 @@ test('successful fake conversation sends native microphone, ping and correlated 
   expect(Object.keys(audioMessage)).toEqual(['user_audio_chunk']);
   expect(typeof audioMessage.user_audio_chunk).toBe('string');
 
+  const transcriptFragments: unknown[] = [];
+  adapter.observations.subscribe((observation) =>
+    transcriptFragments.push(observation),
+  );
   socket.receive({
     type: 'user_transcript',
     user_transcription_event: {
@@ -316,6 +329,14 @@ test('successful fake conversation sends native microphone, ping and correlated 
   socket.receive({
     type: 'agent_response',
     agent_response_event: { agent_response: 'Calendar opened', event_id: 24 },
+  });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'Calendar opened',
+      corrected_agent_response: 'Calendar opened correctly',
+      event_id: 25,
+    },
   });
   expect(events).toContainEqual({
     type: 'transcript',
@@ -329,6 +350,110 @@ test('successful fake conversation sends native microphone, ping and correlated 
     text: 'Calendar opened',
     final: true,
   });
+  const assistantFragments = transcriptFragments
+    .map((observation) =>
+      typeof observation === 'object' &&
+      observation !== null &&
+      'fragment' in observation
+        ? observation.fragment
+        : undefined,
+    )
+    .filter(
+      (fragment) =>
+        typeof fragment === 'object' &&
+        fragment !== null &&
+        'role' in fragment &&
+        fragment.role === 'assistant',
+    );
+  expect(assistantFragments).toHaveLength(2);
+  expect(assistantFragments.at(-1)).toMatchObject({
+    id: 'elevenlabs-agent-24',
+    text: 'Calendar opened correctly',
+    final: true,
+  });
+  await adapter.disconnect();
+});
+
+test('expired assistant response correlations are evicted from transcript tracking', async () => {
+  const { adapter, socket } = createHarness();
+  const fragments: unknown[] = [];
+  adapter.observations.subscribe((observation) => fragments.push(observation));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+
+  for (let eventId = 0; eventId < 257; eventId++)
+    socket.receive({
+      type: 'agent_response',
+      agent_response_event: {
+        agent_response: `response-${eventId}`,
+        event_id: eventId,
+      },
+    });
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'response-256',
+      event_id: 257,
+    },
+  });
+  const observationCount = fragments.length;
+  for (const original of ['response-0', 'response-256'])
+    socket.receive({
+      type: 'agent_response_correction',
+      agent_response_correction_event: {
+        original_agent_response: original,
+        corrected_agent_response: `corrected ${original}`,
+        event_id: 1000,
+      },
+    });
+  expect(fragments).toHaveLength(observationCount);
+  await adapter.disconnect();
+});
+
+test('muting does not survive reconnect on the same adapter', async () => {
+  const sockets = [new FakeSocket(), new FakeSocket()];
+  const contexts = [new FakeAudioContext(), new FakeAudioContext()];
+  const microphones = [fakeStream(), fakeStream()];
+  let socketIndex = 0;
+  let contextIndex = 0;
+  let microphoneIndex = 0;
+  const adapter = new ElevenLabsAdapter({
+    getSignedUrl: async () =>
+      'wss://api.elevenlabs.io/v1/convai/conversation?token=redacted-test-value',
+    voiceId: 'visitor-voice',
+    createWebSocket: () => {
+      const socket = sockets[socketIndex++];
+      if (!socket) throw new Error('No fake socket remains');
+      queueMicrotask(() => socket.open());
+      return socket as unknown as WebSocket;
+    },
+    getUserMedia: async () => {
+      const mic = microphones[microphoneIndex++];
+      if (!mic) throw new Error('No fake microphone remains');
+      return mic.stream;
+    },
+    createAudioContext: () => {
+      const context = contexts[contextIndex++];
+      if (!context) throw new Error('No fake context remains');
+      return context as unknown as AudioContext;
+    },
+  });
+  const first = adapter.connect(connectOptions);
+  await waitFor(() => sockets[0]?.sent.length === 1);
+  sockets[0]?.receive(metadataFrame());
+  await first;
+  adapter.inputControl?.setInputEnabled(false);
+  await adapter.disconnect();
+  expect(microphones[0]?.track.enabled).toBe(false);
+
+  const second = adapter.connect(connectOptions);
+  await waitFor(() => sockets[1]?.sent.length === 1);
+  sockets[1]?.receive(metadataFrame());
+  await second;
+  expect(microphones[1]?.track.enabled).toBe(true);
+  expect(contexts[1]?.processor?.onaudioprocess).toBeTypeOf('function');
   await adapter.disconnect();
 });
 
@@ -561,8 +686,9 @@ describe('ElevenLabsAdapter safety boundaries', () => {
       },
       voiceId: 'visitor-voice',
     });
-    await expect(adapter.connect(connectOptions)).rejects.toThrow(
-      'ElevenLabs connection failed',
-    );
+    await expect(adapter.connect(connectOptions)).rejects.toMatchObject({
+      message: 'ElevenLabs connection failed',
+      cause: undefined,
+    });
   });
 });

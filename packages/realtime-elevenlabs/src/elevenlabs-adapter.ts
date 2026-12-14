@@ -23,6 +23,7 @@ const CONTEXT_CLOSE_TIMEOUT_MS = 1_000;
 const PLAYBACK_RESUME_TIMEOUT_MS = 5_000;
 const MAX_BUFFERED_BYTES = 512_000;
 const MAX_TOOL_CALLS = 512;
+const MAX_AGENT_RESPONSE_CORRELATIONS = 256;
 const MAX_QUEUED_AUDIO_SECONDS = 5;
 
 /** Direct browser WebSocket provider adapter for an ElevenAgents conversation. */
@@ -56,6 +57,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
   #toolCalls = new Set<string>();
   #pendingTools = new Set<string>();
   #allowedToolNames = new Set<string>();
+  #agentResponseIds = new Map<string, number>();
   #playbackSources = new Set<AudioBufferSourceNode>();
   #playbackTime = 0;
 
@@ -119,6 +121,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
     this.#transcripts.restart();
     this.#lastAudioEvent = -1;
     this.#playbackTime = 0;
+    this.#agentResponseIds.clear();
     this.#emitState('connecting');
     try {
       this.#assertCurrent(generation, abort);
@@ -345,7 +348,10 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
       attempt.signal,
       'ElevenLabs microphone startup timed out',
     );
-    this.#assertCurrent(generation, attempt);
+    if (!this.#isAttemptCurrent(generation, attempt)) {
+      stopTracks(stream);
+      this.#assertCurrent(generation, attempt);
+    }
     this.#stream = stream;
     for (const track of stream.getAudioTracks()) track.enabled = !this.#muted;
     const source = context.createMediaStreamSource(stream);
@@ -371,7 +377,9 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
 
   #onMessage = (event: MessageEvent): void => {
     const socket = this.#socket;
-    if (!socket || typeof event.data !== 'string') return;
+    const attempt = this.#abort;
+    const generation = this.#generation;
+    if (!socket || !attempt || typeof event.data !== 'string') return;
     const frame = parseFrame(event.data);
     if (!frame) return;
     if (frame.type === 'ping') {
@@ -393,7 +401,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
       this.#playAudio(frame.audio_base_64);
     } else if (frame.type === 'client_tool_call') {
       const id = frame.tool_call_id;
-      if (!id || this.#toolCalls.has(id)) return;
+      if (!id || id.trim().length === 0 || this.#toolCalls.has(id)) return;
       if (this.#toolCalls.size >= MAX_TOOL_CALLS) {
         this.#fail('ElevenLabs tool call limit reached');
         return;
@@ -421,6 +429,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
         'user',
         frame.text,
       );
+      if (!this.#ownsMessage(socket, generation, attempt)) return;
       this.#emit({
         type: 'transcript',
         role: 'user',
@@ -428,11 +437,32 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
         final: true,
       });
     } else if (frame.type === 'agent_response') {
+      this.#rememberAgentResponse(frame.text, frame.event_id);
       this.#transcripts.complete(
         `elevenlabs-agent-${frame.event_id}`,
         'assistant',
         frame.text,
       );
+      if (!this.#ownsMessage(socket, generation, attempt)) return;
+      this.#emit({
+        type: 'transcript',
+        role: 'assistant',
+        text: frame.text,
+        final: true,
+      });
+    } else if (frame.type === 'agent_response_correction') {
+      const originalId = this.#agentResponseIds.get(
+        frame.original_agent_response,
+      );
+      if (originalId === undefined || !Number.isFinite(originalId)) return;
+      this.#agentResponseIds.delete(frame.original_agent_response);
+      this.#rememberAgentResponse(frame.text, originalId);
+      this.#transcripts.complete(
+        `elevenlabs-agent-${originalId}`,
+        'assistant',
+        frame.text,
+      );
+      if (!this.#ownsMessage(socket, generation, attempt)) return;
       this.#emit({
         type: 'transcript',
         role: 'assistant',
@@ -443,6 +473,18 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
       this.#fail('ElevenLabs conversation failed');
     }
   };
+
+  #rememberAgentResponse(text: string, eventId: number): void {
+    if (this.#agentResponseIds.has(text)) {
+      this.#agentResponseIds.set(text, Number.NaN);
+      return;
+    }
+    this.#agentResponseIds.set(text, eventId);
+    if (this.#agentResponseIds.size > MAX_AGENT_RESPONSE_CORRELATIONS) {
+      const oldest = this.#agentResponseIds.keys().next().value;
+      if (oldest !== undefined) this.#agentResponseIds.delete(oldest);
+    }
+  }
 
   #playAudio(encoded: string): void {
     const context = this.#context;
@@ -477,6 +519,8 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
 
   async #dispose(): Promise<void> {
     this.#ready = false;
+    this.#muted = false;
+    this.#agentResponseIds.clear();
     const socket = this.#socket;
     this.#socket = undefined;
     const listeners = this.#socketListeners;
@@ -732,6 +776,15 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
       this.#fail('Conversation send failed');
       return false;
     }
+  }
+  #ownsMessage(
+    socket: WebSocket,
+    generation: number,
+    attempt: AbortController,
+  ): boolean {
+    return (
+      this.#socket === socket && this.#isAttemptCurrent(generation, attempt)
+    );
   }
   #ownsAttempt(generation: number, attempt: AbortController): boolean {
     return generation === this.#generation && this.#abort === attempt;

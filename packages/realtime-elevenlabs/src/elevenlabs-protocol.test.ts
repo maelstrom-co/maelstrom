@@ -116,7 +116,12 @@ describe('ElevenAgents WebSocket protocol parsing', () => {
           },
         }),
       ),
-    ).toEqual({ type: 'agent_response', event_id: 23, text: 'new' });
+    ).toEqual({
+      type: 'agent_response_correction',
+      event_id: 23,
+      original_agent_response: 'old',
+      text: 'new',
+    });
   });
 
   test('rejects malformed or legacy-flat tool, timing and audio data', () => {
@@ -153,6 +158,25 @@ describe('ElevenAgents WebSocket protocol parsing', () => {
         }),
       ),
     ).toBeUndefined();
+  });
+
+  test('rejects deeply nested tool arguments instead of throwing', () => {
+    const nested = `[`.repeat(12_000) + '"leaf"' + ']'.repeat(12_000);
+    const frame = `{"type":"client_tool_call","client_tool_call":{"tool_call_id":"nested","tool_name":"submit_intent","parameters":{"value":${nested}}}}`;
+    expect(() => parseFrame(frame)).not.toThrow();
+    expect(parseFrame(frame)).toBeUndefined();
+    expect(
+      parseFrame(
+        JSON.stringify({
+          type: 'client_tool_call',
+          client_tool_call: {
+            tool_call_id: 'normal',
+            tool_name: 'submit_intent',
+            parameters: { intent: 'open calendar' },
+          },
+        }),
+      ),
+    ).toMatchObject({ type: 'client_tool_call' });
   });
 
   test('keeps only safe error category, never provider message', () => {
