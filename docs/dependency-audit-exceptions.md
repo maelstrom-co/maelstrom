@@ -1,6 +1,7 @@
 # Dependency audit exceptions
 
-CI and release builds audit the complete lockfile with `bun audit`.
+Dependency-changing pull requests compare the complete workspace lockfile against the base revision. Only new moderate, high, or critical advisories block those PRs. Pushes to `main` and release builds run `bun audit --audit-level=moderate`. The daily audit runs `bun audit` without a severity threshold and reports all findings to the dependency audit owners.
+
 There are no active workspace audit exceptions.
 
 The [deepmerge exception](https://github.com/advisories/GHSA-gcqx-w48m-w2h4) was retired after removing unused Nx/Jest scaffolding and its dependency chain.
