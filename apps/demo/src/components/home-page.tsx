@@ -22,9 +22,11 @@ import {
   playgroundKeyStore,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
+import { startDemoConversation } from '../lib/speech-admission';
 import { useFlashInstances } from '../lib/use-touched-instances';
 import {
   availableVoiceProviders,
+  selectVoiceProvider,
   voiceProviderStore,
 } from '../lib/voice-provider';
 import { DemoHeader } from './demo-header';
@@ -32,6 +34,7 @@ import { FirstRunHint } from './first-run-hint';
 import { IntentInput } from './intent-input';
 import { KeyDrawer } from './key-drawer';
 import { KeylessDemo } from './keyless-demo';
+import { StandaloneSpeech } from './standalone-speech';
 import { SuggestionChips } from './suggestion-chips';
 import { VesselOptionSync } from './vessel-option-sync';
 import { VoiceProviderSelect } from './voice-provider-select';
@@ -50,6 +53,20 @@ export function HomePage() {
   // session boundary from outside the provider tree — needed when an existing
   // key changes or is cleared.
   const [keyEpoch, setKeyEpoch] = useState(0);
+  const [speechPanelRequest, setSpeechPanelRequest] = useState(false);
+  const [cleanupMessage, setCleanupMessage] = useState('');
+  const elevenLabsSetupReceiptRef = useRef<object | null>(null);
+  const elevenLabsSetupGenerationRef = useRef(0);
+  const saveElevenLabsSetupOpenAIKey = useCallback(
+    (key: string) => {
+      if (playgroundKeyStore.state.apiKey === key) return;
+      setPlaygroundKey(key);
+      if (!browserKeyMode) return;
+      diagnosticCapture.stop();
+      setKeyEpoch((epoch) => epoch + 1);
+    },
+    [browserKeyMode],
+  );
   // Start closed on both server and client to keep hydration deterministic.
   // A browser-owned localhost key is memory-only, so prompt after hydration
   // whenever the local server starts without its own OpenAI key.
@@ -107,13 +124,14 @@ export function HomePage() {
         : DEFAULT_LAYOUT,
     [layoutHostWidth],
   );
+  const connectorApiKey = browserKeyMode ? apiKey : null;
   const connector = useMemo(() => {
-    if (browserKeyMode && !apiKey) return null;
+    if (browserKeyMode && !connectorApiKey) return null;
     return createDemoConnector({
       sessionId,
       getApiKey: () => playgroundKeyStore.state.apiKey,
     });
-  }, [apiKey, browserKeyMode, sessionId]);
+  }, [browserKeyMode, connectorApiKey, sessionId]);
   useEffect(() => {
     if (connector && layoutHostWidth !== null) return;
     const layoutHost = layoutHostRef.current;
@@ -152,6 +170,14 @@ export function HomePage() {
             onResumeIntentHandled={() => setResumeIntent(false)}
             autoStartVoice={autoStartVoice}
             onAutoStartVoiceHandled={() => setAutoStartVoice(false)}
+            onOpenAIApiKeySave={saveElevenLabsSetupOpenAIKey}
+            requestSpeechPanel={speechPanelRequest}
+            onSpeechPanelRequestHandled={() => setSpeechPanelRequest(false)}
+            onSpeechSetupSaved={() => setSpeechPanelRequest(true)}
+            cleanupMessage={cleanupMessage}
+            setCleanupMessage={setCleanupMessage}
+            setupReceiptRef={elevenLabsSetupReceiptRef}
+            setupGenerationRef={elevenLabsSetupGenerationRef}
           />
         </m.Provider>
       ) : connector ? null : (
@@ -163,6 +189,11 @@ export function HomePage() {
             setBlockedSubmit(true);
             setDrawerOpen(true);
           }}
+          onSpeechSetupSaved={() => setSpeechPanelRequest(true)}
+          cleanupMessage={cleanupMessage}
+          setCleanupMessage={setCleanupMessage}
+          setupReceiptRef={elevenLabsSetupReceiptRef}
+          setupGenerationRef={elevenLabsSetupGenerationRef}
         />
       )}
       <m.Devtools />
@@ -223,6 +254,14 @@ interface DemoAppProps {
   readonly onResumeIntentHandled: () => void;
   readonly autoStartVoice: boolean;
   readonly onAutoStartVoiceHandled: () => void;
+  readonly onOpenAIApiKeySave: (apiKey: string) => void;
+  readonly requestSpeechPanel: boolean;
+  readonly onSpeechPanelRequestHandled: () => void;
+  readonly onSpeechSetupSaved: () => void;
+  readonly cleanupMessage: string;
+  readonly setCleanupMessage: (message: string) => void;
+  readonly setupReceiptRef: { current: object | null };
+  readonly setupGenerationRef: { current: number };
 }
 
 function DemoApp({
@@ -235,22 +274,53 @@ function DemoApp({
   onResumeIntentHandled,
   autoStartVoice,
   onAutoStartVoiceHandled,
+  onOpenAIApiKeySave,
+  requestSpeechPanel,
+  onSpeechPanelRequestHandled,
+  onSpeechSetupSaved,
+  cleanupMessage,
+  setCleanupMessage,
+  setupReceiptRef,
+  setupGenerationRef,
 }: DemoAppProps) {
   const { isProcessing } = m.useMaelstrom();
   const {
     state: voiceState,
+    provider: activeProvider,
     error: voiceError,
     connect: connectVoice,
+    disconnect: disconnectVoice,
+    switchProvider: switchVoiceProvider,
   } = m.useVoice();
   const thinking = isProcessing || voiceState === 'thinking';
   const browserKeyMode = usesBrowserKey();
   const browserOpenAIVoice = usesBrowserOpenAIVoice();
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
+  const [providerSwitchFailed, setProviderSwitchFailed] = useState(false);
+  const [voiceStartBlocked, setVoiceStartBlocked] = useState(false);
+
+  const attemptVoiceStart = useCallback(() => {
+    const started = startDemoConversation(connectVoice);
+    setVoiceStartBlocked(!started);
+    return started;
+  }, [connectVoice]);
 
   useEffect(() => {
     if (!autoStartVoice) return;
     onAutoStartVoiceHandled();
-    void connectVoice().catch(() => {});
-  }, [autoStartVoice, connectVoice, onAutoStartVoiceHandled]);
+    attemptVoiceStart();
+  }, [autoStartVoice, attemptVoiceStart, onAutoStartVoiceHandled]);
+
+  useEffect(() => {
+    if (
+      voiceState === 'connected' ||
+      voiceState === 'listening' ||
+      voiceState === 'thinking' ||
+      voiceState === 'speaking'
+    ) {
+      setVoiceStartBlocked(false);
+    }
+  }, [voiceState]);
 
   // For browser-key OpenAI voice, a mint failure or a Live exchange the key
   // could not authorize means the visitor's key is missing or rejected, not a
@@ -283,7 +353,53 @@ function DemoApp({
         <VoiceProviderSelect
           useVoice={m.useVoice}
           options={availableVoiceProviders()}
-        />
+          compactMenu
+          onSetupRequired={() =>
+            setConversationSetupRequest((request) => request + 1)
+          }
+          onSwitchSuccess={(provider) => {
+            if (provider === 'elevenlabs') setProviderSwitchFailed(false);
+          }}
+        >
+          <StandaloneSpeech
+            embedded
+            disconnectConversation={disconnectVoice}
+            onOpenAIApiKeySave={onOpenAIApiKeySave}
+            requestConversationSetup={conversationSetupRequest}
+            requestSpeechPanel={requestSpeechPanel}
+            onSpeechSetupSaved={onSpeechSetupSaved}
+            setupReceiptRef={setupReceiptRef}
+            setupGenerationRef={setupGenerationRef}
+            cleanupMessage={cleanupMessage}
+            setCleanupMessage={setCleanupMessage}
+            onSpeechPanelRequestHandled={onSpeechPanelRequestHandled}
+            onSpeechPanelClosed={onSpeechPanelRequestHandled}
+            onConversationSetupSaved={() => {
+              setProviderSwitchFailed(false);
+              void switchVoiceProvider('elevenlabs').catch(() => {
+                selectVoiceProvider(activeProvider);
+                setProviderSwitchFailed(true);
+              });
+            }}
+          />
+        </VoiceProviderSelect>
+        {providerSwitchFailed && (
+          <span role="alert" className="text-xs text-pink">
+            Could not switch voice provider. Try again.
+          </span>
+        )}
+        {voiceStartBlocked && (
+          <span role="alert" className="text-xs text-pink">
+            Voice is busy with speech playback. Try starting voice again.
+            <button
+              type="button"
+              className="ml-2 underline"
+              onClick={attemptVoiceStart}
+            >
+              Retry voice start
+            </button>
+          </span>
+        )}
         {browserKeyMode && (
           <button
             type="button"

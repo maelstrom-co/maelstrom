@@ -37,13 +37,13 @@
   ],
   "references": [
     {
-      "path": "../../packages/telemetry/tsconfig.lib.json"
-    },
-    {
-      "path": "../../packages/devtools/tsconfig.lib.json"
+      "path": "../../packages/realtime-elevenlabs/tsconfig.lib.json"
     },
     {
       "path": "../../packages/react-devtools/tsconfig.lib.json"
+    },
+    {
+      "path": "../../packages/speech-elevenlabs/tsconfig.lib.json"
     },
     {
       "path": "../../packages/realtime-vad/tsconfig.lib.json"
@@ -82,9 +82,6 @@
       "path": "../../packages/react/tsconfig.lib.json"
     },
     {
-      "path": "../../packages/protocol/tsconfig.lib.json"
-    },
-    {
       "path": "../../packages/planner-llm/tsconfig.lib.json"
     },
     {
@@ -97,7 +94,16 @@
       "path": "../../packages/connectors/tsconfig.lib.json"
     },
     {
+      "path": "../../packages/telemetry/tsconfig.lib.json"
+    },
+    {
       "path": "../../packages/client/tsconfig.lib.json"
+    },
+    {
+      "path": "../../packages/devtools/tsconfig.lib.json"
+    },
+    {
+      "path": "../../packages/protocol/tsconfig.lib.json"
     },
     {
       "path": "../../infra/platform/tsconfig.lib.json"

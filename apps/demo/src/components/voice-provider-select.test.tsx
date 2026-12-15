@@ -17,7 +17,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { createMockConnector } from '../lib/__tests__/mock-connector';
 import {
+  clearElevenLabsApiKey,
   clearPlaygroundKey,
+  playgroundKeyStore,
+  setElevenLabsAgentId,
+  setElevenLabsApiKey,
+  setElevenLabsVoiceId,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
@@ -27,6 +32,11 @@ const { fixtures, FixtureAdapter } = vi.hoisted(() => {
   const fixtures = {
     adapters: [] as FixtureAdapter[],
     fail: false,
+    provision: vi.fn(async () => ({
+      agentId: 'fixture-agent',
+      receipt: { session: 'receipt-canary' },
+    })),
+    cleanup: vi.fn(async () => {}),
   };
 
   class FixtureAdapter implements RealtimeProviderAdapter {
@@ -77,6 +87,14 @@ vi.mock('@maelstrom-co/realtime-openai-live', () => ({
 vi.mock('@maelstrom-co/realtime-livekit', () => ({
   LiveKitAdapter: class extends FixtureAdapter {},
 }));
+vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
+  ElevenLabsAdapter: class extends FixtureAdapter {},
+  cleanupElevenLabsAgent: fixtures.cleanup,
+  setupElevenLabsAgent: fixtures.provision,
+  ElevenLabsSetupError: class extends Error {
+    readonly code = 'UNKNOWN_OUTCOME';
+  },
+}));
 vi.mock('../lib/connector', () => ({
   createDemoConnector: () => createMockConnector(),
 }));
@@ -84,13 +102,24 @@ vi.mock('../lib/hosted-vad', () => ({
   HOSTED_VAD_MODEL: 'legacy',
   preloadHostedVadAssets: async () => {},
 }));
+vi.mock('../lib/elevenlabs-local-testing', () => ({
+  isElevenLabsLocalTestingAvailable: () => true,
+}));
 
 beforeEach(() => {
   vi.stubEnv('VITE_HOSTED', '1');
   vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
   fixtures.adapters = [];
   fixtures.fail = false;
+  fixtures.provision.mockReset();
+  fixtures.provision.mockResolvedValue({
+    agentId: 'fixture-agent',
+    receipt: { session: 'receipt-canary' },
+  });
+  fixtures.cleanup.mockReset();
+  fixtures.cleanup.mockResolvedValue(undefined);
   selectVoiceProvider('live');
+  clearElevenLabsApiKey();
   setPlaygroundKey('fixture-initial-key-1234567890');
   vi.stubGlobal(
     'ResizeObserver',
@@ -117,6 +146,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearPlaygroundKey();
+  clearElevenLabsApiKey();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -131,21 +161,21 @@ it.each(['remove', 'replace'] as const)(
       release = resolve;
     });
     old.close = () => pending;
-    fireEvent.change(screen.getByLabelText('Voice provider'), {
-      target: { value: 'realtime' },
-    });
+    fireEvent.click(screen.getByText('Voice').closest('summary')!);
+    fireEvent.click(screen.getByRole('button', { name: 'OpenAI Realtime' }));
     expect(
-      screen.getByLabelText('Voice provider').hasAttribute('disabled'),
+      (
+        screen.getByRole('group', {
+          name: 'Conversation',
+        }) as HTMLFieldSetElement
+      ).disabled,
     ).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'API key' }));
     if (mode === 'remove') {
       fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
-      fireEvent.change(screen.getByLabelText('Voice provider'), {
-        target: { value: 'realtime' },
-      });
-      fireEvent.change(screen.getByLabelText('Voice provider'), {
-        target: { value: 'live' },
-      });
+      fireEvent.click(screen.getByText('Voice').closest('summary')!);
+      fireEvent.click(screen.getByRole('button', { name: 'OpenAI Realtime' }));
+      fireEvent.click(screen.getByRole('button', { name: 'GPT-Live' }));
     } else {
       fireEvent.change(screen.getByLabelText('API key'), {
         target: { value: 'fixture-replacement-key-1234567890' },
@@ -160,9 +190,7 @@ it.each(['remove', 'replace'] as const)(
       await pending;
     });
     expect(voiceProviderStore.state.provider).toBe('live');
-    expect(
-      screen.getByRole('option', { name: 'GPT-Live', selected: true }),
-    ).toBeDefined();
+    expect(screen.getByRole('button', { name: 'GPT-Live' })).toBeDefined();
     expect(fixtures.adapters).toHaveLength(currentCount);
     expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(
       true,
@@ -170,23 +198,246 @@ it.each(['remove', 'replace'] as const)(
   },
 );
 
+it('selects local ElevenLabs from the single Voice menu without starting a connection', async () => {
+  vi.stubEnv('VITE_HOSTED', '0');
+  vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
+  vi.stubEnv('DEV', true);
+  setElevenLabsApiKey('visitor-elevenlabs-key');
+  setElevenLabsAgentId('private-agent');
+  setElevenLabsVoiceId('shared-voice');
+  render(<HomePage />);
+
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(screen.getByRole('button', { name: /elevenlabs agents/i }));
+
+  await waitFor(() =>
+    expect(voiceProviderStore.state.provider).toBe('elevenlabs'),
+  );
+  expect(
+    screen
+      .getByRole('button', { name: /elevenlabs agents \(local testing\)/i })
+      .getAttribute('aria-pressed'),
+  ).toBe('true');
+  expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(true);
+});
+
+it('opens setup instead of switching an unconfigured connected session to ElevenLabs', async () => {
+  vi.stubEnv('VITE_HOSTED', '0');
+  vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
+  vi.stubEnv('DEV', true);
+  render(<HomePage />);
+
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: /elevenlabs agents \(local testing\)/i,
+    }),
+  );
+
+  expect(voiceProviderStore.state.provider).toBe('live');
+  expect(
+    screen.getByRole('dialog', { name: /add your elevenlabs key/i }),
+  ).toBeTruthy();
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(voiceProviderStore.state.provider).toBe('live');
+  expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(true);
+});
+
+it('saves local setup into the selected session without starting until Start voice', async () => {
+  vi.stubEnv('VITE_HOSTED', '0');
+  vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
+  vi.stubEnv('DEV', true);
+  render(<HomePage />);
+  fireEvent.click(screen.getByLabelText('Start voice'));
+  await waitFor(() =>
+    expect(
+      fixtures.adapters.some(
+        (adapter) =>
+          adapter.constructor.name === 'OpenAILiveAdapter' &&
+          adapter.starts === 1,
+      ),
+    ).toBe(true),
+  );
+
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: /elevenlabs agents \(local testing\)/i,
+    }),
+  );
+  expect(voiceProviderStore.state.provider).toBe('live');
+  expect(
+    screen.getByRole('dialog', { name: /add your elevenlabs key/i }),
+  ).toBeTruthy();
+  const liveAdapter = fixtures.adapters.find(
+    (adapter) => adapter.constructor.name === 'OpenAILiveAdapter',
+  );
+  expect(liveAdapter?.starts).toBe(1);
+  fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
+    target: { value: 'visitor-elevenlabs-key' },
+  });
+  fireEvent.change(screen.getByLabelText('ElevenLabs voice ID'), {
+    target: { value: 'visitor-voice' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() =>
+    expect(voiceProviderStore.state.provider).toBe('elevenlabs'),
+  );
+  expect(fixtures.provision).toHaveBeenCalledWith({
+    apiKey: 'visitor-elevenlabs-key',
+    voiceId: 'visitor-voice',
+    signal: expect.any(AbortSignal),
+  });
+  expect(screen.queryByLabelText('Complete text')).toBeNull();
+  expect(liveAdapter?.starts).toBe(1);
+  const elevenLabsAdapter = fixtures.adapters.find(
+    (adapter) => adapter.constructor.name === 'ElevenLabsAdapter',
+  );
+  expect(elevenLabsAdapter?.starts).toBe(0);
+  fireEvent.click(screen.getByLabelText('Start voice'));
+  await waitFor(() => expect(elevenLabsAdapter?.starts).toBe(1));
+  expect(liveAdapter?.starts).toBe(1);
+});
+
+it('keeps the previous provider when provisioning fails and does not start voice', async () => {
+  vi.stubEnv('VITE_HOSTED', '0');
+  vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
+  vi.stubEnv('DEV', true);
+  fixtures.provision.mockRejectedValueOnce(
+    new Error('offline fixture failure'),
+  );
+  render(<HomePage />);
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: /elevenlabs agents \(local testing\)/i,
+    }),
+  );
+  fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
+    target: { value: 'visitor-elevenlabs-key' },
+  });
+  fireEvent.change(screen.getByLabelText('ElevenLabs voice ID'), {
+    target: { value: 'visitor-voice' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() =>
+    expect(screen.getByRole('alert').textContent).toMatch(
+      /offline fixture failure/i,
+    ),
+  );
+  expect(voiceProviderStore.state.provider).toBe('live');
+  expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(true);
+});
+
+it('preserves an explicit TTS setup request across the browser-key session mount', async () => {
+  vi.stubEnv('VITE_HOSTED', '0');
+  vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
+  vi.stubEnv('DEV', true);
+  clearPlaygroundKey();
+  render(<HomePage />);
+  if (screen.queryByRole('dialog')) {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  }
+
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(
+    screen.getByRole('button', { name: 'ElevenLabs text-to-speech' }),
+  );
+  fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
+    target: { value: 'visitor-elevenlabs-key' },
+  });
+  fireEvent.change(screen.getByLabelText('OpenAI planning API key'), {
+    target: { value: 'visitor-openai-key-for-keyless-transition' },
+  });
+  fireEvent.change(screen.getByLabelText('ElevenLabs voice ID'), {
+    target: { value: 'visitor-voice' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  expect(voiceProviderStore.state.provider).toBe('live');
+  await waitFor(() =>
+    expect(screen.getByLabelText('Complete text')).toBeTruthy(),
+  );
+  expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(true);
+  expect(JSON.stringify(playgroundKeyStore.state)).not.toContain(
+    'receipt-canary',
+  );
+  expect(localStorage.length).toBe(0);
+  fireEvent.click(
+    screen.getByRole('button', { name: /delete provisioned agent/i }),
+  );
+  await waitFor(() =>
+    expect(fixtures.cleanup).toHaveBeenCalledWith({
+      apiKey: 'visitor-elevenlabs-key',
+      agentId: 'fixture-agent',
+      receipt: { session: 'receipt-canary' },
+      signal: expect.any(AbortSignal),
+    }),
+  );
+});
+
+it('keeps the first browser-key setup selected across the key-triggered session mount', async () => {
+  vi.stubEnv('VITE_HOSTED', '0');
+  vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
+  vi.stubEnv('DEV', true);
+  clearPlaygroundKey();
+  render(<HomePage />);
+  if (screen.queryByRole('dialog')) {
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  }
+
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(
+    screen.getByRole('button', {
+      name: /elevenlabs agents \(local testing\)/i,
+    }),
+  );
+  fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
+    target: { value: 'visitor-elevenlabs-key' },
+  });
+  fireEvent.change(screen.getByLabelText('OpenAI planning API key'), {
+    target: { value: 'visitor-openai-key-for-keyless-transition' },
+  });
+  fireEvent.change(screen.getByLabelText('ElevenLabs voice ID'), {
+    target: { value: 'visitor-voice' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await waitFor(() =>
+    expect(playgroundKeyStore.state.apiKey).toBe(
+      'visitor-openai-key-for-keyless-transition',
+    ),
+  );
+  expect(voiceProviderStore.state.provider).toBe('elevenlabs');
+  expect(screen.queryByLabelText('Complete text')).toBeNull();
+  expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(true);
+  const orb = await screen.findByLabelText('Start voice');
+  fireEvent.click(orb);
+  await waitFor(() =>
+    expect(fixtures.adapters.some((adapter) => adapter.starts === 1)).toBe(
+      true,
+    ),
+  );
+  const started = fixtures.adapters.filter((adapter) => adapter.starts > 0);
+  expect(started).toHaveLength(1);
+  expect(started[0]?.constructor.name).toBe('ElevenLabsAdapter');
+});
+
 it('shows actionable switch failure without changing the selected mode and allows retry', async () => {
   render(<HomePage />);
   fixtures.fail = true;
-  fireEvent.change(screen.getByLabelText('Voice provider'), {
-    target: { value: 'realtime' },
-  });
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(screen.getByRole('button', { name: 'OpenAI Realtime' }));
   await waitFor(() =>
     expect(screen.getByRole('alert').textContent).toMatch(/switch.*try again/i),
   );
-  expect(
-    screen.getByRole('option', { name: 'GPT-Live', selected: true }),
-  ).toBeDefined();
+  expect(screen.getByRole('alert').closest('details')).toBeNull();
+  expect(screen.getByRole('button', { name: 'GPT-Live' })).toBeDefined();
   expect(voiceProviderStore.state.provider).toBe('live');
   fixtures.fail = false;
-  fireEvent.change(screen.getByLabelText('Voice provider'), {
-    target: { value: 'realtime' },
-  });
+  fireEvent.click(screen.getByRole('button', { name: 'OpenAI Realtime' }));
   await waitFor(() =>
     expect(voiceProviderStore.state.provider).toBe('realtime'),
   );

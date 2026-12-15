@@ -876,7 +876,8 @@ describe('RealtimeSession — refused settle', () => {
     };
   }
 
-  it('answers ok:false when the settled work reports a refusal', async () => {
+  it('answers ok:false when settled work reports a refusal without logging its error', async () => {
+    const debugSpy = spyOn(console, 'debug').mockImplementation(() => {});
     const adapter = makeMockAdapter();
     const events: SidechannelEvent[] = [];
     const { instance, settle } = makeRefusingInstance();
@@ -885,32 +886,47 @@ describe('RealtimeSession — refused settle', () => {
       instance,
       sessionId: testSessionId,
       onEvent: (e) => events.push(e),
+      debug: true,
     });
-    await session.connect();
+    try {
+      await session.connect();
 
-    adapter.emitToolCall({
-      callId: 'c1',
-      name: 'submit_intent',
-      argumentsJson: '{"intent":"show labs"}',
-    });
-    await flushMicrotasks();
-    settle(err(refusal));
-    await flushMicrotasks();
+      adapter.emitToolCall({
+        callId: 'c1',
+        name: 'submit_intent',
+        argumentsJson: '{"intent":"show labs"}',
+      });
+      await flushMicrotasks();
+      settle(err(refusal));
+      await flushMicrotasks();
 
-    expect(adapter.toolResults).toHaveLength(1);
-    expect(adapter.toolResults[0]).toEqual({
-      callId: 'c1',
-      output: {
-        ok: false,
-        summary: 'Something went wrong applying that change.',
-      },
-    });
-    expect(
-      events.some((e) => e.type === 'timing' && e.label === 'update_ui.error'),
-    ).toBe(true);
-    expect(events.some((e) => e.type === 'tool_result' && e.ok === true)).toBe(
-      false,
-    );
+      expect(adapter.toolResults).toHaveLength(1);
+      expect(adapter.toolResults[0]).toEqual({
+        callId: 'c1',
+        output: {
+          ok: false,
+          summary: 'Something went wrong applying that change.',
+        },
+      });
+      expect(
+        events.some(
+          (e) => e.type === 'timing' && e.label === 'update_ui.error',
+        ),
+      ).toBe(true);
+      expect(
+        events.some((e) => e.type === 'tool_result' && e.ok === true),
+      ).toBe(false);
+      expect(debugSpy).toHaveBeenCalledWith(
+        expect.anything(),
+        'submit_intent: settle reported a refusal',
+      );
+      expect(JSON.stringify(debugSpy.mock.calls)).not.toContain(
+        refusal.message,
+      );
+    } finally {
+      await session.dispose();
+      debugSpy.mockRestore();
+    }
   });
 
   it('still answers ok:true when the settled work reports success', async () => {
@@ -1286,6 +1302,42 @@ describe('RealtimeSession — domain-data boundary', () => {
 
     expect(instance.submitted).toEqual(['show labs']);
     expect(typeof instance.submitted[0]).toBe('string');
+  });
+
+  it('does not log provider tool payloads or submitted intent text', async () => {
+    const debugSpy = spyOn(console, 'debug').mockImplementation(() => {});
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+    const { session, adapter, instance } = makeHarness(
+      emptySnapshot,
+      emptyCapabilitySnapshot,
+      {},
+      true,
+    );
+    try {
+      await session.connect();
+      const canary = 'private-voice-payload-7f4135';
+      adapter.emitToolCall({
+        callId: 'sensitive-call-id',
+        name: 'submit_intent',
+        argumentsJson: JSON.stringify({ intent: canary }),
+      });
+      await flushMicrotasks();
+      instance.settle();
+      await flushMicrotasks();
+      expect(adapter.toolResults).toHaveLength(1);
+      expect(adapter.toolResults[0]?.output).toMatchObject({ ok: true });
+
+      const logged = JSON.stringify([
+        ...debugSpy.mock.calls,
+        ...warnSpy.mock.calls,
+      ]);
+      expect(logged).not.toContain(canary);
+      expect(logged).not.toContain('sensitive-call-id');
+    } finally {
+      await session.dispose();
+      debugSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
   });
 
   it('the get_ui_state snapshot carries only structural keys, no vessel contents', async () => {

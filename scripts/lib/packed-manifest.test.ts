@@ -147,6 +147,12 @@ describe('release package coverage', () => {
     expect(entries.map((pkg) => pkg.name)).toContain(
       '@maelstrom-co/realtime-openai-live-server',
     );
+    expect(entries.map((pkg) => pkg.name)).toContain(
+      '@maelstrom-co/realtime-elevenlabs',
+    );
+    expect(entries.map((pkg) => pkg.name)).toContain(
+      '@maelstrom-co/speech-elevenlabs',
+    );
   });
 });
 

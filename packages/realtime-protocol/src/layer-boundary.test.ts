@@ -131,6 +131,7 @@ const BROWSER_PACKAGES = new Set([
   '@maelstrom-co/react',
   '@maelstrom-co/react-realtime',
   '@maelstrom-co/realtime',
+  '@maelstrom-co/realtime-elevenlabs',
   '@maelstrom-co/realtime-livekit',
   '@maelstrom-co/realtime-openai',
   '@maelstrom-co/realtime-openai-live',
