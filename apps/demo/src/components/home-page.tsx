@@ -311,6 +311,17 @@ function DemoApp({
     attemptVoiceStart();
   }, [autoStartVoice, attemptVoiceStart, onAutoStartVoiceHandled]);
 
+  useEffect(() => {
+    if (
+      voiceState === 'connected' ||
+      voiceState === 'listening' ||
+      voiceState === 'thinking' ||
+      voiceState === 'speaking'
+    ) {
+      setVoiceStartBlocked(false);
+    }
+  }, [voiceState]);
+
   // For browser-key OpenAI voice, a mint failure or a Live exchange the key
   // could not authorize means the visitor's key is missing or rejected, not a
   // server misconfiguration. Reopen the drawer with the safe error text

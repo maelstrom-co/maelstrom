@@ -262,6 +262,31 @@ describe('HomePage voice key errors', () => {
     expect(view.queryByRole('alert')).toBeNull();
   });
 
+  it('clears blocked-start feedback when ordinary voice startup succeeds', async () => {
+    clearPlaygroundKey();
+    selectVoiceProvider('live');
+    const owner = Symbol('test-speech-owner');
+    speechAdmissionStore.setState(() => ({ owner }));
+    const connect = vi.fn(async () => {});
+    voiceResult = { ...voiceResult, connect };
+    const view = await renderHome();
+
+    fireEvent.click(view.getByRole('button', { name: /save key/i }));
+    expect((await view.findByRole('alert')).textContent).toContain(
+      'Voice is busy with speech playback.',
+    );
+    expect(connect).not.toHaveBeenCalled();
+
+    speechAdmissionStore.setState(() => ({ owner: null }));
+    expect(view.getByRole('alert').textContent).toContain(
+      'Voice is busy with speech playback.',
+    );
+
+    voiceResult.state = 'connected';
+    view.rerender(<HomePage />);
+    await waitFor(() => expect(view.queryByRole('alert')).toBeNull());
+  });
+
   it('preserves cleanup status when removing the OpenAI key swaps the demo subtree', async () => {
     const view = await renderHome();
     openVoiceMenu(view);
