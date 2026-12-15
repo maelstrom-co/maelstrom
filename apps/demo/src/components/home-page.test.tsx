@@ -18,8 +18,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPlaygroundKey,
   playgroundKeyStore,
+  setElevenLabsAgentId,
+  setElevenLabsApiKey,
+  setElevenLabsVoiceId,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
+import { speechAdmissionStore } from '../lib/speech-admission';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
 
 interface VoiceResultStub {
@@ -125,13 +129,23 @@ vi.doMock('./key-drawer', () => ({
   KeyDrawer: ({
     isOpen,
     errorMessage,
+    onSave,
   }: {
     isOpen: boolean;
     errorMessage?: string | null;
+    onSave: (key: string) => void;
   }) =>
     isOpen ? (
       <div role="dialog" aria-label="API key">
         {errorMessage}
+        {!errorMessage && (
+          <button
+            type="button"
+            onClick={() => onSave('test-only-not-a-provider-key')}
+          >
+            Save key
+          </button>
+        )}
       </div>
     ) : null,
 }));
@@ -169,6 +183,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   clearPlaygroundKey();
+  speechAdmissionStore.setState(() => ({ owner: null }));
   vi.unstubAllGlobals();
 });
 
@@ -195,6 +210,56 @@ describe('HomePage voice key errors', () => {
     expect(view.getByRole('alert').textContent).not.toContain(
       'private switch detail',
     );
+  });
+
+  it('clears the setup-switch alert when a menu retry activates ElevenLabs', async () => {
+    let switchAttempts = 0;
+    voiceResult = {
+      ...voiceResult,
+      provider: 'live',
+      switchProvider: async () => {
+        switchAttempts++;
+        if (switchAttempts === 1) throw new Error('private switch detail');
+        voiceResult.provider = 'elevenlabs';
+      },
+    };
+    const view = await renderHome();
+    openVoiceMenu(view);
+    fireEvent.click(
+      view.getByRole('button', { name: /complete elevenlabs setup/i }),
+    );
+    await waitFor(() => expect(view.getByRole('alert')).toBeTruthy());
+    setElevenLabsApiKey('visitor-elevenlabs-key');
+    setElevenLabsAgentId('visitor-agent');
+    setElevenLabsVoiceId('visitor-voice');
+
+    openVoiceMenu(view);
+    fireEvent.click(view.getByRole('button', { name: /elevenlabs agents/i }));
+    view.rerender(<HomePage />);
+
+    await waitFor(() => expect(view.queryByRole('alert')).toBeNull());
+    expect(voiceProviderStore.state.provider).toBe('elevenlabs');
+  });
+
+  it('reports a refused automatic voice start and lets visitors retry after speech cleanup', async () => {
+    clearPlaygroundKey();
+    selectVoiceProvider('live');
+    const owner = Symbol('test-speech-owner');
+    speechAdmissionStore.setState(() => ({ owner }));
+    const connect = vi.fn(async () => {});
+    voiceResult = { ...voiceResult, connect };
+    const view = await renderHome();
+
+    fireEvent.click(view.getByRole('button', { name: /save key/i }));
+    expect((await view.findByRole('alert')).textContent).toContain(
+      'Voice is busy with speech playback. Try starting voice again.',
+    );
+    expect(connect).not.toHaveBeenCalled();
+
+    speechAdmissionStore.setState(() => ({ owner: null }));
+    fireEvent.click(view.getByRole('button', { name: /retry voice start/i }));
+    expect(connect).toHaveBeenCalledOnce();
+    expect(view.queryByRole('alert')).toBeNull();
   });
 
   it('preserves cleanup status when removing the OpenAI key swaps the demo subtree', async () => {

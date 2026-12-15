@@ -1,9 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 async function stubExternalServices(page: Page): Promise<void> {
+  const configuredOrigin = new URL(
+    process.env.BASE_URL || 'http://127.0.0.1:4173',
+  ).origin;
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+    if (url.origin !== configuredOrigin) {
       await route.abort();
       return;
     }

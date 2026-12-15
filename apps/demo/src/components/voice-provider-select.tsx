@@ -66,12 +66,14 @@ export function VoiceProviderSelect<Provider extends DemoVoiceProvider>({
   children,
   compactMenu = false,
   onSetupRequired,
+  onSwitchSuccess,
 }: {
   readonly useVoice: () => VoiceProviderSwitch<Provider>;
   readonly options: readonly Provider[];
   readonly children?: ReactNode;
   readonly compactMenu?: boolean;
   readonly onSetupRequired?: () => void;
+  readonly onSwitchSuccess?: (provider: Provider) => void;
 }) {
   const { provider, switching, switchProvider } = useVoice();
   const [switchFailed, setSwitchFailed] = useState(false);
@@ -89,7 +91,10 @@ export function VoiceProviderSelect<Provider extends DemoVoiceProvider>({
         return;
       }
     }
-    void switchProvider(next).catch(() => setSwitchFailed(true));
+    void switchProvider(next).then(
+      () => onSwitchSuccess?.(next),
+      () => setSwitchFailed(true),
+    );
   };
   // The keyless page and key-save remounts start from the stored choice.
   useEffect(() => selectVoiceProvider(provider), [provider]);

@@ -628,12 +628,20 @@ export function StandaloneSpeech({
       )}
       {shutdownError &&
         createPortal(
-          <p
+          <div
             role="status"
-            className="surface fixed inset-x-4 bottom-20 z-50 mx-auto max-w-xl rounded-lg p-3 text-sm text-pink"
+            className="surface fixed inset-x-4 bottom-20 z-50 mx-auto flex max-w-xl items-center justify-between gap-3 rounded-lg p-3 text-sm text-pink"
           >
-            {shutdownError}
-          </p>,
+            <span>{shutdownError}</span>
+            <button
+              type="button"
+              className="shrink-0 underline"
+              aria-label="Dismiss voice shutdown message"
+              onClick={() => setShutdownError(null)}
+            >
+              Dismiss
+            </button>
+          </div>,
           document.body,
         )}
       {cleanupMessage &&

@@ -297,12 +297,19 @@ function DemoApp({
   const browserOpenAIVoice = usesBrowserOpenAIVoice();
   const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const [providerSwitchFailed, setProviderSwitchFailed] = useState(false);
+  const [voiceStartBlocked, setVoiceStartBlocked] = useState(false);
+
+  const attemptVoiceStart = useCallback(() => {
+    const started = startDemoConversation(connectVoice);
+    setVoiceStartBlocked(!started);
+    return started;
+  }, [connectVoice]);
 
   useEffect(() => {
     if (!autoStartVoice) return;
     onAutoStartVoiceHandled();
-    startDemoConversation(connectVoice);
-  }, [autoStartVoice, connectVoice, onAutoStartVoiceHandled]);
+    attemptVoiceStart();
+  }, [autoStartVoice, attemptVoiceStart, onAutoStartVoiceHandled]);
 
   // For browser-key OpenAI voice, a mint failure or a Live exchange the key
   // could not authorize means the visitor's key is missing or rejected, not a
@@ -339,6 +346,9 @@ function DemoApp({
           onSetupRequired={() =>
             setConversationSetupRequest((request) => request + 1)
           }
+          onSwitchSuccess={(provider) => {
+            if (provider === 'elevenlabs') setProviderSwitchFailed(false);
+          }}
         >
           <StandaloneSpeech
             embedded
@@ -365,6 +375,18 @@ function DemoApp({
         {providerSwitchFailed && (
           <span role="alert" className="text-xs text-pink">
             Could not switch voice provider. Try again.
+          </span>
+        )}
+        {voiceStartBlocked && (
+          <span role="alert" className="text-xs text-pink">
+            Voice is busy with speech playback. Try starting voice again.
+            <button
+              type="button"
+              className="ml-2 underline"
+              onClick={attemptVoiceStart}
+            >
+              Retry voice start
+            </button>
           </span>
         )}
         {browserKeyMode && (

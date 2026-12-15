@@ -306,6 +306,27 @@ describe('StandaloneSpeech', () => {
     );
   });
 
+  it('lets visitors dismiss stale shutdown feedback after recovery', async () => {
+    await chooseAndSaveKey();
+    disconnect.mockRejectedValueOnce(new Error('private shutdown detail'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain(
+        'Voice shutdown failed. Your ElevenLabs key was still removed.',
+      ),
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /dismiss voice shutdown message/i }),
+    );
+    expect(
+      screen.queryByRole('button', { name: /dismiss voice shutdown message/i }),
+    ).toBeNull();
+  });
+
   it('keeps shutdown failure visible after the compact voice menu closes', async () => {
     await chooseAndSaveKey();
     cleanup();
