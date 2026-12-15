@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { fileURLToPath } from 'node:url';
 
 import { REALTIME_CLIENT_TOOL_DEFINITIONS } from '@maelstrom-co/realtime';
 
@@ -679,6 +680,44 @@ describe('setupElevenLabsAgent', () => {
     expect(writes).toEqual([]);
   });
 
+  it('accepts a matching discovered agent with a vendor-selected model after reload', async () => {
+    const apiKey = 'key-discovered-model';
+    const voiceId = 'voice-discovered-model';
+    const agentId = 'agent-discovered-model';
+    const toolIds = [
+      'discovered-model-tool-1',
+      'discovered-model-tool-2',
+      'discovered-model-tool-3',
+    ];
+    const calls: string[] = [];
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      calls.push(`${init?.method ?? 'GET'} ${url}`);
+      if (url.includes('/agents?'))
+        return Response.json({
+          agents: [{ agent_id: agentId, tags: setupTags(voiceId) }],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (url.endsWith(`/agents/${agentId}`)) {
+        const detail = agentDetail(agentId, voiceId, toolIds);
+        detail.conversation_config.agent.prompt.llm = 'gpt-4o';
+        return Response.json(detail);
+      }
+      const index = toolIds.findIndex((id) => url.endsWith(`/tools/${id}`));
+      if (index >= 0) return Response.json(toolDetail(toolIds[index]!, index));
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+
+    await expect(setupElevenLabsAgent({ apiKey, voiceId })).resolves.toEqual({
+      agentId,
+    });
+    expect(calls.some((call) => call.startsWith('POST'))).toBe(false);
+  });
+
   it('revalidates cached creations before reporting setup success', async () => {
     const apiKey = 'key-cached-revalidation';
     const voiceId = 'voice-cached-revalidation';
@@ -705,7 +744,8 @@ describe('setupElevenLabsAgent', () => {
       if (init?.method === 'GET' && url.endsWith(`/agents/${agentId}`)) {
         const detail = agentDetail(agentId, voiceId, toolIds, attemptId);
         agentReads++;
-        if (agentReads > 1) detail.platform_settings.auth.enable_auth = false;
+        if (agentReads > 1)
+          detail.conversation_config.agent.prompt.llm = 'gpt-4o';
         return Response.json(detail);
       }
       if (init?.method === 'GET') {
@@ -907,6 +947,85 @@ describe('setupElevenLabsAgent', () => {
       expireDeadline();
       await expect(setup).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
       expect(posts).toEqual([]);
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
+  it('keeps the POST deadline active while reading a successful response body', async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const timers = new Map<number, () => void>();
+    let nextTimer = 0;
+    let expireDeadline!: () => void;
+    let markBodyRead!: () => void;
+    const bodyRead = new Promise<void>((resolve) => {
+      markBodyRead = resolve;
+    });
+    let posts = 0;
+    globalThis.setTimeout = ((
+      callback: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 15_000 && typeof callback === 'function') {
+        const id = ++nextTimer;
+        timers.set(id, () => callback(...args));
+        expireDeadline = () => timers.get(id)?.();
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      timers.delete(id as unknown as number);
+      originalClearTimeout(id);
+    }) as typeof clearTimeout;
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'GET')
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'POST') {
+        posts++;
+        return {
+          ok: true,
+          json: () =>
+            new Promise((_, reject) => {
+              const signal = init.signal;
+              const rejectAborted = () =>
+                reject(new DOMException('Aborted', 'AbortError'));
+              if (signal?.aborted) rejectAborted();
+              else
+                signal?.addEventListener('abort', rejectAborted, {
+                  once: true,
+                });
+              markBodyRead();
+            }),
+        } as Response;
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    try {
+      const setup = setupElevenLabsAgent({
+        apiKey: 'key-post-body-timeout',
+        voiceId: 'voice-post-body-timeout',
+      });
+      await bodyRead;
+      expireDeadline();
+      await expect(setup).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+      await expect(
+        setupElevenLabsAgent({
+          apiKey: 'key-post-body-timeout',
+          voiceId: 'voice-post-body-timeout',
+        }),
+      ).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+      expect(posts).toBe(1);
     } finally {
       globalThis.setTimeout = originalSetTimeout;
       globalThis.clearTimeout = originalClearTimeout;
@@ -1132,8 +1251,9 @@ describe('setupElevenLabsAgent', () => {
     ) as (
       specifier: string,
     ) => Promise<typeof import('./setup-elevenlabs-agent.js')>;
-    const modulePath = new URL('./setup-elevenlabs-agent.js', import.meta.url)
-      .pathname;
+    const modulePath = fileURLToPath(
+      new URL('./setup-elevenlabs-agent.js', import.meta.url),
+    );
     const first = await importContext(`${modulePath}?context=first`);
     const second = await importContext(`${modulePath}?context=second`);
     expect(first.setupElevenLabsAgent).not.toBe(second.setupElevenLabsAgent);

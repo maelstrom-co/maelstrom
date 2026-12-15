@@ -472,30 +472,36 @@ test('response IDs correlate repeated text and corrections stay out of legacy fi
     },
   });
 
-  expect(
-    observations.filter(
-      (observation) =>
-        typeof observation === 'object' &&
-        observation !== null &&
-        'fragment' in observation &&
-        typeof observation.fragment === 'object' &&
-        observation.fragment !== null &&
-        'id' in observation.fragment &&
-        observation.fragment.id === 'elevenlabs-agent-32',
-    ),
-  ).toHaveLength(3);
-  expect(
-    observations.filter(
-      (observation) =>
-        typeof observation === 'object' &&
-        observation !== null &&
-        'fragment' in observation &&
-        typeof observation.fragment === 'object' &&
-        observation.fragment !== null &&
-        'id' in observation.fragment &&
-        observation.fragment.id === 'elevenlabs-agent-31',
-    ),
-  ).toHaveLength(1);
+  const fragmentTexts = (id: string) =>
+    observations
+      .filter(
+        (observation) =>
+          typeof observation === 'object' &&
+          observation !== null &&
+          'fragment' in observation &&
+          typeof observation.fragment === 'object' &&
+          observation.fragment !== null &&
+          'id' in observation.fragment &&
+          observation.fragment.id === id,
+      )
+      .map((observation) => {
+        if (
+          typeof observation === 'object' &&
+          observation !== null &&
+          'fragment' in observation &&
+          typeof observation.fragment === 'object' &&
+          observation.fragment !== null &&
+          'text' in observation.fragment
+        )
+          return observation.fragment.text;
+        return undefined;
+      });
+  const agent32Texts = fragmentTexts('elevenlabs-agent-32');
+  const agent31Texts = fragmentTexts('elevenlabs-agent-31');
+  expect(agent32Texts).toHaveLength(3);
+  expect(agent32Texts).toEqual(['same text', 'revised B', 'revised B again']);
+  expect(agent31Texts).toHaveLength(1);
+  expect(agent31Texts).toEqual(['same text']);
   expect(
     events.filter(
       (event) => event.type === 'transcript' && event.role === 'assistant',
@@ -790,6 +796,137 @@ test('unseen empty user transcripts do not evict tracked response correlations',
   await adapter.disconnect();
 });
 
+test('unseen empty assistant responses do not evict tracked response correlations', async () => {
+  const { adapter, socket } = createHarness();
+  const fragments: unknown[] = [];
+  adapter.observations.subscribe((observation) => fragments.push(observation));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'keep this response',
+      event_id: 700,
+      response_id: 'empty-assistants',
+    },
+  });
+  for (let eventId = 0; eventId < 255; eventId++)
+    socket.receive({
+      type: 'agent_response',
+      agent_response_event: {
+        agent_response: `response-${eventId}`,
+        event_id: eventId + 1,
+      },
+    });
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: { agent_response: '', event_id: 256 },
+  });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'keep this response',
+      corrected_agent_response: 'correction still applies',
+      event_id: 701,
+      response_id: 'empty-assistants',
+    },
+  });
+
+  expect(
+    fragments
+      .filter(
+        (observation) =>
+          typeof observation === 'object' &&
+          observation !== null &&
+          'fragment' in observation &&
+          typeof observation.fragment === 'object' &&
+          observation.fragment !== null &&
+          'id' in observation.fragment &&
+          observation.fragment.id === 'elevenlabs-agent-700',
+      )
+      .map((observation) => {
+        if (
+          typeof observation === 'object' &&
+          observation !== null &&
+          'fragment' in observation &&
+          typeof observation.fragment === 'object' &&
+          observation.fragment !== null &&
+          'text' in observation.fragment
+        )
+          return observation.fragment.text;
+        return undefined;
+      }),
+  ).toEqual(['keep this response', 'correction still applies']);
+  await adapter.disconnect();
+});
+
+test('corrections to empty assistant text retain their response correlation', async () => {
+  const { adapter, socket } = createHarness();
+  const fragments: unknown[] = [];
+  adapter.observations.subscribe((observation) => fragments.push(observation));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'original response',
+      event_id: 700,
+      response_id: 'empty-correction',
+    },
+  });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'original response',
+      corrected_agent_response: '',
+      event_id: 701,
+      response_id: 'empty-correction',
+    },
+  });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: '',
+      corrected_agent_response: 'corrected again',
+      event_id: 702,
+      response_id: 'empty-correction',
+    },
+  });
+
+  expect(
+    fragments
+      .filter(
+        (observation) =>
+          typeof observation === 'object' &&
+          observation !== null &&
+          'fragment' in observation &&
+          typeof observation.fragment === 'object' &&
+          observation.fragment !== null &&
+          'id' in observation.fragment &&
+          observation.fragment.id === 'elevenlabs-agent-700',
+      )
+      .map((observation) => {
+        if (
+          typeof observation === 'object' &&
+          observation !== null &&
+          'fragment' in observation &&
+          typeof observation.fragment === 'object' &&
+          observation.fragment !== null &&
+          'text' in observation.fragment
+        )
+          return observation.fragment.text;
+        return undefined;
+      }),
+  ).toEqual(['original response', '', 'corrected again']);
+  await adapter.disconnect();
+});
+
 test('muting does not survive reconnect on the same adapter', async () => {
   const sockets = [new FakeSocket(), new FakeSocket()];
   const contexts = [new FakeAudioContext(), new FakeAudioContext()];
@@ -1045,8 +1182,10 @@ test('a documented client error during setup rejects startup without leaking det
     error_event: { code: 1008, message: 'startup-secret-canary' },
   });
   await expect(connecting).rejects.toMatchObject({
+    code: 'CONNECTION_FAILED',
     message: 'ElevenLabs connection failed',
   });
+  expect(events.filter((event) => event.type === 'error')).toEqual([]);
   expect(JSON.stringify(events)).not.toContain('startup-secret-canary');
   await adapter.disconnect();
 });

@@ -206,12 +206,6 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
           'ElevenLabs connection was superseded',
         );
       const safe = safeError(error);
-      this.#emit({ type: 'error', error: safe });
-      if (generation !== this.#generation)
-        throw new RealtimeVoiceError(
-          'CONNECT_SUPERSEDED',
-          'ElevenLabs connection was superseded',
-        );
       this.#emitState('error');
       throw safe;
     }
@@ -516,6 +510,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
     responseId?: string,
   ): void {
     const previous = this.#agentResponseRecords.get(eventId);
+    if (!previous && text.length === 0) return;
     const retainedResponseId = responseId ?? previous?.responseId;
     const textChanged = previous?.text !== text;
     if (previous && textChanged)
