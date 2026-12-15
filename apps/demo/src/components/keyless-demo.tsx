@@ -16,6 +16,8 @@ interface KeylessDemoProps {
   readonly onRequireKey: () => void;
   readonly onBlockedSubmit: () => void;
   readonly onSpeechSetupSaved?: () => void;
+  readonly cleanupMessage?: string;
+  readonly setCleanupMessage?: (message: string) => void;
   readonly setupReceiptRef?: { current: object | null };
   readonly setupGenerationRef?: { current: number };
 }
@@ -26,6 +28,8 @@ export function KeylessDemo({
   onRequireKey,
   onBlockedSubmit,
   onSpeechSetupSaved,
+  cleanupMessage,
+  setCleanupMessage,
   setupReceiptRef,
   setupGenerationRef,
 }: KeylessDemoProps) {
@@ -61,6 +65,8 @@ export function KeylessDemo({
             disconnectConversation={disconnectConversation}
             requestConversationSetup={conversationSetupRequest}
             onSpeechSetupSaved={onSpeechSetupSaved}
+            cleanupMessage={cleanupMessage}
+            setCleanupMessage={setCleanupMessage}
             setupReceiptRef={setupReceiptRef}
             setupGenerationRef={setupGenerationRef}
           />

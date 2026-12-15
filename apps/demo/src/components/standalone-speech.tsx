@@ -65,6 +65,8 @@ interface StandaloneSpeechProps {
   readonly setupGenerationRef?: { current: number };
   readonly onSpeechPanelRequestHandled?: () => void;
   readonly onSpeechPanelClosed?: () => void;
+  readonly cleanupMessage?: string;
+  readonly setCleanupMessage?: (message: string) => void;
 }
 
 /** Standalone synthesis UI, available only from a local development loopback origin. */
@@ -82,6 +84,8 @@ export function StandaloneSpeech({
   setupGenerationRef,
   onSpeechPanelRequestHandled,
   onSpeechPanelClosed,
+  cleanupMessage: sharedCleanupMessage,
+  setCleanupMessage: setSharedCleanupMessage,
 }: StandaloneSpeechProps) {
   const openAIApiKey = useStore(playgroundKeyStore, (state) => state.apiKey);
   const apiKey = useStore(
@@ -108,9 +112,12 @@ export function StandaloneSpeech({
     'eleven_v4',
   );
   const [status, setStatus] = useState('');
+  const [shutdownError, setShutdownError] = useState<string | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [cleanupPending, setCleanupPending] = useState(false);
-  const [cleanupMessage, setCleanupMessage] = useState('');
+  const [localCleanupMessage, setLocalCleanupMessage] = useState('');
+  const cleanupMessage = sharedCleanupMessage ?? localCleanupMessage;
+  const setCleanupMessage = setSharedCleanupMessage ?? setLocalCleanupMessage;
   const localCleanupReceiptRef = useRef<object | null>(null);
   const cleanupReceiptRef = setupReceiptRef ?? localCleanupReceiptRef;
   const localSetupGenerationRef = useRef(0);
@@ -240,8 +247,24 @@ export function StandaloneSpeech({
     try {
       audioContext = createAudioContext();
       audioContextRef.current = audioContext;
-      void audioContext.resume().catch(() => undefined);
-      await disconnectConversation();
+      const resume = audioContext.resume();
+      const shutdown = disconnectConversation();
+      void shutdown.catch(() => undefined);
+      let resumeTimeout: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          resume,
+          new Promise<never>((_, reject) => {
+            resumeTimeout = setTimeout(
+              () => reject(new Error('Audio playback did not resume.')),
+              10_000,
+            );
+          }),
+        ]);
+      } finally {
+        if (resumeTimeout !== undefined) clearTimeout(resumeTimeout);
+      }
+      await shutdown;
       if (
         generationRef.current !== attempt ||
         reservationRef.current !== owner ||
@@ -405,7 +428,13 @@ export function StandaloneSpeech({
       previous.voiceId !== voiceId
     ) {
       stopRef.current();
-      if (previous.apiKey !== apiKey) void disconnectConversation();
+      if (previous.apiKey !== apiKey) {
+        void disconnectConversation().catch(() => {
+          setShutdownError(
+            'Voice shutdown failed. Try ending voice again before continuing.',
+          );
+        });
+      }
       storedKeyRef.current = { openAIApiKey, apiKey, agentId, voiceId };
     }
     if (!openAIApiKey || !apiKey || !agentId || !voiceId) {
@@ -597,6 +626,16 @@ export function StandaloneSpeech({
           document.body,
         )
       )}
+      {shutdownError &&
+        createPortal(
+          <p
+            role="status"
+            className="surface fixed inset-x-4 bottom-20 z-50 mx-auto max-w-xl rounded-lg p-3 text-sm text-pink"
+          >
+            {shutdownError}
+          </p>,
+          document.body,
+        )}
       {cleanupMessage &&
         createPortal(
           <p
@@ -612,6 +651,7 @@ export function StandaloneSpeech({
         isOpen={drawerOpen}
         onClose={() => {
           setDrawerOpen(false);
+          setSetupError(null);
           if (drawerPurpose === 'select') setSelected(false);
         }}
         onSave={(key) => {
@@ -668,7 +708,11 @@ export function StandaloneSpeech({
             apiKey === newApiKey &&
             (agentId !== result.agentId || voiceId !== newVoiceId)
           ) {
-            void disconnectConversation();
+            void disconnectConversation().catch(() => {
+              setShutdownError(
+                'Voice shutdown failed. Try ending voice again before continuing.',
+              );
+            });
           }
           setElevenLabsApiKey(newApiKey);
           if (newOpenAIApiKey && newOpenAIApiKey !== openAIApiKey) {
@@ -689,7 +733,11 @@ export function StandaloneSpeech({
           activeSetupGenerationRef.current += 1;
           cleanupReceiptRef.current = null;
           stop();
-          void disconnectConversation();
+          void disconnectConversation().catch(() => {
+            setShutdownError(
+              'Voice shutdown failed. Your ElevenLabs key was still removed.',
+            );
+          });
           clearElevenLabsApiKey();
           setDrawerOpen(false);
           setSelected(false);

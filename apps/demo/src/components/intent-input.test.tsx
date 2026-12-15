@@ -293,10 +293,6 @@ it('serializes a VoiceOrb start racing synthesis through buffered playback retir
   };
   const shutdown = deferred<void>();
   const pendingVoiceConnect = deferred<void>();
-  disconnectConversation.mockImplementationOnce(() => {
-    speechEvents.push('disconnect');
-    return shutdown.promise;
-  });
   voiceOrbStart.mockImplementation(() => {
     speechEvents.push('connect');
     return pendingVoiceConnect.promise;
@@ -314,6 +310,12 @@ it('serializes a VoiceOrb start racing synthesis through buffered playback retir
   });
   fireEvent.click(view.getByRole('button', { name: /save/i }));
   await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(disconnectConversation).toHaveBeenCalledOnce());
+  disconnectConversation.mockClear();
+  disconnectConversation.mockImplementationOnce(() => {
+    speechEvents.push('disconnect');
+    return shutdown.promise;
+  });
   fireEvent.change(view.getByLabelText(/complete text/i), {
     target: { value: 'complete synthesis text' },
   });
@@ -321,6 +323,11 @@ it('serializes a VoiceOrb start racing synthesis through buffered playback retir
   expect(speechAdmissionStore.state.owner).not.toBeNull();
 
   fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(speechEvents).toEqual(['connect', 'disconnect']);
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
   expect(speechEvents).toEqual(['connect', 'disconnect']);
   shutdown.resolve();
   await waitFor(() => expect(audioSources).toHaveLength(1));
@@ -330,7 +337,13 @@ it('serializes a VoiceOrb start racing synthesis through buffered playback retir
   fireEvent.click(view.getByRole('button', { name: 'Voice' }));
   expect(speechEvents).toEqual(['connect', 'disconnect', 'transport']);
   finishGeneration();
-  await waitFor(() => expect(speechAdmissionStore.state.owner).not.toBeNull());
+  await waitFor(() => expect(audioSources).toHaveLength(1));
+  await act(async () => {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  });
+  expect(speechAdmissionStore.state.owner).not.toBeNull();
+  fireEvent.click(view.getByRole('button', { name: 'Voice' }));
+  expect(speechEvents.at(-1)).toBe('transport');
   audioSources[0]?.onended?.();
   await waitFor(() => expect(speechAdmissionStore.state.owner).toBeNull());
   fireEvent.click(view.getByRole('button', { name: 'Voice' }));

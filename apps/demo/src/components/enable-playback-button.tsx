@@ -9,13 +9,17 @@ export function EnablePlaybackButton({
   state,
   switching,
   onResume,
+  visible = true,
   className = 'status-pill min-h-11 rounded-full px-3 text-xs',
 }: {
   readonly state: VoiceSessionState;
   readonly switching: boolean;
   readonly onResume: () => Promise<void>;
+  readonly visible?: boolean;
   readonly className?: string;
 }) {
+  if (!visible) return null;
+
   return (
     <button
       type="button"

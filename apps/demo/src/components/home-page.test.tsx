@@ -20,11 +20,15 @@ import {
   playgroundKeyStore,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
+import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
 
 interface VoiceResultStub {
   state: string;
   error: unknown;
+  provider?: 'live' | 'elevenlabs';
+  switching?: boolean;
   connect: () => Promise<void>;
+  switchProvider?: (provider: 'elevenlabs') => Promise<void>;
 }
 
 let voiceResult: VoiceResultStub;
@@ -75,26 +79,46 @@ vi.doMock('./demo-header', () => ({
 }));
 vi.doMock('./first-run-hint', () => ({ FirstRunHint: () => null }));
 vi.doMock('./intent-input', () => ({ IntentInput: () => null }));
-vi.doMock('./keyless-demo', () => ({ KeylessDemo: () => null }));
-vi.doMock('./suggestion-chips', () => ({ SuggestionChips: () => null }));
-vi.doMock('./vessel-option-sync', () => ({ VesselOptionSync: () => null }));
-vi.doMock('./voice-provider-select', () => ({
-  VoiceProviderSelect: ({ children }: { children: ReactNode }) => (
-    <>{children}</>
+vi.doMock('./keyless-demo', () => ({
+  KeylessDemo: ({ cleanupMessage }: { cleanupMessage?: string }) => (
+    <p>{cleanupMessage}</p>
   ),
 }));
+vi.doMock('./suggestion-chips', () => ({ SuggestionChips: () => null }));
+vi.doMock('./vessel-option-sync', () => ({ VesselOptionSync: () => null }));
 vi.doMock('./standalone-speech', () => ({
   StandaloneSpeech: ({
     onOpenAIApiKeySave,
+    onConversationSetupSaved,
+    setCleanupMessage,
   }: {
     onOpenAIApiKeySave: (apiKey: string) => void;
+    onConversationSetupSaved?: () => void;
+    setCleanupMessage?: (message: string) => void;
   }) => (
-    <button
-      type="button"
-      onClick={() => onOpenAIApiKeySave('visitor-openai-key-for-setup')}
-    >
-      Save standalone OpenAI key
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={() => onOpenAIApiKeySave('visitor-openai-key-for-setup')}
+      >
+        Save standalone OpenAI key
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          selectVoiceProvider('elevenlabs');
+          onConversationSetupSaved?.();
+        }}
+      >
+        Complete ElevenLabs setup
+      </button>
+      <button
+        type="button"
+        onClick={() => setCleanupMessage?.('Agent deletion succeeded.')}
+      >
+        Complete agent cleanup
+      </button>
+    </>
   ),
 }));
 vi.doMock('./key-drawer', () => ({
@@ -131,7 +155,15 @@ beforeEach(() => {
   createDemoConnectorMock.mockReset();
   createDemoConnectorMock.mockImplementation(() => idleConnector());
   setPlaygroundKey('test-only-not-a-provider-key');
-  voiceResult = { state: 'idle', error: undefined, connect: async () => {} };
+  selectVoiceProvider('live');
+  voiceResult = {
+    state: 'idle',
+    error: undefined,
+    provider: 'live',
+    switching: false,
+    connect: async () => {},
+    switchProvider: async () => {},
+  };
 });
 
 afterEach(() => {
@@ -141,9 +173,46 @@ afterEach(() => {
 });
 
 describe('HomePage voice key errors', () => {
+  it('reports a failed setup switch and restores the active provider selection', async () => {
+    voiceResult = {
+      ...voiceResult,
+      provider: 'live',
+      switchProvider: async () => {
+        throw new Error('private switch detail');
+      },
+    };
+    const view = await renderHome();
+    const menu = view.getByText('Voice').closest('details');
+    fireEvent.click(view.getByText('Voice'));
+    fireEvent.click(
+      view.getByRole('button', { name: /complete elevenlabs setup/i }),
+    );
+    await waitFor(() => expect(voiceProviderStore.state.provider).toBe('live'));
+    expect(menu?.open).toBe(false);
+    expect(view.getByRole('alert').textContent).toContain(
+      'Could not switch voice provider. Try again.',
+    );
+    expect(view.getByRole('alert').textContent).not.toContain(
+      'private switch detail',
+    );
+  });
+
+  it('preserves cleanup status when removing the OpenAI key swaps the demo subtree', async () => {
+    const view = await renderHome();
+    openVoiceMenu(view);
+    fireEvent.click(
+      view.getByRole('button', { name: /complete agent cleanup/i }),
+    );
+    clearPlaygroundKey();
+    await waitFor(() =>
+      expect(view.getByText('Agent deletion succeeded.')).toBeTruthy(),
+    );
+  });
+
   it('saves standalone setup keys without remounting the local server-key session', async () => {
     browserKeyMode = false;
     const view = await renderHome();
+    openVoiceMenu(view);
     const connectorCount = createDemoConnectorMock.mock.calls.length;
 
     fireEvent.click(
@@ -226,6 +295,10 @@ async function renderHome() {
     view = render(<HomePage />);
   });
   return view;
+}
+
+function openVoiceMenu(view: ReturnType<typeof render>) {
+  fireEvent.click(view.getByText('Voice'));
 }
 
 function idleConnector(): EngineConnector {

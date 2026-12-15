@@ -117,15 +117,23 @@ describe('VoiceControl playback recovery', () => {
     voiceResult = {
       ...makeVoiceResult('connecting', undefined),
       provider: 'elevenlabs',
+      playbackBlocked: true,
       resumePlayback,
     };
-    const { getByRole } = render(<VoiceControl />);
+    const { getByRole, rerender, queryByRole } = render(<VoiceControl />);
     const enable = getByRole('button', {
       name: 'Enable playback',
     }) as HTMLButtonElement;
     expect(enable.disabled).toBe(false);
     await act(async () => fireEvent.click(enable));
     expect(resumePlayback).toHaveBeenCalledOnce();
+
+    voiceResult = {
+      ...voiceResult,
+      playbackBlocked: false,
+    };
+    rerender(<VoiceControl />);
+    expect(queryByRole('button', { name: 'Enable playback' })).toBeNull();
   });
 });
 

@@ -61,6 +61,7 @@ export function VoiceControl({ showOrb = true }: VoiceControlProps = {}) {
     turnControl,
     turnMode,
     resumePlayback,
+    playbackBlocked,
   } = m.useVoice();
   const { snapshot } = m.useVoiceObservations();
   const speechReserved = useStore(
@@ -176,6 +177,7 @@ export function VoiceControl({ showOrb = true }: VoiceControlProps = {}) {
             state={state}
             switching={switching}
             onResume={resumePlayback}
+            visible={playbackBlocked}
           />
         </>
       ) : null}

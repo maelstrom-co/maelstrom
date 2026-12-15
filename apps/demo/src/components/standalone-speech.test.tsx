@@ -29,8 +29,14 @@ import {
   reserveSpeechAdmission,
   speechAdmissionStore,
 } from '../lib/speech-admission';
-import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
+import {
+  availableVoiceProviders,
+  selectVoiceProvider,
+  voiceProviderStore,
+  type DemoVoiceProvider,
+} from '../lib/voice-provider';
 import { StandaloneSpeech } from './standalone-speech';
+import { VoiceProviderSelect } from './voice-provider-select';
 
 vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
   ElevenLabsSetupError: class extends Error {
@@ -107,11 +113,14 @@ afterEach(() => {
   if (owner) releaseSpeechAdmission(owner);
 });
 
-async function chooseAndSaveKey(transport?: SpeechTransport) {
+async function chooseAndSaveKey(
+  transport?: SpeechTransport,
+  contextFactory = createAudioContext,
+) {
   render(
     <StandaloneSpeech
       disconnectConversation={disconnect}
-      createAudioContext={createAudioContext}
+      createAudioContext={contextFactory}
       testTransport={transport}
     />,
   );
@@ -217,6 +226,32 @@ describe('StandaloneSpeech', () => {
     expect(disconnect).not.toHaveBeenCalled();
   });
 
+  it('clears a stale setup error when the drawer closes', async () => {
+    vi.mocked(setupElevenLabsAgent).mockRejectedValueOnce(
+      new ElevenLabsSetupError('REQUEST_FAILED', 'Safe setup failure.'),
+    );
+    render(<StandaloneSpeech disconnectConversation={disconnect} />);
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'visitor-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/openai planning api key/i), {
+      target: { value: 'sk-test-openai-planning-key-123456' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'visitor-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Safe setup failure.',
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('retires the current conversation when visitor agent or voice configuration changes', async () => {
     await chooseAndSaveKey();
     fireEvent.click(
@@ -243,6 +278,98 @@ describe('StandaloneSpeech', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 
     expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('reports shutdown rejection when replacing visitor agent setup', async () => {
+    await chooseAndSaveKey();
+    vi.mocked(setupElevenLabsAgent).mockResolvedValueOnce({
+      agentId: 'replacement-agent',
+      receipt: {},
+    });
+    disconnect.mockRejectedValueOnce(new Error('private shutdown detail'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'replacement-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const shutdownStatus = screen
+      .getAllByRole('status')
+      .find((status) => status.textContent?.includes('Voice shutdown failed.'));
+    expect(shutdownStatus?.textContent).toContain(
+      'Voice shutdown failed. Try ending voice again before continuing.',
+    );
+    expect(shutdownStatus?.textContent).not.toContain(
+      'private shutdown detail',
+    );
+  });
+
+  it('keeps shutdown failure visible after the compact voice menu closes', async () => {
+    await chooseAndSaveKey();
+    cleanup();
+    disconnect.mockRejectedValueOnce(new Error('private shutdown detail'));
+    render(
+      <VoiceProviderSelect
+        useVoice={() => ({
+          provider: 'live' as DemoVoiceProvider,
+          switching: false,
+          switchProvider: async () => {},
+        })}
+        options={availableVoiceProviders()}
+        compactMenu
+      >
+        <StandaloneSpeech
+          embedded
+          disconnectConversation={disconnect}
+          createAudioContext={createAudioContext}
+        />
+      </VoiceProviderSelect>,
+    );
+    const details = screen.getByText('Voice').closest('details');
+    fireEvent.click(screen.getByText('Voice'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /elevenlabs text-to-speech/i }),
+    );
+    expect(details?.open).toBe(false);
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
+
+    await waitFor(() =>
+      expect(playgroundKeyStore.state.elevenLabsApiKey).toBeNull(),
+    );
+    const status = screen
+      .getAllByRole('status')
+      .find((item) => item.textContent?.includes('Your ElevenLabs key'));
+    expect(status?.textContent).toContain(
+      'Voice shutdown failed. Your ElevenLabs key was still removed.',
+    );
+    expect(status?.textContent).not.toContain('private shutdown detail');
+  });
+
+  it('keeps local key removal effective and reports shutdown rejection', async () => {
+    await chooseAndSaveKey();
+    disconnect.mockRejectedValueOnce(new Error('private shutdown detail'));
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
+
+    await waitFor(() =>
+      expect(playgroundKeyStore.state.elevenLabsApiKey).toBeNull(),
+    );
+    const shutdownStatus = screen
+      .getAllByRole('status')
+      .find((status) => status.textContent?.includes('Voice shutdown failed.'));
+    expect(shutdownStatus?.textContent).toContain(
+      'Voice shutdown failed. Your ElevenLabs key was still removed.',
+    );
+    expect(shutdownStatus?.textContent).not.toContain(
+      'private shutdown detail',
+    );
   });
 
   it('requires all four visitor inputs and keeps ordinary Speak disabled without an injected acceptance transport', async () => {
@@ -462,6 +589,34 @@ describe('StandaloneSpeech', () => {
     expect(playgroundKeyStore.state.elevenLabsVoiceId).toBe(
       'replacement-voice',
     );
+  });
+
+  it('releases synthesis admission when audio resume stalls', async () => {
+    const transport = vi.fn<SpeechTransport>(async (_request, emit) => {
+      emit({ type: 'completed' });
+    });
+    const resume = vi.fn(() => new Promise<void>(() => {}));
+    const context = { ...createAudioContext(), resume };
+    await chooseAndSaveKey(transport, () => context);
+    vi.useFakeTimers();
+    fireEvent.change(screen.getByLabelText(/complete text/i), {
+      target: { value: 'complete text' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    expect(resume).toHaveBeenCalledOnce();
+    expect(transport).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(speechAdmissionStore.state.owner).toBeNull();
+    expect(screen.getByRole('button', { name: /speak/i })).toHaveProperty(
+      'disabled',
+      false,
+    );
+    expect(
+      screen.getByText(/speech generation or playback failed/i),
+    ).toBeTruthy();
   });
 
   it('disconnects the conversation before admitting synthesis and never reconnects it', async () => {

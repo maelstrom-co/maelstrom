@@ -26,6 +26,7 @@ import { startDemoConversation } from '../lib/speech-admission';
 import { useFlashInstances } from '../lib/use-touched-instances';
 import {
   availableVoiceProviders,
+  selectVoiceProvider,
   voiceProviderStore,
 } from '../lib/voice-provider';
 import { DemoHeader } from './demo-header';
@@ -53,6 +54,7 @@ export function HomePage() {
   // key changes or is cleared.
   const [keyEpoch, setKeyEpoch] = useState(0);
   const [speechPanelRequest, setSpeechPanelRequest] = useState(false);
+  const [cleanupMessage, setCleanupMessage] = useState('');
   const elevenLabsSetupReceiptRef = useRef<object | null>(null);
   const elevenLabsSetupGenerationRef = useRef(0);
   const saveElevenLabsSetupOpenAIKey = useCallback(
@@ -172,6 +174,8 @@ export function HomePage() {
             requestSpeechPanel={speechPanelRequest}
             onSpeechPanelRequestHandled={() => setSpeechPanelRequest(false)}
             onSpeechSetupSaved={() => setSpeechPanelRequest(true)}
+            cleanupMessage={cleanupMessage}
+            setCleanupMessage={setCleanupMessage}
             setupReceiptRef={elevenLabsSetupReceiptRef}
             setupGenerationRef={elevenLabsSetupGenerationRef}
           />
@@ -186,6 +190,8 @@ export function HomePage() {
             setDrawerOpen(true);
           }}
           onSpeechSetupSaved={() => setSpeechPanelRequest(true)}
+          cleanupMessage={cleanupMessage}
+          setCleanupMessage={setCleanupMessage}
           setupReceiptRef={elevenLabsSetupReceiptRef}
           setupGenerationRef={elevenLabsSetupGenerationRef}
         />
@@ -252,6 +258,8 @@ interface DemoAppProps {
   readonly requestSpeechPanel: boolean;
   readonly onSpeechPanelRequestHandled: () => void;
   readonly onSpeechSetupSaved: () => void;
+  readonly cleanupMessage: string;
+  readonly setCleanupMessage: (message: string) => void;
   readonly setupReceiptRef: { current: object | null };
   readonly setupGenerationRef: { current: number };
 }
@@ -270,12 +278,15 @@ function DemoApp({
   requestSpeechPanel,
   onSpeechPanelRequestHandled,
   onSpeechSetupSaved,
+  cleanupMessage,
+  setCleanupMessage,
   setupReceiptRef,
   setupGenerationRef,
 }: DemoAppProps) {
   const { isProcessing } = m.useMaelstrom();
   const {
     state: voiceState,
+    provider: activeProvider,
     error: voiceError,
     connect: connectVoice,
     disconnect: disconnectVoice,
@@ -285,6 +296,7 @@ function DemoApp({
   const browserKeyMode = usesBrowserKey();
   const browserOpenAIVoice = usesBrowserOpenAIVoice();
   const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
+  const [providerSwitchFailed, setProviderSwitchFailed] = useState(false);
 
   useEffect(() => {
     if (!autoStartVoice) return;
@@ -337,13 +349,24 @@ function DemoApp({
             onSpeechSetupSaved={onSpeechSetupSaved}
             setupReceiptRef={setupReceiptRef}
             setupGenerationRef={setupGenerationRef}
+            cleanupMessage={cleanupMessage}
+            setCleanupMessage={setCleanupMessage}
             onSpeechPanelRequestHandled={onSpeechPanelRequestHandled}
             onSpeechPanelClosed={onSpeechPanelRequestHandled}
             onConversationSetupSaved={() => {
-              void switchVoiceProvider('elevenlabs').catch(() => {});
+              setProviderSwitchFailed(false);
+              void switchVoiceProvider('elevenlabs').catch(() => {
+                selectVoiceProvider(activeProvider);
+                setProviderSwitchFailed(true);
+              });
             }}
           />
         </VoiceProviderSelect>
+        {providerSwitchFailed && (
+          <span role="alert" className="text-xs text-pink">
+            Could not switch voice provider. Try again.
+          </span>
+        )}
         {browserKeyMode && (
           <button
             type="button"

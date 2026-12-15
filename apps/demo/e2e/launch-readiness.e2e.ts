@@ -3,7 +3,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 async function stubExternalServices(page: Page): Promise<void> {
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
-    if (!['localhost', '127.0.0.1'].includes(url.hostname)) {
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
       await route.abort();
       return;
     }
