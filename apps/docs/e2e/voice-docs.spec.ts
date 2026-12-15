@@ -103,6 +103,11 @@ const GUIDE_ROUTES: readonly DocsRoute[] = [
     heading: 'OpenAI Realtime',
   },
   {
+    name: 'ElevenLabs guide',
+    path: '/dev/guides/voice/elevenlabs/',
+    heading: 'ElevenLabs Conversations',
+  },
+  {
     name: 'Live setup and recovery guide',
     path: '/dev/guides/voice/live-opening-recovery/',
     heading: 'Add a Live opening and explicit reconnect',

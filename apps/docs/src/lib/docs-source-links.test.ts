@@ -89,6 +89,9 @@ describe('docs build cache inputs', () => {
       | Array<string | Record<string, string>>
       | undefined;
 
+    expect(buildInputs).toContain(
+      '{workspaceRoot}/packages/speech-elevenlabs/src/**/*',
+    );
     expect(buildInputs).toContainEqual({ env: 'DOCS_SOURCE_REF' });
     expect(buildInputs).toContainEqual({ env: 'WORKERS_CI_COMMIT_SHA' });
     expect(buildInputs).toContainEqual({ env: 'GITHUB_SHA' });
