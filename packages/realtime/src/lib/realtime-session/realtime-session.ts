@@ -1445,10 +1445,7 @@ export class RealtimeSession implements VoiceSession {
     // still describes the screen the intent failed to change — reporting it as
     // a success would confirm a render that never happened.
     if (!settled.ok) {
-      this.#logger.debug(
-        'submit_intent: settle reported a refusal',
-        settled.error,
-      );
+      this.#logger.debug('submit_intent: settle reported a refusal');
       this.#publishTiming('update_ui.error', renderStart);
       await this.#sendSubmitIntentResult(
         epoch,
