@@ -853,11 +853,14 @@ describe('setupElevenLabsAgent', () => {
 
   it('bounds discovery response-body reads and performs no mutation on timeout', async () => {
     const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
     let expireDeadline!: () => void;
     let markBodyRead!: () => void;
     const bodyRead = new Promise<void>((resolve) => {
       markBodyRead = resolve;
     });
+    const timers = new Map<number, () => void>();
+    let nextTimer = 0;
     const posts: string[] = [];
     globalThis.setTimeout = ((
       callback: TimerHandler,
@@ -865,17 +868,22 @@ describe('setupElevenLabsAgent', () => {
       ...args: unknown[]
     ) => {
       if (delay === 15_000 && typeof callback === 'function') {
-        expireDeadline = () => callback(...args);
-        return 0 as unknown as ReturnType<typeof setTimeout>;
+        const id = ++nextTimer;
+        timers.set(id, () => callback(...args));
+        expireDeadline = () => timers.get(id)?.();
+        return id as unknown as ReturnType<typeof setTimeout>;
       }
       return originalSetTimeout(callback, delay, ...args);
     }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      timers.delete(id as unknown as number);
+      originalClearTimeout(id);
+    }) as typeof clearTimeout;
     globalThis.fetch = (async (
       input: RequestInfo | URL,
       init?: RequestInit,
     ) => {
       if (init?.method === 'POST') posts.push(String(input));
-      markBodyRead();
       return {
         ok: true,
         json: () =>
@@ -886,6 +894,7 @@ describe('setupElevenLabsAgent', () => {
             if (signal?.aborted) rejectAborted();
             else
               signal?.addEventListener('abort', rejectAborted, { once: true });
+            markBodyRead();
           }),
       } as Response;
     }) as typeof fetch;
@@ -900,6 +909,86 @@ describe('setupElevenLabsAgent', () => {
       expect(posts).toEqual([]);
     } finally {
       globalThis.setTimeout = originalSetTimeout;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
+  it('times out a dispatched POST without replaying it', async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const timers = new Map<number, () => void>();
+    let nextTimer = 0;
+    let expireDeadline!: () => void;
+    globalThis.setTimeout = ((
+      callback: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 15_000 && typeof callback === 'function') {
+        const id = ++nextTimer;
+        timers.set(id, () => callback(...args));
+        expireDeadline = () => {
+          for (const [timerId, fire] of timers) {
+            timers.delete(timerId);
+            fire();
+          }
+        };
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      timers.delete(id as unknown as number);
+      originalClearTimeout(id);
+    }) as typeof clearTimeout;
+    let posts = 0;
+    let markPostStarted!: () => void;
+    const postStarted = new Promise<void>((resolve) => {
+      markPostStarted = resolve;
+    });
+    globalThis.fetch = (async (
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'GET')
+        return Response.json({
+          agents: [],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (init?.method === 'POST') {
+        posts++;
+        markPostStarted();
+        return new Promise<Response>((_resolve, reject) => {
+          const rejectAborted = () =>
+            reject(new DOMException('Aborted', 'AbortError'));
+          if (init.signal?.aborted) rejectAborted();
+          else
+            init.signal?.addEventListener('abort', rejectAborted, {
+              once: true,
+            });
+        });
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+    try {
+      const setup = setupElevenLabsAgent({
+        apiKey: 'key-mutation-timeout',
+        voiceId: 'voice-mutation-timeout',
+      });
+      await postStarted;
+      expireDeadline();
+      await expect(setup).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+      await expect(
+        setupElevenLabsAgent({
+          apiKey: 'key-mutation-timeout',
+          voiceId: 'voice-mutation-timeout',
+        }),
+      ).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+      expect(posts).toBe(1);
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+      globalThis.clearTimeout = originalClearTimeout;
     }
   });
 
@@ -1043,14 +1132,11 @@ describe('setupElevenLabsAgent', () => {
     ) as (
       specifier: string,
     ) => Promise<typeof import('./setup-elevenlabs-agent.js')>;
-    const first = await importContext(
-      new URL('./setup-elevenlabs-agent.js?context=first', import.meta.url)
-        .href,
-    );
-    const second = await importContext(
-      new URL('./setup-elevenlabs-agent.js?context=second', import.meta.url)
-        .href,
-    );
+    const modulePath = new URL('./setup-elevenlabs-agent.js', import.meta.url)
+      .pathname;
+    const first = await importContext(`${modulePath}?context=first`);
+    const second = await importContext(`${modulePath}?context=second`);
+    expect(first.setupElevenLabsAgent).not.toBe(second.setupElevenLabsAgent);
     const apiKey = 'key-cross-context-lock';
     const voiceId = 'voice-cross-context-lock';
     const agentId = 'agent-cross-context-lock';
@@ -1899,6 +1985,86 @@ describe('cleanupElevenLabsAgent', () => {
     expect(deleteRequests).toBe(1);
   });
 
+  it('bounds a dispatched DELETE and consumes its receipt on timeout', async () => {
+    const apiKey = 'key-delete-timeout';
+    const voiceId = 'voice-delete-timeout';
+    const agentId = 'agent-delete-timeout';
+    const toolIds = [
+      'delete-timeout-1',
+      'delete-timeout-2',
+      'delete-timeout-3',
+    ];
+    const lifecycle = makeAgentLifecycle(agentId, voiceId, toolIds);
+    const originalFetch = globalThis.fetch;
+    const originalSetTimeout = globalThis.setTimeout;
+    const originalClearTimeout = globalThis.clearTimeout;
+    const timers = new Map<number, () => void>();
+    let nextTimer = 0;
+    let expireDeadline!: () => void;
+    globalThis.fetch = lifecycle.fetch;
+    const setup = await setupElevenLabsAgent({ apiKey, voiceId });
+    globalThis.setTimeout = ((
+      callback: TimerHandler,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 15_000 && typeof callback === 'function') {
+        const id = ++nextTimer;
+        timers.set(id, () => callback(...args));
+        expireDeadline = () => {
+          for (const [timerId, fire] of timers) {
+            timers.delete(timerId);
+            fire();
+          }
+        };
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }
+      return originalSetTimeout(callback, delay, ...args);
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      timers.delete(id as unknown as number);
+      originalClearTimeout(id);
+    }) as typeof clearTimeout;
+    const deleteStarted = deferred<void>();
+    let deletes = 0;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (init?.method === 'DELETE') {
+        deletes++;
+        deleteStarted.resolve();
+        return new Promise<Response>((_resolve, reject) => {
+          const rejectAborted = () => reject(new TypeError('aborted'));
+          if (init.signal?.aborted) rejectAborted();
+          else
+            init.signal?.addEventListener('abort', rejectAborted, {
+              once: true,
+            });
+        });
+      }
+      return lifecycle.fetch(input, init);
+    }) as typeof fetch;
+    try {
+      const cleanup = cleanupElevenLabsAgent({
+        apiKey,
+        agentId,
+        receipt: setup.receipt!,
+      });
+      await deleteStarted.promise;
+      expireDeadline();
+      await expect(cleanup).rejects.toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+      await expect(
+        cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! }),
+      ).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONFIGURATION' });
+      expect(deletes).toBe(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+      globalThis.setTimeout = originalSetTimeout;
+      globalThis.clearTimeout = originalClearTimeout;
+    }
+  });
+
   it('retains a receipt after DELETE permission denial and revalidates on retry', async () => {
     const apiKey = 'key-cleanup-denied-retry';
     const voiceId = 'voice-cleanup-denied-retry';
@@ -2133,6 +2299,52 @@ describe('cleanupElevenLabsAgent', () => {
         cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! }),
       ).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONFIGURATION' });
       expect(deleteCount).toBe(0);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('returns typed incompatibility for malformed expanded tools without deleting', async () => {
+    const apiKey = 'key-malformed-expanded-tools';
+    const voiceId = 'voice-malformed-expanded-tools';
+    const agentId = 'agent-malformed-expanded-tools';
+    const toolIds = [
+      'malformed-tool-1',
+      'malformed-tool-2',
+      'malformed-tool-3',
+    ];
+    let malformed = false;
+    const lifecycle = makeAgentLifecycle(
+      agentId,
+      voiceId,
+      toolIds,
+      (detail) => {
+        if (malformed) {
+          const prompt = detail.conversation_config.agent.prompt as Record<
+            string,
+            unknown
+          >;
+          prompt.tools = [
+            null,
+            { name: 'submit_intent' },
+            { name: 'get_ui_state' },
+          ];
+        }
+        return detail;
+      },
+    );
+    const original = globalThis.fetch;
+    globalThis.fetch = lifecycle.fetch;
+    try {
+      const setup = await setupElevenLabsAgent({ apiKey, voiceId });
+      malformed = true;
+      await expect(
+        cleanupElevenLabsAgent({ apiKey, agentId, receipt: setup.receipt! }),
+      ).rejects.toMatchObject({
+        name: 'ElevenLabsSetupError',
+        code: 'INCOMPATIBLE_CONFIGURATION',
+      });
+      expect(lifecycle.deleteCount()).toBe(0);
     } finally {
       globalThis.fetch = original;
     }

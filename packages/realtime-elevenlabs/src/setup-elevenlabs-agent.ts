@@ -547,6 +547,7 @@ async function cleanupCreatedAgent(
       'REQUEST_FAILED',
       'Cleanup was cancelled before deletion was dispatched.',
     );
+  const mutation = createMutationDeadline(signal);
   let response: Response;
   try {
     response = await fetch(
@@ -556,7 +557,7 @@ async function cleanupCreatedAgent(
         redirect: 'error',
         credentials: 'omit',
         cache: 'no-store',
-        signal,
+        signal: mutation.signal,
         headers: { 'xi-api-key': apiKey },
       },
     );
@@ -567,6 +568,8 @@ async function cleanupCreatedAgent(
     throw unknown(
       'Cleanup may have deleted the agent, but its result could not be confirmed. Do not retry automatically.',
     );
+  } finally {
+    mutation.cleanup();
   }
   if (!response.ok) {
     if (response.status === 401 || response.status === 403)
@@ -1190,10 +1193,12 @@ function assertExpandedTools(value: unknown): void {
       'The matching ElevenLabs agent has unexpected expanded tools.',
     );
   const expected = [...tools].sort((a, b) => a.name.localeCompare(b.name));
+  if (!value.every((tool) => isRecord(tool) && typeof tool.name === 'string'))
+    throw incompatible(
+      'The matching ElevenLabs agent has malformed expanded tools.',
+    );
   const received = [...value].sort((a, b) =>
-    isRecord(a) && typeof a.name === 'string'
-      ? a.name.localeCompare(b.name ?? '')
-      : -1,
+    (a as { name: string }).name.localeCompare((b as { name: string }).name),
   );
   if (!received.every((tool, index) => sameExpandedTool(tool, expected[index])))
     throw incompatible(
@@ -1576,6 +1581,24 @@ function discoveryFailure(): ElevenLabsSetupError {
   );
 }
 
+function createMutationDeadline(signal?: AbortSignal): {
+  readonly signal: AbortSignal;
+  cleanup(): void;
+} {
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  const timeout = setTimeout(() => controller.abort(), READ_TIMEOUT_MS);
+  signal?.addEventListener('abort', forwardAbort, { once: true });
+  if (signal?.aborted) controller.abort();
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', forwardAbort);
+    },
+  };
+}
+
 async function mutate(
   path: string,
   body: unknown,
@@ -1589,47 +1612,52 @@ async function mutate(
       'REQUEST_FAILED',
       'Setup was cancelled before the next request. Any earlier created resources remain in your ElevenLabs account.',
     );
+  const mutation = createMutationDeadline(signal);
   let response: Response;
   try {
-    response = await fetch(`${API_ORIGIN}${path}`, {
-      method: 'POST',
-      redirect: 'error',
-      credentials: 'omit',
-      cache: 'no-store',
-      signal,
-      headers: { 'xi-api-key': apiKey, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-  } catch {
+    try {
+      response = await fetch(`${API_ORIGIN}${path}`, {
+        method: 'POST',
+        redirect: 'error',
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: mutation.signal,
+        headers: { 'xi-api-key': apiKey, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw unknown();
+    }
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403)
+        throw new ElevenLabsSetupError(
+          'PERMISSION_DENIED',
+          'ElevenLabs denied setup. Check that the key has the required Convai read/write permissions and access to this voice.',
+        );
+      if (response.status >= 500) throw unknown();
+      if (resource === 'tool' && firstTool && response.status === 422)
+        throw new FirstToolValidationRejection();
+      if (response.status === 409 || response.status === 422)
+        throw new ElevenLabsSetupError(
+          'INCOMPATIBLE_CONFIGURATION',
+          `ElevenLabs rejected the ${resource} configuration. No automatic retry was made.`,
+        );
+      throw new ElevenLabsSetupError(
+        'REQUEST_FAILED',
+        `ElevenLabs could not create the ${resource} (HTTP ${response.status}).`,
+      );
+    }
+    try {
+      const value: unknown = await response.json();
+      if (value && typeof value === 'object' && !Array.isArray(value))
+        return value as Record<string, unknown>;
+    } catch {
+      /* A successful response without a readable ID is an unknown mutation outcome. */
+    }
     throw unknown();
+  } finally {
+    mutation.cleanup();
   }
-  if (!response.ok) {
-    if (response.status === 401 || response.status === 403)
-      throw new ElevenLabsSetupError(
-        'PERMISSION_DENIED',
-        'ElevenLabs denied setup. Check that the key has the required Convai read/write permissions and access to this voice.',
-      );
-    if (response.status >= 500) throw unknown();
-    if (resource === 'tool' && firstTool && response.status === 422)
-      throw new FirstToolValidationRejection();
-    if (response.status === 409 || response.status === 422)
-      throw new ElevenLabsSetupError(
-        'INCOMPATIBLE_CONFIGURATION',
-        `ElevenLabs rejected the ${resource} configuration. No automatic retry was made.`,
-      );
-    throw new ElevenLabsSetupError(
-      'REQUEST_FAILED',
-      `ElevenLabs could not create the ${resource} (HTTP ${response.status}).`,
-    );
-  }
-  try {
-    const value: unknown = await response.json();
-    if (value && typeof value === 'object' && !Array.isArray(value))
-      return value as Record<string, unknown>;
-  } catch {
-    /* A successful response without a readable ID is an unknown mutation outcome. */
-  }
-  throw unknown();
 }
 
 function objectString(
