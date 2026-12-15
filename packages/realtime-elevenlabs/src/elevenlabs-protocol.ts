@@ -50,6 +50,8 @@ export type ElevenLabsFrame =
       readonly type: 'agent_response';
       /** Provider event identity. */
       readonly event_id: number;
+      /** Provider response identity, when supplied. */
+      readonly response_id?: string;
       /** Assistant response text. */
       readonly text: string;
     }
@@ -58,7 +60,9 @@ export type ElevenLabsFrame =
       readonly type: 'agent_response_correction';
       /** Correction event identity. */
       readonly event_id: number;
-      /** Original response text used to correlate the utterance. */
+      /** Provider response identity, when supplied. */
+      readonly response_id?: string;
+      /** Original response text used only for legacy correlation. */
       readonly original_agent_response: string;
       /** Corrected assistant response text. */
       readonly text: string;
@@ -103,6 +107,7 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
           }
         : undefined;
     case 'audio':
+      if ('event_id' in nested && !isEventId(nested.event_id)) return undefined;
       return typeof nested.audio_base_64 === 'string' &&
         nested.audio_base_64.length > 0 &&
         nested.audio_base_64.length < 1_000_000 &&
@@ -111,7 +116,9 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
         )
         ? {
             type: 'audio',
-            event_id: isEventId(nested.event_id) ? nested.event_id : undefined,
+            ...(isEventId(nested.event_id)
+              ? { event_id: nested.event_id }
+              : {}),
             audio_base_64: nested.audio_base_64,
           }
         : undefined;
@@ -145,10 +152,15 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
     case 'agent_response':
       return isRecord(parsed.agent_response_event) &&
         typeof parsed.agent_response_event.agent_response === 'string' &&
-        isEventId(parsed.agent_response_event.event_id)
+        isEventId(parsed.agent_response_event.event_id) &&
+        (parsed.agent_response_event.response_id === undefined ||
+          isResponseId(parsed.agent_response_event.response_id))
         ? {
             type: 'agent_response',
             event_id: Number(parsed.agent_response_event.event_id),
+            ...(isResponseId(parsed.agent_response_event.response_id)
+              ? { response_id: parsed.agent_response_event.response_id }
+              : {}),
             text: parsed.agent_response_event.agent_response,
           }
         : undefined;
@@ -158,10 +170,18 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
           .corrected_agent_response === 'string' &&
         isEventId(parsed.agent_response_correction_event.event_id) &&
         typeof parsed.agent_response_correction_event
-          .original_agent_response === 'string'
+          .original_agent_response === 'string' &&
+        (parsed.agent_response_correction_event.response_id === undefined ||
+          isResponseId(parsed.agent_response_correction_event.response_id))
         ? {
             type: 'agent_response_correction',
             event_id: Number(parsed.agent_response_correction_event.event_id),
+            ...(isResponseId(parsed.agent_response_correction_event.response_id)
+              ? {
+                  response_id:
+                    parsed.agent_response_correction_event.response_id,
+                }
+              : {}),
             original_agent_response:
               parsed.agent_response_correction_event.original_agent_response,
             text: parsed.agent_response_correction_event
@@ -169,6 +189,7 @@ export function parseFrame(value: string): ElevenLabsFrame | undefined {
           }
         : undefined;
     case 'error':
+    case 'client_error':
       return { type: 'error' };
     default:
       return undefined;
@@ -221,6 +242,9 @@ export function validateConversationUrl(value: string): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function isResponseId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 256;
 }
 function isEventId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;

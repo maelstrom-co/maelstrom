@@ -23,7 +23,7 @@ const CONTEXT_CLOSE_TIMEOUT_MS = 1_000;
 const PLAYBACK_RESUME_TIMEOUT_MS = 5_000;
 const MAX_BUFFERED_BYTES = 512_000;
 const MAX_TOOL_CALLS = 512;
-const MAX_AGENT_RESPONSE_CORRELATIONS = 256;
+const MAX_TRACKED_TRANSCRIPT_UTTERANCES = 256;
 const MAX_QUEUED_AUDIO_SECONDS = 5;
 
 /** Direct browser WebSocket provider adapter for an ElevenAgents conversation. */
@@ -58,6 +58,13 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
   #pendingTools = new Set<string>();
   #allowedToolNames = new Set<string>();
   #agentResponseIds = new Map<string, number>();
+  #agentResponseTextIds = new Map<string, Set<number>>();
+  #ambiguousAgentResponseTexts = new Set<string>();
+  #agentResponseRecords = new Map<
+    number,
+    { readonly text: string; readonly responseId: string | undefined }
+  >();
+  #transcriptOrder = new Map<string, number | undefined>();
   #playbackSources = new Set<AudioBufferSourceNode>();
   #playbackTime = 0;
 
@@ -121,7 +128,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
     this.#transcripts.restart();
     this.#lastAudioEvent = -1;
     this.#playbackTime = 0;
-    this.#agentResponseIds.clear();
+    this.#clearResponseCorrelations();
     this.#emitState('connecting');
     try {
       this.#assertCurrent(generation, abort);
@@ -146,6 +153,12 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
       this.#listenToSocket(socket, generation, abort);
       await this.#open(socket, generation, abort.signal, deadline);
       this.#assertCurrent(generation, abort);
+      const voiceId = this.#options.voiceId;
+      if (typeof voiceId !== 'string' || voiceId.trim().length === 0)
+        throw new RealtimeVoiceError(
+          'CONNECTION_FAILED',
+          'ElevenLabs voice configuration is invalid',
+        );
       const initiationSent = this.#send({
         type: 'conversation_initiation_client_data',
         conversation_config_override: {
@@ -154,7 +167,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
               prompt: opts.conversationInstructions ?? opts.instructions,
             },
           },
-          tts: { voice_id: this.#options.voiceId },
+          tts: { voice_id: voiceId },
         },
       });
       this.#assertCurrent(generation, abort);
@@ -174,7 +187,10 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
       this.#ready = true;
       await this.#startAudio(generation, abort, deadline);
       this.#assertCurrent(generation, abort);
-      this.#emitState('connected');
+      this.#emit({ type: 'state', state: 'connected' }, () =>
+        this.#isAttemptCurrent(generation, abort),
+      );
+      this.#assertCurrent(generation, abort);
     } catch (error) {
       if (!this.#ownsAttempt(generation, abort))
         throw new RealtimeVoiceError(
@@ -335,19 +351,29 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
         autoGainControl: true,
       },
     });
+    let streamDecision: 'pending' | 'adopted' | 'rejected' = 'pending';
+    let observedStream: MediaStream | undefined;
     void streamPromise.then(
-      (lateStream) => {
-        if (!this.#isAttemptCurrent(generation, attempt))
-          stopTracks(lateStream);
+      (grantedStream) => {
+        observedStream = grantedStream;
+        if (streamDecision === 'rejected') stopTracks(grantedStream);
       },
       () => {},
     );
-    const stream = await raceUntil(
-      streamPromise,
-      deadline,
-      attempt.signal,
-      'ElevenLabs microphone startup timed out',
-    );
+    let stream: MediaStream;
+    try {
+      stream = await raceUntil(
+        streamPromise,
+        deadline,
+        attempt.signal,
+        'ElevenLabs microphone startup timed out',
+      );
+    } catch (error) {
+      streamDecision = 'rejected';
+      if (observedStream) stopTracks(observedStream);
+      throw error;
+    }
+    streamDecision = 'adopted';
     if (!this.#isAttemptCurrent(generation, attempt)) {
       stopTracks(stream);
       this.#assertCurrent(generation, attempt);
@@ -417,73 +443,177 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
         return;
       }
       this.#pendingTools.add(id);
-      this.#emit({
-        type: 'tool_call',
-        callId: ToolCallId(id),
-        name: frame.tool_name,
-        argumentsJson: JSON.stringify(frame.parameters ?? {}),
-      });
+      this.#emit(
+        {
+          type: 'tool_call',
+          callId: ToolCallId(id),
+          name: frame.tool_name,
+          argumentsJson: JSON.stringify(frame.parameters ?? {}),
+        },
+        () => this.#ownsMessage(socket, generation, attempt),
+      );
     } else if (frame.type === 'user_transcription') {
+      const id = `elevenlabs-user-${frame.event_id}`;
+      if (frame.text.length > 0 || this.#transcriptOrder.has(id))
+        this.#touchTranscript(id, undefined);
       this.#transcripts.complete(
         `elevenlabs-user-${frame.event_id}`,
         'user',
         frame.text,
       );
       if (!this.#ownsMessage(socket, generation, attempt)) return;
-      this.#emit({
-        type: 'transcript',
-        role: 'user',
-        text: frame.text,
-        final: true,
-      });
+      this.#emit(
+        {
+          type: 'transcript',
+          role: 'user',
+          text: frame.text,
+          final: true,
+        },
+        () => this.#ownsMessage(socket, generation, attempt),
+      );
     } else if (frame.type === 'agent_response') {
-      this.#rememberAgentResponse(frame.text, frame.event_id);
-      this.#transcripts.complete(
-        `elevenlabs-agent-${frame.event_id}`,
-        'assistant',
-        frame.text,
+      const previousEventId = frame.response_id
+        ? this.#agentResponseIds.get(frame.response_id)
+        : undefined;
+      const eventId = previousEventId ?? frame.event_id;
+      const isResend = previousEventId !== undefined;
+      const id = `elevenlabs-agent-${eventId}`;
+      this.#rememberAgentResponse(frame.text, eventId, frame.response_id);
+      this.#transcripts.complete(id, 'assistant', frame.text);
+      if (isResend || !this.#ownsMessage(socket, generation, attempt)) return;
+      this.#emit(
+        {
+          type: 'transcript',
+          role: 'assistant',
+          text: frame.text,
+          final: true,
+        },
+        () => this.#ownsMessage(socket, generation, attempt),
       );
-      if (!this.#ownsMessage(socket, generation, attempt)) return;
-      this.#emit({
-        type: 'transcript',
-        role: 'assistant',
-        text: frame.text,
-        final: true,
-      });
     } else if (frame.type === 'agent_response_correction') {
-      const originalId = this.#agentResponseIds.get(
-        frame.original_agent_response,
-      );
-      if (originalId === undefined || !Number.isFinite(originalId)) return;
-      this.#agentResponseIds.delete(frame.original_agent_response);
-      this.#rememberAgentResponse(frame.text, originalId);
+      const originalId = frame.response_id
+        ? this.#agentResponseIds.get(frame.response_id)
+        : this.#uniqueAlias(
+            this.#agentResponseTextIds,
+            this.#ambiguousAgentResponseTexts,
+            frame.original_agent_response,
+          );
+      if (originalId === undefined) return;
+      this.#rememberAgentResponse(frame.text, originalId, frame.response_id);
       this.#transcripts.complete(
         `elevenlabs-agent-${originalId}`,
         'assistant',
         frame.text,
       );
-      if (!this.#ownsMessage(socket, generation, attempt)) return;
-      this.#emit({
-        type: 'transcript',
-        role: 'assistant',
-        text: frame.text,
-        final: true,
-      });
     } else if (frame.type === 'error') {
       this.#fail('ElevenLabs conversation failed');
     }
   };
 
-  #rememberAgentResponse(text: string, eventId: number): void {
-    if (this.#agentResponseIds.has(text)) {
-      this.#agentResponseIds.set(text, Number.NaN);
-      return;
+  #rememberAgentResponse(
+    text: string,
+    eventId: number,
+    responseId?: string,
+  ): void {
+    const previous = this.#agentResponseRecords.get(eventId);
+    const retainedResponseId = responseId ?? previous?.responseId;
+    const textChanged = previous?.text !== text;
+    if (previous && textChanged)
+      this.#removeAlias(
+        this.#agentResponseTextIds,
+        this.#ambiguousAgentResponseTexts,
+        previous.text,
+        eventId,
+      );
+    if (
+      previous?.responseId &&
+      previous.responseId !== retainedResponseId &&
+      this.#agentResponseIds.get(previous.responseId) === eventId
+    )
+      this.#agentResponseIds.delete(previous.responseId);
+    this.#agentResponseRecords.set(eventId, {
+      text,
+      responseId: retainedResponseId,
+    });
+    if (textChanged)
+      this.#addAlias(
+        this.#agentResponseTextIds,
+        this.#ambiguousAgentResponseTexts,
+        text,
+        eventId,
+      );
+    if (retainedResponseId)
+      this.#agentResponseIds.set(retainedResponseId, eventId);
+    this.#touchTranscript(`elevenlabs-agent-${eventId}`, eventId);
+  }
+
+  #addAlias(
+    aliases: Map<string, Set<number>>,
+    ambiguous: Set<string>,
+    alias: string,
+    eventId: number,
+  ): void {
+    const eventIds = aliases.get(alias) ?? new Set<number>();
+    if (eventIds.size > 0 && !eventIds.has(eventId)) ambiguous.add(alias);
+    eventIds.add(eventId);
+    aliases.set(alias, eventIds);
+  }
+
+  #removeAlias(
+    aliases: Map<string, Set<number>>,
+    ambiguous: Set<string>,
+    alias: string,
+    eventId: number,
+  ): void {
+    const eventIds = aliases.get(alias);
+    eventIds?.delete(eventId);
+    if (eventIds?.size === 0) {
+      aliases.delete(alias);
+      ambiguous.delete(alias);
     }
-    this.#agentResponseIds.set(text, eventId);
-    if (this.#agentResponseIds.size > MAX_AGENT_RESPONSE_CORRELATIONS) {
-      const oldest = this.#agentResponseIds.keys().next().value;
-      if (oldest !== undefined) this.#agentResponseIds.delete(oldest);
-    }
+  }
+
+  #uniqueAlias(
+    aliases: Map<string, Set<number>>,
+    ambiguous: Set<string>,
+    alias: string,
+  ): number | undefined {
+    if (ambiguous.has(alias)) return undefined;
+    const eventIds = aliases.get(alias);
+    return eventIds?.size === 1 ? eventIds.values().next().value : undefined;
+  }
+
+  #touchTranscript(id: string, eventId: number | undefined): void {
+    this.#transcriptOrder.delete(id);
+    this.#transcriptOrder.set(id, eventId);
+    if (this.#transcriptOrder.size <= MAX_TRACKED_TRANSCRIPT_UTTERANCES) return;
+    const oldestId = this.#transcriptOrder.keys().next().value;
+    if (oldestId === undefined) return;
+    const oldestEventId = this.#transcriptOrder.get(oldestId);
+    this.#transcriptOrder.delete(oldestId);
+    if (oldestEventId === undefined) return;
+    const record = this.#agentResponseRecords.get(oldestEventId);
+    if (!record) return;
+    this.#agentResponseRecords.delete(oldestEventId);
+    this.#removeAlias(
+      this.#agentResponseTextIds,
+      this.#ambiguousAgentResponseTexts,
+      record.text,
+      oldestEventId,
+    );
+    if (
+      record.responseId &&
+      this.#agentResponseIds.get(record.responseId) === oldestEventId
+    )
+      this.#agentResponseIds.delete(record.responseId);
+  }
+
+  #clearResponseCorrelations(): void {
+    this.#agentResponseIds.clear();
+    this.#agentResponseTextIds.clear();
+    this.#ambiguousAgentResponseTexts.clear();
+    this.#agentResponseRecords.clear();
+    this.#transcriptOrder.clear();
   }
 
   #playAudio(encoded: string): void {
@@ -520,7 +650,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
   async #dispose(): Promise<void> {
     this.#ready = false;
     this.#muted = false;
-    this.#agentResponseIds.clear();
+    this.#clearResponseCorrelations();
     const socket = this.#socket;
     this.#socket = undefined;
     const listeners = this.#socketListeners;
@@ -582,6 +712,7 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
     this.#stream = undefined;
     const context = this.#context;
     this.#context = undefined;
+    if (context) this.#notifyPlaybackState();
     this.#toolCalls.clear();
     this.#pendingTools.clear();
     this.#allowedToolNames.clear();
@@ -688,6 +819,15 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
         )
           return;
         const frame = parseFrame(event.data);
+        if (frame?.type === 'error') {
+          finish(
+            new RealtimeVoiceError(
+              'CONNECTION_FAILED',
+              'ElevenLabs conversation failed',
+            ),
+          );
+          return;
+        }
         if (frame?.type !== 'metadata') return;
         try {
           finish(undefined, {
@@ -799,8 +939,12 @@ export class ElevenLabsAdapter implements RealtimeProviderAdapter {
         'ElevenLabs connection was superseded',
       );
   }
-  #emit(event: RealtimeAdapterEvent): void {
+  #emit(
+    event: RealtimeAdapterEvent,
+    isCurrent: () => boolean = () => true,
+  ): void {
     for (const handler of [...this.#handlers]) {
+      if (!isCurrent()) return;
       try {
         handler(event);
       } catch {

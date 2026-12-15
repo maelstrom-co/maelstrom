@@ -75,7 +75,7 @@ class FakeAudioContext extends EventTarget {
   }
   createMediaStreamDestination(): MediaStreamAudioDestinationNode {
     return {
-      stream: fakeStream(),
+      stream: fakeStream().stream,
       disconnect() {},
     } as unknown as MediaStreamAudioDestinationNode;
   }
@@ -231,6 +231,50 @@ test('disconnect aborts startup and closes the socket before metadata arrives', 
   expect(socket.readyState).toBe(3);
 });
 
+test('validates the voice ID captured for each initiation attempt', async () => {
+  let reads = 0;
+  const socket = new FakeSocket();
+  const adapter = new ElevenLabsAdapter({
+    getSignedUrl: async () =>
+      'wss://api.elevenlabs.io/v1/convai/conversation?token=test',
+    get voiceId() {
+      reads++;
+      return reads === 1 ? 'valid-at-construction' : '   ';
+    },
+    createWebSocket: () => {
+      queueMicrotask(() => socket.open());
+      return socket as unknown as WebSocket;
+    },
+  });
+  await expect(adapter.connect(connectOptions)).rejects.toMatchObject({
+    code: 'CONNECTION_FAILED',
+  });
+  expect(reads).toBe(2);
+  expect(socket.sent).toEqual([]);
+});
+
+test('a connected callback that disconnects supersedes startup', async () => {
+  const { adapter, socket } = createHarness();
+  const seen: string[] = [];
+  adapter.on((event) => {
+    if (event.type === 'state' && event.state === 'connected') {
+      seen.push('first');
+      void adapter.disconnect();
+    }
+  });
+  adapter.on((event) => {
+    if (event.type === 'state' && event.state === 'connected')
+      seen.push('second');
+  });
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await expect(connecting).rejects.toMatchObject({
+    code: 'CONNECT_SUPERSEDED',
+  });
+  expect(seen).toEqual(['first']);
+});
+
 test('successful fake conversation sends native microphone, ping and correlated tool envelopes', async () => {
   const { adapter, socket, context } = createHarness();
   const events: RealtimeAdapterEvent[] = [];
@@ -328,7 +372,11 @@ test('successful fake conversation sends native microphone, ping and correlated 
   });
   socket.receive({
     type: 'agent_response',
-    agent_response_event: { agent_response: 'Calendar opened', event_id: 24 },
+    agent_response_event: {
+      agent_response: 'Calendar opened',
+      event_id: 24,
+      response_id: 'response-24',
+    },
   });
   socket.receive({
     type: 'agent_response_correction',
@@ -336,6 +384,7 @@ test('successful fake conversation sends native microphone, ping and correlated 
       original_agent_response: 'Calendar opened',
       corrected_agent_response: 'Calendar opened correctly',
       event_id: 25,
+      response_id: 'response-24',
     },
   });
   expect(events).toContainEqual({
@@ -350,6 +399,11 @@ test('successful fake conversation sends native microphone, ping and correlated 
     text: 'Calendar opened',
     final: true,
   });
+  expect(
+    events.filter(
+      (event) => event.type === 'transcript' && event.role === 'assistant',
+    ),
+  ).toHaveLength(1);
   const assistantFragments = transcriptFragments
     .map((observation) =>
       typeof observation === 'object' &&
@@ -371,6 +425,82 @@ test('successful fake conversation sends native microphone, ping and correlated 
     text: 'Calendar opened correctly',
     final: true,
   });
+  await adapter.disconnect();
+});
+
+test('response IDs correlate repeated text and corrections stay out of legacy finals', async () => {
+  const { adapter, socket } = createHarness();
+  const events: RealtimeAdapterEvent[] = [];
+  const observations: unknown[] = [];
+  adapter.on((event) => events.push(event));
+  adapter.observations.subscribe((observation) =>
+    observations.push(observation),
+  );
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+
+  for (const [eventId, responseId] of [
+    [31, 'response-a'],
+    [32, 'response-b'],
+  ] as const)
+    socket.receive({
+      type: 'agent_response',
+      agent_response_event: {
+        agent_response: 'same text',
+        event_id: eventId,
+        response_id: responseId,
+      },
+    });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'same text',
+      corrected_agent_response: 'revised B',
+      event_id: 33,
+      response_id: 'response-b',
+    },
+  });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'revised B',
+      corrected_agent_response: 'revised B again',
+      event_id: 34,
+      response_id: 'response-b',
+    },
+  });
+
+  expect(
+    observations.filter(
+      (observation) =>
+        typeof observation === 'object' &&
+        observation !== null &&
+        'fragment' in observation &&
+        typeof observation.fragment === 'object' &&
+        observation.fragment !== null &&
+        'id' in observation.fragment &&
+        observation.fragment.id === 'elevenlabs-agent-32',
+    ),
+  ).toHaveLength(3);
+  expect(
+    observations.filter(
+      (observation) =>
+        typeof observation === 'object' &&
+        observation !== null &&
+        'fragment' in observation &&
+        typeof observation.fragment === 'object' &&
+        observation.fragment !== null &&
+        'id' in observation.fragment &&
+        observation.fragment.id === 'elevenlabs-agent-31',
+    ),
+  ).toHaveLength(1);
+  expect(
+    events.filter(
+      (event) => event.type === 'transcript' && event.role === 'assistant',
+    ),
+  ).toHaveLength(2);
   await adapter.disconnect();
 });
 
@@ -412,6 +542,254 @@ test('expired assistant response correlations are evicted from transcript tracki
   await adapter.disconnect();
 });
 
+test('evicted repeated legacy text remains ambiguous', async () => {
+  const { adapter, socket } = createHarness();
+  const fragments: unknown[] = [];
+  adapter.observations.subscribe((observation) => fragments.push(observation));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+
+  for (const eventId of [
+    0,
+    1,
+    ...Array.from({ length: 255 }, (_, index) => index + 2),
+  ])
+    socket.receive({
+      type: 'agent_response',
+      agent_response_event: {
+        agent_response:
+          eventId < 2 ? 'repeated response' : `response-${eventId}`,
+        event_id: eventId,
+      },
+    });
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'repeated response',
+      event_id: 1,
+    },
+  });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'repeated response',
+      corrected_agent_response: 'incorrectly guessed correction',
+      event_id: 1000,
+    },
+  });
+
+  const remainingResponse = fragments.filter(
+    (observation) =>
+      typeof observation === 'object' &&
+      observation !== null &&
+      'fragment' in observation &&
+      typeof observation.fragment === 'object' &&
+      observation.fragment !== null &&
+      'id' in observation.fragment &&
+      observation.fragment.id === 'elevenlabs-agent-1',
+  );
+  expect(remainingResponse).toHaveLength(2);
+  expect(remainingResponse.at(-1)).toMatchObject({
+    fragment: { text: 'repeated response', final: true },
+  });
+  await adapter.disconnect();
+});
+
+test('response ID aliases expire with the feed, including user utterance eviction', async () => {
+  const { adapter, socket } = createHarness();
+  const fragments: unknown[] = [];
+  const events: RealtimeAdapterEvent[] = [];
+  adapter.on((event) => events.push(event));
+  adapter.observations.subscribe((observation) => fragments.push(observation));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'evicted by user utterances',
+      event_id: 0,
+      response_id: 'user-evicted',
+    },
+  });
+  for (let eventId = 0; eventId < 256; eventId++)
+    socket.receive({
+      type: 'user_transcript',
+      user_transcription_event: {
+        user_transcript: `user-${eventId}`,
+        event_id: eventId,
+      },
+    });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'evicted by user utterances',
+      corrected_agent_response: 'must not resurrect',
+      event_id: 1000,
+      response_id: 'user-evicted',
+    },
+  });
+  expect(
+    fragments.filter(
+      (observation) =>
+        typeof observation === 'object' &&
+        observation !== null &&
+        'fragment' in observation &&
+        typeof observation.fragment === 'object' &&
+        observation.fragment !== null &&
+        'id' in observation.fragment &&
+        observation.fragment.id === 'elevenlabs-agent-0',
+    ),
+  ).toHaveLength(1);
+
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'evicted by assistant responses',
+      event_id: 300,
+      response_id: 'assistant-evicted',
+    },
+  });
+  for (let eventId = 301; eventId <= 556; eventId++)
+    socket.receive({
+      type: 'agent_response',
+      agent_response_event: {
+        agent_response: `assistant-${eventId}`,
+        event_id: eventId,
+      },
+    });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'evicted by assistant responses',
+      corrected_agent_response: 'must not resurrect either',
+      event_id: 1001,
+      response_id: 'assistant-evicted',
+    },
+  });
+  expect(
+    fragments.filter(
+      (observation) =>
+        typeof observation === 'object' &&
+        observation !== null &&
+        'fragment' in observation &&
+        typeof observation.fragment === 'object' &&
+        observation.fragment !== null &&
+        'id' in observation.fragment &&
+        observation.fragment.id === 'elevenlabs-agent-300',
+    ),
+  ).toHaveLength(1);
+
+  const assistantTranscriptCount = events.filter(
+    (event) => event.type === 'transcript' && event.role === 'assistant',
+  ).length;
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'same response identity',
+      event_id: 600,
+      response_id: 'repeated-id',
+    },
+  });
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'same response identity',
+      event_id: 601,
+      response_id: 'repeated-id',
+    },
+  });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'same response identity',
+      corrected_agent_response: 'corrected same utterance',
+      event_id: 1002,
+      response_id: 'repeated-id',
+    },
+  });
+  expect(
+    fragments.filter(
+      (observation) =>
+        typeof observation === 'object' &&
+        observation !== null &&
+        'fragment' in observation &&
+        typeof observation.fragment === 'object' &&
+        observation.fragment !== null &&
+        'id' in observation.fragment &&
+        observation.fragment.id === 'elevenlabs-agent-600',
+    ),
+  ).toHaveLength(3);
+  expect(
+    fragments.filter(
+      (observation) =>
+        typeof observation === 'object' &&
+        observation !== null &&
+        'fragment' in observation &&
+        typeof observation.fragment === 'object' &&
+        observation.fragment !== null &&
+        'id' in observation.fragment &&
+        observation.fragment.id === 'elevenlabs-agent-601',
+    ),
+  ).toHaveLength(0);
+  expect(
+    events.filter(
+      (event) => event.type === 'transcript' && event.role === 'assistant',
+    ),
+  ).toHaveLength(assistantTranscriptCount + 1);
+  await adapter.disconnect();
+});
+
+test('unseen empty user transcripts do not evict tracked response correlations', async () => {
+  const { adapter, socket } = createHarness();
+  const fragments: unknown[] = [];
+  adapter.observations.subscribe((observation) => fragments.push(observation));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'keep this response',
+      event_id: 700,
+      response_id: 'empty-users',
+    },
+  });
+  for (let eventId = 0; eventId < 256; eventId++)
+    socket.receive({
+      type: 'user_transcript',
+      user_transcription_event: { user_transcript: '', event_id: eventId },
+    });
+  socket.receive({
+    type: 'agent_response_correction',
+    agent_response_correction_event: {
+      original_agent_response: 'keep this response',
+      corrected_agent_response: 'correction still applies',
+      event_id: 701,
+      response_id: 'empty-users',
+    },
+  });
+  expect(
+    fragments.filter(
+      (observation) =>
+        typeof observation === 'object' &&
+        observation !== null &&
+        'fragment' in observation &&
+        typeof observation.fragment === 'object' &&
+        observation.fragment !== null &&
+        'id' in observation.fragment &&
+        observation.fragment.id === 'elevenlabs-agent-700',
+    ),
+  ).toHaveLength(2);
+  await adapter.disconnect();
+});
+
 test('muting does not survive reconnect on the same adapter', async () => {
   const sockets = [new FakeSocket(), new FakeSocket()];
   const contexts = [new FakeAudioContext(), new FakeAudioContext()];
@@ -444,6 +822,7 @@ test('muting does not survive reconnect on the same adapter', async () => {
   await waitFor(() => sockets[0]?.sent.length === 1);
   sockets[0]?.receive(metadataFrame());
   await first;
+  expect(microphones[0]?.track.stopped).toBe(false);
   adapter.inputControl?.setInputEnabled(false);
   await adapter.disconnect();
   expect(microphones[0]?.track.enabled).toBe(false);
@@ -479,11 +858,41 @@ test('startup output plays before permission resolves; fatal socket loss retires
     audio_event: { event_id: 1, audio_base_64: 'AQIDBA==' },
   });
   expect(context.sources).toHaveLength(1);
+  expect(context.sources[0]?.started).toBe(1);
   socket.close();
   expect(await failedConnection).toContain('superseded');
   resolvePermission(mic.stream);
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(mic.track.stopped).toBe(true);
+});
+
+test('an already-fulfilled microphone grant is stopped when the startup wait is expired', async () => {
+  const clock = FakeTimers.install();
+  const mic = fakeStream();
+  const { adapter, socket } = createHarness({
+    getUserMedia: () => {
+      clock.setSystemTime(Date.now() + 15_000);
+      return Promise.resolve(mic.stream);
+    },
+  });
+  try {
+    const connecting = adapter.connect(connectOptions);
+    const outcome = connecting.then(
+      () => 'connected',
+      (error: Error) => error.message,
+    );
+    for (let i = 0; i < 12 && socket.sent.length === 0; i++) {
+      clock.runMicrotasks();
+      await Promise.resolve();
+    }
+    expect(socket.sent).toHaveLength(1);
+    socket.receive(metadataFrame());
+    expect(await outcome).toBe('ElevenLabs connection failed');
+    await Promise.resolve();
+    expect(mic.track.stopped).toBe(true);
+  } finally {
+    clock.uninstall();
+  }
 });
 
 test('a microphone grant that arrives after the startup deadline is stopped', async () => {
@@ -528,6 +937,78 @@ test('a microphone grant that arrives after the startup deadline is stopped', as
   }
 });
 
+test('tool and transcript delivery stops when a subscriber retires the attempt', async () => {
+  const { adapter, socket } = createHarness();
+  const received: string[] = [];
+  adapter.on((event) => {
+    if (event.type === 'tool_call') {
+      received.push('first-tool');
+      void adapter.disconnect();
+    }
+  });
+  adapter.on((event) => {
+    if (event.type === 'tool_call') received.push('second-tool');
+  });
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+  socket.receive({
+    type: 'client_tool_call',
+    client_tool_call: {
+      tool_call_id: 'reentrant-call',
+      tool_name: 'submit_intent',
+      parameters: {},
+    },
+  });
+  expect(received).toEqual(['first-tool']);
+});
+
+test('transcript delivery stops when a subscriber retires the attempt', async () => {
+  const { adapter, socket } = createHarness();
+  const received: string[] = [];
+  adapter.on((event) => {
+    if (event.type === 'transcript' && event.role === 'assistant') {
+      received.push('first-transcript');
+      void adapter.disconnect();
+    }
+  });
+  adapter.on((event) => {
+    if (event.type === 'transcript' && event.role === 'assistant')
+      received.push('second-transcript');
+  });
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+  socket.receive({
+    type: 'agent_response',
+    agent_response_event: {
+      agent_response: 'response',
+      event_id: 1,
+      response_id: 'response-1',
+    },
+  });
+  expect(received).toEqual(['first-transcript']);
+});
+
+test('disposing a blocked context notifies direct playback subscribers after clearing it', async () => {
+  const context = new FakeAudioContext();
+  context.state = 'suspended';
+  const { adapter, socket } = createHarness({ context });
+  let unblockedNotification = false;
+  adapter.playbackControl?.subscribe(() => {
+    if (!adapter.playbackControl?.isBlocked()) unblockedNotification = true;
+  });
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await waitFor(() => adapter.playbackControl?.isBlocked() === true);
+  await adapter.disconnect();
+  expect(unblockedNotification).toBe(true);
+  await connecting;
+});
+
 test('a blocked context is observable before startup resume settles and recovers on a user gesture', async () => {
   const pendingResumes: Array<() => void> = [];
   const context = new FakeAudioContext();
@@ -550,6 +1031,45 @@ test('a blocked context is observable before startup resume settles and recovers
   await recovered;
   await connecting;
   expect(adapter.playbackControl?.isBlocked()).toBe(false);
+  await adapter.disconnect();
+});
+
+test('a documented client error during setup rejects startup without leaking details', async () => {
+  const { adapter, socket } = createHarness();
+  const events: RealtimeAdapterEvent[] = [];
+  adapter.on((event) => events.push(event));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive({
+    type: 'client_error',
+    error_event: { code: 1008, message: 'startup-secret-canary' },
+  });
+  await expect(connecting).rejects.toMatchObject({
+    message: 'ElevenLabs connection failed',
+  });
+  expect(JSON.stringify(events)).not.toContain('startup-secret-canary');
+  await adapter.disconnect();
+});
+
+test('a documented client error fails an active conversation without leaking details', async () => {
+  const { adapter, socket } = createHarness();
+  const events: RealtimeAdapterEvent[] = [];
+  adapter.on((event) => events.push(event));
+  const connecting = adapter.connect(connectOptions);
+  await waitFor(() => socket.sent.length === 1);
+  socket.receive(metadataFrame());
+  await connecting;
+  socket.receive({
+    type: 'client_error',
+    error_event: { code: 1008, message: 'vendor-secret-canary' },
+  });
+  expect(events).toContainEqual({
+    type: 'error',
+    error: expect.objectContaining({
+      message: 'ElevenLabs conversation failed',
+    }),
+  });
+  expect(JSON.stringify(events)).not.toContain('vendor-secret-canary');
   await adapter.disconnect();
 });
 

@@ -97,12 +97,14 @@ describe('ElevenAgents WebSocket protocol parsing', () => {
           agent_response_event: {
             agent_response: 'Calendar opened',
             event_id: 22,
+            response_id: 'response-22',
           },
         }),
       ),
     ).toEqual({
       type: 'agent_response',
       event_id: 22,
+      response_id: 'response-22',
       text: 'Calendar opened',
     });
     expect(
@@ -113,15 +115,44 @@ describe('ElevenAgents WebSocket protocol parsing', () => {
             original_agent_response: 'old',
             corrected_agent_response: 'new',
             event_id: 23,
+            response_id: 'response-22',
           },
         }),
       ),
     ).toEqual({
       type: 'agent_response_correction',
       event_id: 23,
+      response_id: 'response-22',
       original_agent_response: 'old',
       text: 'new',
     });
+  });
+
+  test('rejects malformed audio IDs and sanitizes documented client errors', () => {
+    expect(
+      parseFrame(
+        JSON.stringify({
+          type: 'audio',
+          audio_event: { event_id: 'invalid', audio_base_64: 'AQID' },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      parseFrame(
+        JSON.stringify({
+          type: 'audio',
+          audio_event: { audio_base_64: 'AQID' },
+        }),
+      ),
+    ).toEqual({ type: 'audio', audio_base_64: 'AQID' });
+    expect(
+      parseFrame(
+        JSON.stringify({
+          type: 'client_error',
+          error_event: { code: 1008, message: 'vendor-secret' },
+        }),
+      ),
+    ).toEqual({ type: 'error' });
   });
 
   test('rejects malformed or legacy-flat tool, timing and audio data', () => {
