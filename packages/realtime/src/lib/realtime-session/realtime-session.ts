@@ -28,6 +28,7 @@ import type {
   RealtimeGreetingAdapter,
   RealtimeProviderAdapter,
   ToolResult,
+  ToolResultDeliveryStatus,
   TurnMode,
   TurnModeEvent,
   SubmitIntentToolResult,
@@ -187,7 +188,8 @@ function defaultSummarize(
  * `onEvent` sidechannel.
  *
  * Submission prefers `sendAgentMessage`, then `createIntentScope`, then
- * `submitIntent`. Instances with `sendAgentMessage` hand each intent to an
+ * `submitIntent`, except adapters that explicitly require the scoped FIFO.
+ * Instances with `sendAgentMessage` hand each intent to an
  * agent run and answer when the run settles. Only a run with the `ui_only`
  * disposition confirms its UI change, because it finishes after the client
  * acknowledged the change. A `ui_only` run that reports a failed change
@@ -319,6 +321,10 @@ export class RealtimeSession implements VoiceSession {
   };
 
   constructor(options: RealtimeSessionOptions) {
+    if (options.adapter.useIntentScope && !options.instance.createIntentScope)
+      throw new Error(
+        'This adapter requires an instance with createIntentScope',
+      );
     if (options.memory && options.memory.sessionId !== options.sessionId)
       throw new Error('Realtime memory belongs to another Maelstrom session');
     if (options.greeting && options.generatedOpening)
@@ -608,9 +614,15 @@ export class RealtimeSession implements VoiceSession {
       // Retire its pending work before this connection takes ownership.
       this.#intentScope?.retire();
       if (epoch !== this.#connectEpoch) return;
-      this.#intentScope = this.#instance.sendAgentMessage
-        ? undefined
-        : this.#instance.createIntentScope?.();
+      const intentScope =
+        this.#instance.sendAgentMessage && !this.#adapter.useIntentScope
+          ? undefined
+          : this.#instance.createIntentScope?.();
+      if (this.#adapter.useIntentScope && !intentScope)
+        throw new Error(
+          'This adapter requires an instance with createIntentScope',
+        );
+      this.#intentScope = intentScope;
       // Still inside the initiating user gesture: no await has occurred, so the
       // unlock begins synchronously after re-entrant notifications are fenced.
       this.#greetingAdapter?.activateAudio();
@@ -1302,11 +1314,16 @@ export class RealtimeSession implements VoiceSession {
         'unknown',
         'The application result could not be confirmed. Do not retry automatically.',
       );
-      await this.#deliverToolResult(epoch, call.callId, {
-        ok: false,
-        summary:
-          'The application result could not be confirmed. Do not retry automatically.',
-      });
+      await this.#deliverToolResult(
+        epoch,
+        call.callId,
+        {
+          ok: false,
+          summary:
+            'The application result could not be confirmed. Do not retry automatically.',
+        },
+        toolName === 'submit_intent' ? 'unknown' : undefined,
+      );
     }
     this.#outcomeIntents.delete(call.callId);
     if (this.#disposed && this.#outcomeIntents.size === 0)
@@ -1361,7 +1378,7 @@ export class RealtimeSession implements VoiceSession {
     this.#logger.debug('submit_intent: submitting intent');
     this.#outcomeIntents.set(callId, intent);
     const instance = this.#instance;
-    if (instance.sendAgentMessage)
+    if (instance.sendAgentMessage && !this.#adapter.useIntentScope)
       return this.#handleAgentMessageUpdate(
         epoch,
         callId,
@@ -1476,12 +1493,18 @@ export class RealtimeSession implements VoiceSession {
     epoch: number,
     callId: ToolCallId,
     result: SubmitIntentToolResult,
-    status: Exclude<VoiceRecoveryOutcome['status'], 'submitted'> = result.ok
+    status: ToolResultDeliveryStatus | 'completed' = result.ok
       ? 'completed'
       : 'failed',
   ): Promise<void> {
-    this.#recordOutcome(callId, status, result.userMessage ?? result.summary);
-    return this.#deliverToolResult(epoch, callId, result);
+    this.#recordOutcome(
+      callId,
+      status === 'applied' ? 'completed' : status,
+      result.userMessage ?? result.summary,
+    );
+    const deliveryStatus: ToolResultDeliveryStatus =
+      status === 'completed' ? 'applied' : status;
+    return this.#deliverToolResult(epoch, callId, result, deliveryStatus);
   }
 
   #recordOutcome(
@@ -1503,13 +1526,16 @@ export class RealtimeSession implements VoiceSession {
     epoch: number,
     callId: ToolCallId,
     result: ToolResult,
+    deliveryStatus?: ToolResultDeliveryStatus,
   ): Promise<void> {
     if (epoch !== this.#connectEpoch) return;
     try {
       // Provider delivery cannot hold local application settlement hostage.
-      void this.#adapter.sendToolResult(callId, result).catch(() => {
-        this.#logger.warn('provider result delivery failed');
-      });
+      void this.#adapter
+        .sendToolResult(callId, result, deliveryStatus)
+        .catch(() => {
+          this.#logger.warn('provider result delivery failed');
+        });
     } catch {
       this.#logger.warn('provider result delivery failed');
     }
