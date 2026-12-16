@@ -131,7 +131,6 @@ const BROWSER_PACKAGES = new Set([
   '@maelstrom-co/react',
   '@maelstrom-co/react-realtime',
   '@maelstrom-co/realtime',
-  '@maelstrom-co/realtime-cloud',
   '@maelstrom-co/realtime-elevenlabs',
   '@maelstrom-co/realtime-livekit',
   '@maelstrom-co/realtime-openai',
@@ -714,7 +713,6 @@ See ${LAYER_BOUNDARY_TEST_PATH} for the enforced rule.`);
     // And the known browser packages must still classify as browser, or the
     // assertion above would hold vacuously with every package called server.
     expect(classify('@maelstrom-co/realtime-livekit')).toBe('browser');
-    expect(classify('@maelstrom-co/realtime-cloud')).toBe('browser');
     expect(classify('@maelstrom-co/react')).toBe('browser');
   });
 

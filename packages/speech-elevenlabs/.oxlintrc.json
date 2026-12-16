@@ -30,10 +30,6 @@
             "message": "Server and worker packages may not import @maelstrom-co/realtime — it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
-            "name": "@maelstrom-co/realtime-cloud",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime-cloud — it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
-          },
-          {
             "name": "@maelstrom-co/realtime-elevenlabs",
             "message": "Server and worker packages may not import @maelstrom-co/realtime-elevenlabs — it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
@@ -67,7 +63,6 @@
               "@maelstrom-co/react-devtools/**",
               "@maelstrom-co/react-realtime/**",
               "@maelstrom-co/react/**",
-              "@maelstrom-co/realtime-cloud/**",
               "@maelstrom-co/realtime-elevenlabs/**",
               "@maelstrom-co/realtime-livekit/**",
               "@maelstrom-co/realtime-openai-live/**",

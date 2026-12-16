@@ -450,16 +450,6 @@
         "@tanstack/store": "catalog:",
       },
     },
-    "packages/realtime-cloud": {
-      "name": "@maelstrom-co/realtime-cloud",
-      "version": "0.3.0",
-      "dependencies": {
-        "@maelstrom-co/client": "workspace:*",
-        "@maelstrom-co/protocol": "workspace:*",
-        "@maelstrom-co/realtime": "workspace:*",
-        "@maelstrom-co/realtime-vad": "workspace:*",
-      },
-    },
     "packages/realtime-elevenlabs": {
       "name": "@maelstrom-co/realtime-elevenlabs",
       "version": "0.3.0",
@@ -1384,8 +1374,6 @@
     "@maelstrom-co/react-realtime": ["@maelstrom-co/react-realtime@workspace:packages/react-realtime"],
 
     "@maelstrom-co/realtime": ["@maelstrom-co/realtime@workspace:packages/realtime"],
-
-    "@maelstrom-co/realtime-cloud": ["@maelstrom-co/realtime-cloud@workspace:packages/realtime-cloud"],
 
     "@maelstrom-co/realtime-elevenlabs": ["@maelstrom-co/realtime-elevenlabs@workspace:packages/realtime-elevenlabs"],
 

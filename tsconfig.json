@@ -43,9 +43,6 @@
       "path": "./packages/realtime"
     },
     {
-      "path": "./packages/realtime-cloud"
-    },
-    {
       "path": "./packages/realtime-protocol"
     },
     {
