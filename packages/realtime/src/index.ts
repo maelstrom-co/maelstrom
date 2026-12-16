@@ -30,6 +30,10 @@ export type {
 } from './lib/greeting-coordinator.js';
 export { GreetingCoordinator } from './lib/greeting-coordinator.js';
 export { groundedDebounce } from './lib/realtime-session/grounding-debounce.js';
+export {
+  REALTIME_CLIENT_TOOL_DEFINITIONS,
+  type RealtimeClientToolName,
+} from './lib/realtime-session/realtime-tool-definitions.js';
 export type {
   AdapterAudioStreams,
   AdapterConnectOptions,

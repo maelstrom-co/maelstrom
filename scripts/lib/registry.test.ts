@@ -341,6 +341,8 @@ describe('authenticationFailureHint', () => {
     const hint = authenticationFailureHint('https://registry.npmjs.org');
 
     expect(hint).toContain('npmjs.org');
+    expect(hint).toContain('trusted publisher');
+    expect(hint).toContain('id-token: write');
     expect(hint).not.toContain('linked to this repository');
   });
 });

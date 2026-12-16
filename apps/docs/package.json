@@ -117,6 +117,7 @@
           "{projectRoot}/skills/**/*",
           "{projectRoot}/tools/prompts/**/*",
           "{projectRoot}/tools/skills/**/*",
+          "{workspaceRoot}/packages/speech-elevenlabs/src/**/*",
           "{workspaceRoot}/docs/realtime-voice-architecture.md",
           "{workspaceRoot}/docs/architecture.md",
           {

@@ -4,6 +4,9 @@
   "files": [],
   "references": [
     {
+      "path": "./packages/speech-elevenlabs"
+    },
+    {
       "path": "./packages/realtime-openai-live"
     },
     {
@@ -86,6 +89,9 @@
     },
     {
       "path": "./packages/devtools-mcp-server"
+    },
+    {
+      "path": "./packages/realtime-elevenlabs"
     }
   ],
   "compilerOptions": {}

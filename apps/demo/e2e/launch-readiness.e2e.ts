@@ -1,4 +1,86 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+
+async function stubExternalServices(page: Page): Promise<void> {
+  const configuredOrigin = new URL(
+    process.env.BASE_URL || 'http://127.0.0.1:4173',
+  ).origin;
+  await page.route('**/*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== configuredOrigin) {
+      await route.abort();
+      return;
+    }
+    await route.continue();
+  });
+  await page.routeWebSocket('**/*', (socket) => socket.close());
+}
+
+async function installControlledMicrophone(page: Page): Promise<{
+  requests: () => number;
+  reject: () => Promise<boolean>;
+}> {
+  let requests = 0;
+  await page.exposeFunction('onMicrophoneRequested', () => {
+    requests++;
+  });
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () =>
+      new Promise((_, reject) => {
+        window.addEventListener(
+          'test:reject-microphone',
+          () => reject(new DOMException('No microphone', 'NotFoundError')),
+          { once: true },
+        );
+        void (
+          window as unknown as { onMicrophoneRequested(): Promise<void> }
+        ).onMicrophoneRequested();
+      });
+  });
+  return {
+    requests: () => requests,
+    reject: () =>
+      page.evaluate(() => {
+        return window.dispatchEvent(new Event('test:reject-microphone'));
+      }),
+  };
+}
+
+async function expectCenterHitTarget(control: Locator): Promise<void> {
+  await control.scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      control.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const x = bounds.x + bounds.width / 2;
+        const y = bounds.y + bounds.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        if (hit === element || element.contains(hit)) return 'target';
+        const host = hit?.closest<HTMLElement>('[data-maelstrom-devtools]');
+        const shadowHit = host?.shadowRoot?.elementFromPoint(x, y);
+        const trigger = host?.shadowRoot?.querySelector('.trigger');
+        const triggerBox = trigger?.getBoundingClientRect();
+        return (
+          `blocked by ${hit?.tagName.toLowerCase() ?? 'nothing'}` +
+          (shadowHit ? ` / shadow ${shadowHit.tagName.toLowerCase()}` : '') +
+          (triggerBox
+            ? `; launcher ${Math.round(triggerBox.width)}x${Math.round(triggerBox.height)} at ${Math.round(triggerBox.x)},${Math.round(triggerBox.y)}`
+            : '')
+        );
+      }),
+    )
+    .toBe('target');
+}
+
+async function inputContentWidth(control: Locator): Promise<number> {
+  return control.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return (
+      element.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight)
+    );
+  });
+}
 
 test('serves the hosted VAD runtime instead of the SPA fallback', async ({
   request,
@@ -111,9 +193,13 @@ test('loads the keyless workspace cleanly without horizontal overflow', async ({
   expect(hostAppBounds?.y ?? Infinity).toBeLessThan(
     keyButtonBounds?.y ?? -Infinity,
   );
-  await expect(page.getByLabel('Voice provider')).toHaveValue('live');
-  await page.getByLabel('Voice provider').selectOption('realtime');
-  await expect(page.getByLabel('Voice provider')).toHaveValue('realtime');
+  const voiceSummary = page.locator('summary').filter({ hasText: 'Voice' });
+  await expect(voiceSummary).toContainText('GPT-Live');
+  await voiceSummary.click();
+  await page.getByRole('button', { name: 'OpenAI Realtime' }).click();
+  await expect(
+    page.getByText('OpenAI Realtime', { exact: true }),
+  ).toBeVisible();
   await expect(page.getByText('DAY VIEW')).toBeVisible();
   await expect(page.getByText('Tasks', { exact: true })).toBeVisible();
   const intentInput = page.getByPlaceholder('What would you like to do?');
@@ -143,27 +229,85 @@ test('loads the keyless workspace cleanly without horizontal overflow', async ({
 test('keeps the interactive Chart nonzero on a short viewport', async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize({
-    width: testInfo.project.name === 'mobile' ? 390 : 1_440,
-    height: 300,
-  });
+  const microphone = await installControlledMicrophone(page);
+  await stubExternalServices(page);
+  const widths = testInfo.project.name === 'mobile' ? [320, 360, 390] : [1_440];
+  await page.setViewportSize({ width: widths[0] ?? 1_440, height: 300 });
   await page.goto('/');
-  const apiKeyInput = page.getByRole('textbox', { name: 'API key' });
-  if (!(await apiKeyInput.isVisible())) {
-    await page.getByRole('button', { name: 'API key' }).click();
+
+  const keylessComposer = page.getByPlaceholder('What would you like to do?');
+  const addKey = page.getByRole('button', { name: 'Add key' });
+  const devtoolsTrigger = page.getByRole('button', {
+    name: 'Open Maelstrom Devtools',
+  });
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 300 });
+    await expect(keylessComposer).toBeVisible();
+    await expect(page.locator('[data-maelstrom-devtools]')).toHaveCount(1);
+    if (testInfo.project.name === 'mobile') {
+      await expect(devtoolsTrigger).toBeVisible();
+      const launcherBounds = await devtoolsTrigger.boundingBox();
+      expect(launcherBounds?.width).toBe(44);
+      expect(launcherBounds?.height).toBe(44);
+    }
+    await expectCenterHitTarget(keylessComposer);
+    await expectCenterHitTarget(addKey);
+    expect(
+      await inputContentWidth(keylessComposer),
+      `keyless input content width at ${width}px`,
+    ).toBeGreaterThanOrEqual(64);
+    await keylessComposer.fill('reachable keyless composer');
   }
+  await keylessComposer.click();
+  await addKey.click();
+  const apiKeyInput = page.getByRole('textbox', { name: 'API key' });
+  await expect(apiKeyInput).toBeVisible();
   await apiKeyInput.fill('sk-test-short-viewport-not-a-real-key-1234567890');
   await page.getByRole('button', { name: 'Save' }).click();
 
   const calendar = page.locator('[data-instance-id="calendar-main"]');
-  await expect(calendar).toBeAttached();
-  expect((await calendar.boundingBox())?.height).toBeGreaterThan(0);
+  const chart = page.locator('.chart-wrapper');
   const composer = page.locator('.connected-input');
+  await expect(calendar).toBeAttached();
   await expect(composer).toBeAttached();
-  const composerBounds = await composer.boundingBox();
-  expect(
-    (composerBounds?.y ?? Infinity) + (composerBounds?.height ?? 0),
-  ).toBeLessThanOrEqual(300);
+
+  await expect.poll(microphone.requests).toBe(1);
+  const activeVoice = page.getByRole('button', { name: 'End voice' });
+  await expect(activeVoice).toBeVisible();
+  await activeVoice.click();
+  await microphone.reject();
+
+  const intentInput = page.getByPlaceholder('What would you like to do?');
+  const voiceOrb = page.getByRole('button', { name: 'Start voice' });
+  const send = page.getByRole('button', { name: 'Send' });
+  await expect(intentInput).toBeVisible();
+  await expect(voiceOrb).toHaveAttribute('data-state', 'idle');
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 300 });
+    const chartBounds = await chart.boundingBox();
+    const composerBounds = await composer.boundingBox();
+    expect(chartBounds?.height).toBeGreaterThan(0);
+    expect(composerBounds?.height).toBeGreaterThan(0);
+    expect(
+      (composerBounds?.y ?? Infinity) + (composerBounds?.height ?? 0),
+    ).toBeLessThanOrEqual(300);
+    expect(
+      await inputContentWidth(intentInput),
+      `connected input content width at ${width}px`,
+    ).toBeGreaterThanOrEqual(64);
+    await intentInput.fill('reachable composer');
+    await expect(send).toBeEnabled();
+    await expectCenterHitTarget(send);
+    await expectCenterHitTarget(voiceOrb);
+    expect((await voiceOrb.boundingBox())?.width).toBeGreaterThanOrEqual(44);
+  }
+  await voiceOrb.click();
+  await expect.poll(microphone.requests).toBe(2);
+  const endVoice = page.getByRole('button', { name: 'End voice' });
+  await expect(endVoice).toBeVisible();
+  await expectCenterHitTarget(endVoice);
+  await endVoice.click();
+  await microphone.reject();
 });
 
 test('contains drawer focus and restores the invoking control', async ({

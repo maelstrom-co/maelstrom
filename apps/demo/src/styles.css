@@ -1066,6 +1066,26 @@ body {
   }
 }
 
+.key-drawer::backdrop {
+  background: transparent;
+}
+
+/* Keep dock controls clear of the bottom-right DevTools launcher. */
+@media (max-height: 600px) {
+  .connected-input,
+  .keyless-input {
+    padding-right: 96px;
+  }
+}
+
+/* 44px launcher + 18px right inset + 10px gap. */
+@media (max-width: 639px) and (max-height: 600px) {
+  .connected-input,
+  .keyless-input {
+    padding-right: 72px;
+  }
+}
+
 /* Keep this last: it must override the animation/transition declarations above. */
 @media (prefers-reduced-motion: reduce) {
   .assistant-response {

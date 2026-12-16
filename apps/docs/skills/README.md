@@ -117,6 +117,7 @@ inventory matches an older or newer release.
 | `@maelstrom-co/react-devtools` | Shipped |
 | `@maelstrom-co/react-realtime` | Shipped |
 | `@maelstrom-co/realtime` | Shipped |
+| `@maelstrom-co/realtime-elevenlabs` | Not shipped |
 | `@maelstrom-co/realtime-livekit` | Shipped |
 | `@maelstrom-co/realtime-livekit-agent` | Shipped |
 | `@maelstrom-co/realtime-livekit-server` | Shipped |
@@ -124,6 +125,7 @@ inventory matches an older or newer release.
 | `@maelstrom-co/realtime-openai-server` | Shipped |
 | `@maelstrom-co/realtime-protocol` | Shipped |
 | `@maelstrom-co/realtime-vad` | Shipped |
+| `@maelstrom-co/speech-elevenlabs` | Not shipped |
 | `@maelstrom-co/realtime-openai-live` | Not shipped |
 | `@maelstrom-co/realtime-openai-live-server` | Not shipped |
 | `@maelstrom-co/planner-llm` | Not shipped |

@@ -32,6 +32,10 @@
     "url": "https://github.com/maelstrom-co/maelstrom.git",
     "directory": "packages/realtime-cloud"
   },
+  "homepage": "https://maelstrom-ai.co",
+  "bugs": {
+    "url": "https://github.com/maelstrom-co/maelstrom/issues"
+  },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",
     "access": "public"

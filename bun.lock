@@ -88,6 +88,7 @@
         "@maelstrom-co/react-devtools": "workspace:*",
         "@maelstrom-co/react-realtime": "workspace:*",
         "@maelstrom-co/realtime": "workspace:*",
+        "@maelstrom-co/realtime-elevenlabs": "workspace:*",
         "@maelstrom-co/realtime-livekit": "workspace:*",
         "@maelstrom-co/realtime-livekit-agent": "workspace:*",
         "@maelstrom-co/realtime-livekit-server": "workspace:*",
@@ -97,6 +98,7 @@
         "@maelstrom-co/realtime-openai-server": "workspace:*",
         "@maelstrom-co/realtime-protocol": "workspace:*",
         "@maelstrom-co/realtime-vad": "workspace:*",
+        "@maelstrom-co/speech-elevenlabs": "workspace:*",
         "@maelstrom-co/telemetry": "workspace:*",
         "@tanstack/ai": "catalog:",
         "@tanstack/ai-gemini": "catalog:",
@@ -458,6 +460,18 @@
         "@maelstrom-co/realtime-vad": "workspace:*",
       },
     },
+    "packages/realtime-elevenlabs": {
+      "name": "@maelstrom-co/realtime-elevenlabs",
+      "version": "0.3.0",
+      "dependencies": {
+        "@maelstrom-co/client": "0.3.0",
+        "@maelstrom-co/protocol": "0.3.0",
+        "@maelstrom-co/realtime": "0.3.0",
+      },
+      "devDependencies": {
+        "@sinonjs/fake-timers": "catalog:",
+      },
+    },
     "packages/realtime-livekit": {
       "name": "@maelstrom-co/realtime-livekit",
       "version": "0.3.0",
@@ -561,6 +575,10 @@
         "@ricky0123/vad-web": "catalog:",
         "onnxruntime-web": "catalog:",
       },
+    },
+    "packages/speech-elevenlabs": {
+      "name": "@maelstrom-co/speech-elevenlabs",
+      "version": "0.3.0",
     },
     "packages/telemetry": {
       "name": "@maelstrom-co/telemetry",
@@ -1369,6 +1387,8 @@
 
     "@maelstrom-co/realtime-cloud": ["@maelstrom-co/realtime-cloud@workspace:packages/realtime-cloud"],
 
+    "@maelstrom-co/realtime-elevenlabs": ["@maelstrom-co/realtime-elevenlabs@workspace:packages/realtime-elevenlabs"],
+
     "@maelstrom-co/realtime-livekit": ["@maelstrom-co/realtime-livekit@workspace:packages/realtime-livekit"],
 
     "@maelstrom-co/realtime-livekit-agent": ["@maelstrom-co/realtime-livekit-agent@workspace:packages/realtime-livekit-agent"],
@@ -1386,6 +1406,8 @@
     "@maelstrom-co/realtime-protocol": ["@maelstrom-co/realtime-protocol@workspace:packages/realtime-protocol"],
 
     "@maelstrom-co/realtime-vad": ["@maelstrom-co/realtime-vad@workspace:packages/realtime-vad"],
+
+    "@maelstrom-co/speech-elevenlabs": ["@maelstrom-co/speech-elevenlabs@workspace:packages/speech-elevenlabs"],
 
     "@maelstrom-co/telemetry": ["@maelstrom-co/telemetry@workspace:packages/telemetry"],
 
@@ -4218,6 +4240,8 @@
     "@maelstrom-co/react-realtime/@sinonjs/fake-timers": ["@sinonjs/fake-timers@15.4.0", "", { "dependencies": { "@sinonjs/commons": "^3.0.1" } }, "sha512-DsG+8/LscQIQg68J6Ef3dv10u6nVyetYn923s3/sus5eaGfTo1of5WMZSLf0UJc9KDuKPilPH0UDJCjvNbDNCA=="],
 
     "@maelstrom-co/realtime/@sinonjs/fake-timers": ["@sinonjs/fake-timers@15.4.0", "", { "dependencies": { "@sinonjs/commons": "^3.0.1" } }, "sha512-DsG+8/LscQIQg68J6Ef3dv10u6nVyetYn923s3/sus5eaGfTo1of5WMZSLf0UJc9KDuKPilPH0UDJCjvNbDNCA=="],
+
+    "@maelstrom-co/realtime-elevenlabs/@sinonjs/fake-timers": ["@sinonjs/fake-timers@15.4.0", "", { "dependencies": { "@sinonjs/commons": "^3.0.1" } }, "sha512-DsG+8/LscQIQg68J6Ef3dv10u6nVyetYn923s3/sus5eaGfTo1of5WMZSLf0UJc9KDuKPilPH0UDJCjvNbDNCA=="],
 
     "@maelstrom-co/realtime-openai/@sinonjs/fake-timers": ["@sinonjs/fake-timers@15.4.0", "", { "dependencies": { "@sinonjs/commons": "^3.0.1" } }, "sha512-DsG+8/LscQIQg68J6Ef3dv10u6nVyetYn923s3/sus5eaGfTo1of5WMZSLf0UJc9KDuKPilPH0UDJCjvNbDNCA=="],
 

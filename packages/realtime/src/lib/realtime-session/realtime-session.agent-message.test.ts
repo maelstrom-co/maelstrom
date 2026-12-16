@@ -523,7 +523,7 @@ describe('RealtimeSession agent message submission', () => {
     ).toEqual(['not_submitted']);
   });
 
-  it('answers a rejecting bridge as unconfirmed, logs a redacted warning and never sends the message again', async () => {
+  it('answers a rejecting bridge as unconfirmed without logging sensitive details or resending the message', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const rejection = new Error('bridge broke its contract');
@@ -564,13 +564,18 @@ describe('RealtimeSession agent message submission', () => {
           .getSnapshot()
           .outcomes.map((value) => value.status),
       ).toEqual(['unknown']);
-      const warning = warn.mock.calls.find((args) =>
-        args.includes('submit_intent: sendAgentMessage rejected'),
-      );
-      expect(warning).toBeDefined();
-      expect(warning).not.toContain(rejection);
-      expect(warning).not.toContain(rejection.message);
-      expect(warning).not.toContain('show my last order');
+      expect(
+        warn.mock.calls.some((args) =>
+          args.includes('submit_intent: sendAgentMessage rejected'),
+        ),
+      ).toBe(true);
+      const warningArguments = warn.mock.calls.flat();
+      expect(warningArguments).not.toContain(rejection);
+      const warningText = warningArguments
+        .filter((argument): argument is string => typeof argument === 'string')
+        .join('\n');
+      expect(warningText).not.toContain(rejection.message);
+      expect(warningText).not.toContain('show my last order');
     } finally {
       warn.mockRestore();
     }

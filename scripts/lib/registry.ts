@@ -103,7 +103,7 @@ export function authenticationFailureHint(registry: string): string {
     );
   }
   if (host === 'registry.npmjs.org') {
-    return 'If this was an authentication error, confirm npm credentials can publish to registry.npmjs.org.';
+    return 'For authentication failures on registry.npmjs.org in CI, check id-token: write and the package’s trusted publisher workflow, environment and direct publish permission. See CONTRIBUTING.md.';
   }
   return `If this was an authentication error, confirm the configured credentials can publish to ${host ?? 'the configured registry'}.`;
 }

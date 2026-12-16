@@ -18,7 +18,9 @@ Maelstrom ships two pipeline kinds and three provider choices. Pick the pipeline
 
 **Cascade** splits STT and TTS into a worker you operate. The shipped worker uses Deepgram and Cartesia, while the browser owns automatic turn detection and manual fallback. Replacing the worker enables other speech providers but requires a custom integration. The extra stages add operational work and may add latency.
 
-Whichever you choose, the client — never the voice provider — builds the Chart snapshot the Engine plans from. Read [The voice boundary](/understanding/voice-architecture/) for why that is structural rather than a rule you follow, and for the full comparison of latency, provider control, specialization, operations, observability, and privacy.
+Whichever established provider path you choose, the client — never the voice provider — builds the Chart snapshot the Engine plans from. Read [The voice boundary](/understanding/voice-architecture/) for why that is structural rather than a rule you follow, and for the full comparison of latency, provider control, specialization, operations, observability, and privacy.
+
+The [ElevenLabs conversations guide](/guides/voice/elevenlabs/) covers the integration candidate and its setup helper, which provisions or safely reuses an agent with Maelstrom's client tools. It is not one of the established provider paths below; check package release status before relying on it.
 
 ## Wire voice into your UI
 
@@ -67,4 +69,5 @@ Voice remains an optional input to the Engine's normal intent flow. When voice i
   <LinkCard title="OpenAI Live" href="/guides/voice/live-opening-recovery/" description="Browser/server session exchange, managed Responses tools, generated introductions, and explicit reconnect." />
   <LinkCard title="OpenAI Realtime" href="/guides/voice/openai-realtime/" description="Speech-native conversation over browser-direct WebRTC. Your server mints a short-lived credential; OpenAI owns turn detection and the speech pipeline." />
   <LinkCard title="LiveKit cascade" href="/guides/voice/livekit-cascade/" description="An STT/TTS pipeline you operate. You choose the recognition model and the voice, and run a model-free worker alongside a signed room grant." />
+  <LinkCard title="ElevenLabs conversations" href="/guides/voice/elevenlabs/" description="Provision or safely reuse an ElevenAgents agent with Maelstrom's client tools, then connect it to the shared voice session." />
 </CardGrid>

@@ -1,8 +1,13 @@
 import type { VoiceSessionState } from '@maelstrom-co/client';
 import { RealtimeVoiceError } from '@maelstrom-co/realtime';
+import { useStore } from '@tanstack/react-store';
 
 import { liveErrorMessage } from '../lib/live-exchange';
 import { m } from '../lib/maelstrom';
+import {
+  speechAdmissionStore,
+  startDemoConversation,
+} from '../lib/speech-admission';
 import { EnablePlaybackButton } from './enable-playback-button';
 import { TurnModeToggle } from './turn-mode-toggle';
 import { getVoiceErrorStatusLabel } from './voice-error-copy';
@@ -56,8 +61,13 @@ export function VoiceControl({ showOrb = true }: VoiceControlProps = {}) {
     turnControl,
     turnMode,
     resumePlayback,
+    playbackBlocked,
   } = m.useVoice();
   const { snapshot } = m.useVoiceObservations();
+  const speechReserved = useStore(
+    speechAdmissionStore,
+    (admission) => admission.owner !== null,
+  );
   const isPreparing =
     greetingState === 'preparing' && state !== 'idle' && state !== 'error';
   let statusLabel = STATE_LABEL[state];
@@ -77,6 +87,8 @@ export function VoiceControl({ showOrb = true }: VoiceControlProps = {}) {
   }
   if (provider === 'live')
     statusLabel = `${snapshot.connection} · Mic ${snapshot.media.microphone}`;
+  if (speechReserved && (state === 'idle' || state === 'error'))
+    statusLabel = 'Voice paused during speech synthesis';
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
       {showOrb && <m.VoiceOrb size={20} />}
@@ -99,16 +111,21 @@ export function VoiceControl({ showOrb = true }: VoiceControlProps = {}) {
               ? 'outcome unknown'
               : 'idle'}
       </span>
-      {provider === 'live' && (
+      {provider === 'live' ? (
         <>
           <button
             type="button"
             className="status-pill min-h-11 rounded-full px-3 text-xs"
-            disabled={switching}
+            disabled={
+              switching ||
+              ((state === 'idle' || state === 'error') && speechReserved)
+            }
             onClick={() => {
-              void (
-                state === 'idle' || state === 'error' ? connect() : disconnect()
-              ).catch(() => {});
+              if (state === 'idle' || state === 'error') {
+                startDemoConversation(connect);
+                return;
+              }
+              void disconnect().catch(() => {});
             }}
           >
             {state === 'idle' || state === 'error'
@@ -133,7 +150,37 @@ export function VoiceControl({ showOrb = true }: VoiceControlProps = {}) {
             </span>
           )}
         </>
-      )}
+      ) : provider === 'elevenlabs' ? (
+        <>
+          <button
+            type="button"
+            className="status-pill min-h-11 rounded-full px-3 text-xs"
+            disabled={
+              switching ||
+              ((state === 'idle' || state === 'error') && speechReserved)
+            }
+            onClick={() => {
+              if (state === 'idle' || state === 'error') {
+                startDemoConversation(connect);
+                return;
+              }
+              void disconnect().catch(() => {});
+            }}
+          >
+            {state === 'idle' || state === 'error'
+              ? snapshot.generation === 0
+                ? 'Start voice'
+                : 'Reconnect'
+              : 'End voice'}
+          </button>
+          <EnablePlaybackButton
+            state={state}
+            switching={switching}
+            onResume={resumePlayback}
+            visible={playbackBlocked}
+          />
+        </>
+      ) : null}
       {isPreparing && (
         <button
           type="button"

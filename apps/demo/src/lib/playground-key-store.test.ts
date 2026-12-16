@@ -2,8 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  clearElevenLabsApiKey,
   clearPlaygroundKey,
+  setElevenLabsAgentId,
+  setElevenLabsVoiceId,
   playgroundKeyStore,
+  setElevenLabsApiKey,
   setPlaygroundKey,
 } from './playground-key-store';
 
@@ -13,11 +17,13 @@ describe('playgroundKeyStore', () => {
   beforeEach(() => {
     localStorage.clear();
     clearPlaygroundKey();
+    clearElevenLabsApiKey();
   });
 
   afterEach(() => {
     localStorage.clear();
     clearPlaygroundKey();
+    clearElevenLabsApiKey();
   });
 
   it('keeps the key in memory without writing browser storage', () => {
@@ -32,6 +38,49 @@ describe('playgroundKeyStore', () => {
     clearPlaygroundKey();
 
     expect(playgroundKeyStore.state.apiKey).toBeNull();
+  });
+
+  it('keeps the ElevenLabs key separate and memory-only', () => {
+    setPlaygroundKey('openai-key');
+    setElevenLabsApiKey('elevenlabs-key');
+
+    expect(playgroundKeyStore.state.apiKey).toBe('openai-key');
+    setElevenLabsAgentId('agent-id');
+    setElevenLabsVoiceId('voice-id');
+
+    expect(playgroundKeyStore.state.elevenLabsApiKey).toBe('elevenlabs-key');
+    expect(playgroundKeyStore.state.elevenLabsAgentId).toBe('agent-id');
+    expect(playgroundKeyStore.state.elevenLabsVoiceId).toBe('voice-id');
+    expect(localStorage.length).toBe(0);
+  });
+
+  it('preserves store identity when a visitor saves unchanged setup', () => {
+    setPlaygroundKey('openai-key');
+    setElevenLabsApiKey('elevenlabs-key');
+    setElevenLabsAgentId('agent-id');
+    setElevenLabsVoiceId('voice-id');
+    const savedSetup = playgroundKeyStore.state;
+
+    setPlaygroundKey('openai-key');
+    setElevenLabsApiKey('elevenlabs-key');
+    setElevenLabsAgentId('agent-id');
+    setElevenLabsVoiceId('voice-id');
+
+    expect(playgroundKeyStore.state).toBe(savedSetup);
+  });
+
+  it('clearing one provider key leaves the other provider key unchanged', () => {
+    setPlaygroundKey('openai-key');
+    setElevenLabsApiKey('elevenlabs-key');
+    setElevenLabsAgentId('agent-id');
+    setElevenLabsVoiceId('voice-id');
+
+    clearElevenLabsApiKey();
+
+    expect(playgroundKeyStore.state.apiKey).toBe('openai-key');
+    expect(playgroundKeyStore.state.elevenLabsApiKey).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsAgentId).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsVoiceId).toBeNull();
   });
 });
 

@@ -26,6 +26,7 @@ export function makeHarness(
   snapshot: UIStructuralSnapshot = emptySnapshot,
   capabilitySnapshot: CapabilitySnapshot = emptyCapabilitySnapshot,
   submitResult: SubmitIntentResult = {},
+  debug = false,
 ) {
   const adapter = makeMockAdapter();
   const instance = makeMockInstance(snapshot, capabilitySnapshot, submitResult);
@@ -35,6 +36,7 @@ export function makeHarness(
     instance,
     sessionId: testSessionId,
     onEvent: (e) => events.push(e),
+    debug,
   });
   return { session, adapter, instance, events };
 }

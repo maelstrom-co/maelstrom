@@ -30,6 +30,8 @@ export const PACKED_PACKAGE_NAMES = Object.freeze([
   '@maelstrom-co/realtime-openai-server',
   '@maelstrom-co/realtime-protocol',
   '@maelstrom-co/realtime-vad',
+  '@maelstrom-co/realtime-elevenlabs',
+  '@maelstrom-co/speech-elevenlabs',
   '@maelstrom-co/react-realtime',
   '@maelstrom-co/telemetry',
 ] as const);
