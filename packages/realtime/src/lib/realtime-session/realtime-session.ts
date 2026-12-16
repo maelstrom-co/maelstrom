@@ -29,6 +29,7 @@ import type {
   RealtimeProviderAdapter,
   RealtimeToolSpec,
   ToolResult,
+  ToolResultDeliveryStatus,
   TurnMode,
   TurnModeEvent,
   SubmitIntentToolResult,
@@ -227,7 +228,8 @@ function defaultSummarize(
  * `onEvent` sidechannel.
  *
  * Submission prefers `sendAgentMessage`, then `createIntentScope`, then
- * `submitIntent`. Instances with `sendAgentMessage` hand each intent to an
+ * `submitIntent`, except adapters that explicitly require the scoped FIFO.
+ * Instances with `sendAgentMessage` hand each intent to an
  * agent run and answer when the run settles. Only a run with the `ui_only`
  * disposition confirms its UI change, because it finishes after the client
  * acknowledged the change. A `ui_only` run that reports a failed change
@@ -359,6 +361,10 @@ export class RealtimeSession implements VoiceSession {
   };
 
   constructor(options: RealtimeSessionOptions) {
+    if (options.adapter.useIntentScope && !options.instance.createIntentScope)
+      throw new Error(
+        'This adapter requires an instance with createIntentScope',
+      );
     if (options.memory && options.memory.sessionId !== options.sessionId)
       throw new Error('Realtime memory belongs to another Maelstrom session');
     if (options.greeting && options.generatedOpening)
@@ -648,9 +654,15 @@ export class RealtimeSession implements VoiceSession {
       // Retire its pending work before this connection takes ownership.
       this.#intentScope?.retire();
       if (epoch !== this.#connectEpoch) return;
-      this.#intentScope = this.#instance.sendAgentMessage
-        ? undefined
-        : this.#instance.createIntentScope?.();
+      const intentScope =
+        this.#instance.sendAgentMessage && !this.#adapter.useIntentScope
+          ? undefined
+          : this.#instance.createIntentScope?.();
+      if (this.#adapter.useIntentScope && !intentScope)
+        throw new Error(
+          'This adapter requires an instance with createIntentScope',
+        );
+      this.#intentScope = intentScope;
       // Still inside the initiating user gesture: no await has occurred, so the
       // unlock begins synchronously after re-entrant notifications are fenced.
       this.#greetingAdapter?.activateAudio();
@@ -1282,7 +1294,10 @@ export class RealtimeSession implements VoiceSession {
   ): Promise<void> {
     const epoch = this.#connectEpoch;
     const generation = this.#generation;
-    this.#logger.debug('session: tool_call received', call);
+    this.#logger.debug('session: tool_call received', {
+      callId: call.callId,
+      name: call.name,
+    });
     const startedAt = Date.now();
     const monotonicStart = performance.now();
     const invocation: ToolInvocation = {
@@ -1342,11 +1357,16 @@ export class RealtimeSession implements VoiceSession {
         'unknown',
         'The application result could not be confirmed. Do not retry automatically.',
       );
-      await this.#deliverToolResult(epoch, call.callId, {
-        ok: false,
-        summary:
-          'The application result could not be confirmed. Do not retry automatically.',
-      });
+      await this.#deliverToolResult(
+        epoch,
+        call.callId,
+        {
+          ok: false,
+          summary:
+            'The application result could not be confirmed. Do not retry automatically.',
+        },
+        toolName === 'submit_intent' ? 'unknown' : undefined,
+      );
     }
     this.#outcomeIntents.delete(call.callId);
     if (this.#disposed && this.#outcomeIntents.size === 0)
@@ -1375,7 +1395,7 @@ export class RealtimeSession implements VoiceSession {
     argumentsJson: string,
     invocation: ToolInvocation,
   ): Promise<boolean> {
-    this.#logger.debug('submit_intent: parsing arguments', argumentsJson);
+    this.#logger.debug('submit_intent: parsing arguments');
     let intent: string;
     try {
       const parsed: unknown = JSON.parse(argumentsJson);
@@ -1388,8 +1408,8 @@ export class RealtimeSession implements VoiceSession {
         throw new Error('missing "intent" string');
       }
       intent = value;
-    } catch (error) {
-      this.#logger.warn('submit_intent: bad arguments', error);
+    } catch {
+      this.#logger.warn('submit_intent: bad arguments');
       invocation.result = { outcome: 'failed', errorCategory: 'validation' };
       await this.#sendSubmitIntentResult(epoch, callId, {
         ok: false,
@@ -1398,10 +1418,10 @@ export class RealtimeSession implements VoiceSession {
       return false;
     }
 
-    this.#logger.debug('submit_intent: submitting intent', intent);
+    this.#logger.debug('submit_intent: submitting intent');
     this.#outcomeIntents.set(callId, intent);
     const instance = this.#instance;
-    if (instance.sendAgentMessage)
+    if (instance.sendAgentMessage && !this.#adapter.useIntentScope)
       return this.#handleAgentMessageUpdate(
         epoch,
         callId,
@@ -1485,10 +1505,7 @@ export class RealtimeSession implements VoiceSession {
     // still describes the screen the intent failed to change — reporting it as
     // a success would confirm a render that never happened.
     if (!settled.ok) {
-      this.#logger.debug(
-        'submit_intent: settle reported a refusal',
-        settled.error,
-      );
+      this.#logger.debug('submit_intent: settle reported a refusal');
       this.#publishTiming('update_ui.error', renderStart);
       await this.#sendSubmitIntentResult(
         epoch,
@@ -1519,12 +1536,18 @@ export class RealtimeSession implements VoiceSession {
     epoch: number,
     callId: ToolCallId,
     result: SubmitIntentToolResult,
-    status: Exclude<VoiceRecoveryOutcome['status'], 'submitted'> = result.ok
+    status: ToolResultDeliveryStatus | 'completed' = result.ok
       ? 'completed'
       : 'failed',
   ): Promise<void> {
-    this.#recordOutcome(callId, status, result.userMessage ?? result.summary);
-    return this.#deliverToolResult(epoch, callId, result);
+    this.#recordOutcome(
+      callId,
+      status === 'applied' ? 'completed' : status,
+      result.userMessage ?? result.summary,
+    );
+    const deliveryStatus: ToolResultDeliveryStatus =
+      status === 'completed' ? 'applied' : status;
+    return this.#deliverToolResult(epoch, callId, result, deliveryStatus);
   }
 
   #recordOutcome(
@@ -1546,13 +1569,16 @@ export class RealtimeSession implements VoiceSession {
     epoch: number,
     callId: ToolCallId,
     result: ToolResult,
+    deliveryStatus?: ToolResultDeliveryStatus,
   ): Promise<void> {
     if (epoch !== this.#connectEpoch) return;
     try {
       // Provider delivery cannot hold local application settlement hostage.
-      void this.#adapter.sendToolResult(callId, result).catch(() => {
-        this.#logger.warn('provider result delivery failed');
-      });
+      void this.#adapter
+        .sendToolResult(callId, result, deliveryStatus)
+        .catch(() => {
+          this.#logger.warn('provider result delivery failed');
+        });
     } catch {
       this.#logger.warn('provider result delivery failed');
     }
@@ -1698,10 +1724,10 @@ export class RealtimeSession implements VoiceSession {
     let run: SettledAgentRun | undefined;
     try {
       run = await sendAgentMessage(intent);
-    } catch (error) {
+    } catch {
       // The contract forbids rejection, so a rejection proves nothing about
       // whether the agent run already changed the UI.
-      this.#logger.warn('submit_intent: sendAgentMessage rejected', error);
+      this.#logger.warn('submit_intent: sendAgentMessage rejected');
     }
     const refusedChange =
       run?.status === 'finished' && run.disposition === 'ui_only'

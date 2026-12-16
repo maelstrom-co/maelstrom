@@ -32,6 +32,7 @@ import {
   CloudAdmissionError,
   CloudConnector,
   ConnectionManager,
+  type CloudVoiceEvent,
   prepareSessionToken,
 } from '../../../../index.js';
 import { buildEnvelope } from './connector-test-helpers.js';
@@ -112,6 +113,269 @@ async function admit(connector: CloudConnector = create()) {
   await pending;
   return connector;
 }
+test('Cloud voice uses only the admitted socket, correlates SDP, and drops stale or malformed events', async () => {
+  const connector = await admit();
+  const ws = socket();
+  const events: unknown[] = [];
+  connector.subscribeVoice((event) => events.push(event));
+  connector.activateVoice('attempt-1');
+  expect(JSON.parse(ws.sent.at(-1) as string)).toEqual({
+    type: 'runtime.voice.activate',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+  });
+  const answer = connector.sendVoiceOffer('attempt-1', 'v=0\\r\\n');
+  const offer = JSON.parse(ws.sent.at(-1) as string);
+  expect(offer).toMatchObject({
+    type: 'runtime.voice.sdp.offer',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+    sdp: 'v=0\\r\\n',
+  });
+  ws.emitJson({
+    type: 'runtime.voice.sdp.answer',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+    requestId: 'unknown-request',
+    sdp: 'unmatched',
+  });
+  ws.emitJson({
+    type: 'runtime.voice.sdp.answer',
+    connectionId: 'old-connection',
+    attemptId: 'attempt-1',
+    requestId: offer.requestId,
+    sdp: 'stale',
+  });
+  expect(events).toHaveLength(0);
+  ws.emitJson({
+    type: 'runtime.voice.sdp.answer',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+    requestId: offer.requestId,
+    sdp: 'v=answer\\r\\n',
+  });
+  expect(await answer).toBe('v=answer\\r\\n');
+  ws.emitJson({
+    type: 'runtime.voice.sdp.answer',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+    requestId: offer.requestId,
+    sdp: 'duplicate',
+  });
+  expect(events).toHaveLength(1);
+  const toolCall = {
+    type: 'runtime.voice.tool_call',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+    invocationId: 'invoke',
+    callId: 'call',
+    name: 'submit_intent',
+    argumentsJson: '{"intent":"show labs"}',
+  };
+  ws.emitJson(toolCall);
+  ws.emitJson(toolCall);
+  expect(events).toHaveLength(2);
+  ws.emitJson({
+    type: 'runtime.voice.output_started',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+    outputId: 'response-2',
+    afterInterruptionId: 'interrupt-1',
+  });
+  expect(events.at(-1)).toMatchObject({
+    type: 'runtime.voice.output_started',
+    outputId: 'response-2',
+    afterInterruptionId: 'interrupt-1',
+  });
+  connector.completeVoiceTool('attempt-1', 'invoke', {
+    status: 'applied',
+    summary: 'settled',
+    extra: 'do not forward',
+  } as { status: 'applied'; summary: string });
+  expect(JSON.parse(ws.sent.at(-1) as string)).toEqual({
+    type: 'runtime.voice.tool_result',
+    attemptId: 'attempt-1',
+    invocationId: 'invoke',
+    result: { status: 'applied', summary: 'settled' },
+    connectionId: 'connection-1',
+  });
+  connector.completeVoiceTool('attempt-1', 'invoke', {
+    status: 'unknown',
+    summary: '🙂'.repeat(512),
+  });
+  expect(JSON.parse(ws.sent.at(-1) as string).result.summary).toBe(
+    '🙂'.repeat(512),
+  );
+  expect(() =>
+    connector.completeVoiceTool('attempt-1', 'invoke', {
+      status: 'unknown',
+      summary: '🙂'.repeat(513),
+    }),
+  ).toThrow('Invalid session admission');
+  await connector.disconnect();
+});
+test('Cloud voice drops a late SDP answer after the bounded exchange timeout', async () => {
+  const connector = await admit();
+  const events: CloudVoiceEvent[] = [];
+  connector.subscribeVoice((event) => events.push(event));
+  connector.activateVoice('attempt-timeout');
+  const pending = connector
+    .sendVoiceOffer('attempt-timeout', 'offer-sdp')
+    .catch((error: unknown) => error);
+  const offer = JSON.parse(socket().sent.at(-1) as string);
+  await clock.tickAsync(30_000);
+  expect(await pending).toBeInstanceOf(Error);
+  socket().emitJson({
+    type: 'runtime.voice.sdp.answer',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-timeout',
+    requestId: offer.requestId,
+    sdp: 'late-answer',
+  });
+  expect(events).toEqual([]);
+});
+test('Cloud voice attempt identity cannot overlap or be reused, and terminal transitions settle SDP immediately', async () => {
+  const connector = await admit();
+  const ws = socket();
+  const events: CloudVoiceEvent[] = [];
+  connector.subscribeVoice((event) => events.push(event));
+  connector.activateVoice('attempt-1');
+  expect(() => connector.activateVoice('attempt-2')).toThrow('already active');
+  const pending = connector
+    .sendVoiceOffer('attempt-1', 'offer-sdp')
+    .catch((error: unknown) => error);
+  connector.stopVoice('attempt-1');
+  expect(await pending).toBeInstanceOf(Error);
+  expect(events).toEqual([
+    {
+      type: 'runtime.voice.closed',
+      connectionId: 'connection-1',
+      attemptId: 'attempt-1',
+      reason: 'stopped',
+    },
+  ]);
+  expect(() => connector.activateVoice('attempt-1')).toThrow();
+  ws.emitJson({
+    type: 'runtime.voice.sdp.answer',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-1',
+    requestId: 'late',
+    sdp: 'late',
+  });
+  expect(events).toHaveLength(1);
+  connector.activateVoice('attempt-2');
+  const next = connector
+    .sendVoiceOffer('attempt-2', 'offer-sdp')
+    .catch((error: unknown) => error);
+  ws.emitJson({
+    type: 'runtime.voice.closed',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-2',
+    reason: 'revoked',
+  });
+  expect(await next).toBeInstanceOf(Error);
+  expect(events.at(-1)).toEqual({
+    type: 'runtime.voice.closed',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-2',
+    reason: 'revoked',
+  });
+});
+test('Cloud authorization loss notifies the voice adapter and rejects its pending SDP exchange', async () => {
+  const connector = await admit();
+  const events: CloudVoiceEvent[] = [];
+  connector.subscribeVoice((event) => events.push(event));
+  connector.activateVoice('attempt-auth');
+  const pending = connector
+    .sendVoiceOffer('attempt-auth', 'offer-sdp')
+    .catch((error: unknown) => error);
+  socket().emitJson(authorization('paused', 'authority_stale'));
+  expect(await pending).toBeInstanceOf(Error);
+  expect(events).toEqual([
+    {
+      type: 'runtime.voice.closed',
+      connectionId: 'connection-1',
+      attemptId: 'attempt-auth',
+      reason: 'failed',
+    },
+  ]);
+  socket().emitJson({
+    type: 'runtime.voice.tool_call',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-auth',
+    invocationId: 'stale',
+    callId: 'call',
+    name: 'submit_intent',
+    argumentsJson: '{"intent":"do not run"}',
+  });
+  expect(events).toHaveLength(1);
+});
+test('Cloud voice stop retires local ownership even when WebSocket send throws', async () => {
+  const connector = await admit();
+  const ws = socket();
+  connector.activateVoice('attempt-send-failure');
+  const send = ws.send.bind(ws);
+  ws.send = () => {
+    throw new Error('socket send failed');
+  };
+  expect(() => connector.stopVoice('attempt-send-failure')).toThrow(
+    'Cloud send failed',
+  );
+  ws.send = send;
+  expect(() => connector.activateVoice('attempt-next')).not.toThrow();
+});
+
+test('Cloud voice invocation exhaustion terminates rather than silently dropping the 257th unique call', async () => {
+  const connector = await admit();
+  const events: CloudVoiceEvent[] = [];
+  connector.subscribeVoice((event) => events.push(event));
+  connector.activateVoice('attempt-cap');
+  for (let index = 0; index < 257; index++) {
+    socket().emitJson({
+      type: 'runtime.voice.tool_call',
+      connectionId: 'connection-1',
+      attemptId: 'attempt-cap',
+      invocationId: `invocation-${index}`,
+      callId: `call-${index}`,
+      name: 'submit_intent',
+      argumentsJson: '{"intent":"x"}',
+    });
+  }
+  expect(
+    events.filter((event) => event.type === 'runtime.voice.tool_call'),
+  ).toHaveLength(256);
+  expect(events.at(-1)).toEqual({
+    type: 'runtime.voice.closed',
+    connectionId: 'connection-1',
+    attemptId: 'attempt-cap',
+    reason: 'failed',
+  });
+  expect(() =>
+    connector.completeVoiceTool('attempt-cap', 'invocation-0', {
+      status: 'applied',
+      summary: 'x',
+    }),
+  ).toThrow('not active');
+});
+test('Cloud voice preserves the complete runtime.ready connection ID bound', async () => {
+  const connectionId = 'é'.repeat(128);
+  const connector = create();
+  const pending = connector.connect(SessionId('thread-1'));
+  socket().emitOpen();
+  socket().emitJson(ready({ connectionId }));
+  await pending;
+  const events: CloudVoiceEvent[] = [];
+  connector.subscribeVoice((event) => events.push(event));
+  connector.activateVoice('wide-connection');
+  socket().emitJson({
+    type: 'runtime.voice.ready',
+    connectionId,
+    attemptId: 'wide-connection',
+  });
+  expect(events).toEqual([
+    { type: 'runtime.voice.ready', connectionId, attemptId: 'wide-connection' },
+  ]);
+});
 function emit(frame: Parameters<typeof encodeEnvelope>[0], ws = socket()) {
   ws.onmessage?.({ data: encodeEnvelope(frame) });
 }
@@ -428,6 +692,11 @@ describe('CloudConnector admission boundary regressions', () => {
 });
 
 describe('CloudConnector routing', () => {
+  test('advertises its admitted Cloud voice channel', () => {
+    const connector = create();
+    expect(connector.capabilities.voice).toBe(true);
+  });
+
   test('merged recovery routing isolates malformed response kinds with a shared chart ID', async () => {
     const connector = await admit();
     const recovery = connector.getRecoverySnapshot(SessionId('thread-1'));

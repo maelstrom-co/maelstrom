@@ -142,6 +142,11 @@ export type {
   CloudRenewalStatus,
 } from './lib/connection-manager/connectors/cloud-connector.js';
 export type {
+  CloudVoiceEvent,
+  CloudVoiceEventHandler,
+  CloudVoiceHistoryEntry,
+} from './lib/connection-manager/connectors/cloud-voice.js';
+export type {
   GetSessionToken,
   SessionTokenErrorCode,
   SessionTokenRequest,

@@ -38,6 +38,10 @@
             "message": "Server and worker packages may not import @maelstrom-co/realtime-vad — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
+            "name": "@maelstrom-co/realtime-cloud",
+            "message": "Server and worker packages may not import @maelstrom-co/realtime-cloud — it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+          },
+          {
             "name": "@maelstrom-co/devtools",
             "message": "Browser diagnostics are forbidden in server/worker packages. See packages/realtime-protocol/src/layer-boundary.test.ts."
           },
@@ -62,6 +66,7 @@
               "@maelstrom-co/realtime-openai/**",
               "@maelstrom-co/realtime-openai-live/**",
               "@maelstrom-co/realtime-vad/**",
+              "@maelstrom-co/realtime-cloud/**",
               "@maelstrom-co/devtools/**",
               "@maelstrom-co/react-devtools/**"
             ],

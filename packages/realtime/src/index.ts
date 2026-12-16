@@ -50,6 +50,7 @@ export type {
   RealtimeToolSpec,
   RealtimeTransportAdapter,
   ToolResult,
+  ToolResultDeliveryStatus,
   TurnMode,
   SubmitIntentToolResult,
   TurnModeEvent,

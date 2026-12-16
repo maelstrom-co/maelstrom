@@ -448,6 +448,16 @@
         "@tanstack/store": "catalog:",
       },
     },
+    "packages/realtime-cloud": {
+      "name": "@maelstrom-co/realtime-cloud",
+      "version": "0.3.0",
+      "dependencies": {
+        "@maelstrom-co/client": "workspace:*",
+        "@maelstrom-co/protocol": "workspace:*",
+        "@maelstrom-co/realtime": "workspace:*",
+        "@maelstrom-co/realtime-vad": "workspace:*",
+      },
+    },
     "packages/realtime-livekit": {
       "name": "@maelstrom-co/realtime-livekit",
       "version": "0.3.0",
@@ -1356,6 +1366,8 @@
     "@maelstrom-co/react-realtime": ["@maelstrom-co/react-realtime@workspace:packages/react-realtime"],
 
     "@maelstrom-co/realtime": ["@maelstrom-co/realtime@workspace:packages/realtime"],
+
+    "@maelstrom-co/realtime-cloud": ["@maelstrom-co/realtime-cloud@workspace:packages/realtime-cloud"],
 
     "@maelstrom-co/realtime-livekit": ["@maelstrom-co/realtime-livekit@workspace:packages/realtime-livekit"],
 

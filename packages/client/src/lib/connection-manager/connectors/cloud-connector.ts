@@ -25,6 +25,7 @@ import { RequestCorrelator } from '../../utils/request-correlator.js';
 import {
   connectorAttempt,
   type ConnectorAttempt,
+  type ConnectorCapabilities,
   type AcknowledgedAssistantConnector,
   type AssistantMessage,
   type AssistantMessageOutcome,
@@ -42,6 +43,13 @@ import {
   sanitizeSessionTokenError,
   serializeSessionAuthentication,
 } from '../session-token.js';
+import {
+  decodeCloudVoiceEvent,
+  encodeCloudVoiceControl,
+  isCloudVoiceIdentifier,
+  type CloudVoiceEvent,
+  type CloudVoiceEventHandler,
+} from './cloud-voice.js';
 import {
   isReplacementExchangeId,
   reserveReplacementExchangeId,
@@ -218,9 +226,9 @@ type Attempt = {
  * Browser ambient cookies cannot be suppressed here; servers must not accept cookie authority.
  */
 export class CloudConnector implements AcknowledgedAssistantConnector {
-  /** The transport carries shared Engine traffic without provider-specific voice or heartbeat behavior. */
-  readonly capabilities = Object.freeze({
-    voice: false,
+  /** Cloud voice uses the admitted session socket with provider work owned server-side. */
+  readonly capabilities: ConnectorCapabilities = Object.freeze({
+    voice: true,
     streaming: true,
     stateful: true,
   });
@@ -250,6 +258,19 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   #handlers = new Set<(event: ConnectorEvent) => void>();
   #authorizationHandlers = new Set<
     (authorization: Readonly<CloudAuthorization>) => void
+  >();
+  #voiceHandlers = new Set<CloudVoiceEventHandler>();
+  #voiceAttemptId: string | null = null;
+  #voiceAttemptIds = new Set<string>();
+  #voiceInvocations = new Set<string>();
+  #voiceAnswers = new Map<
+    string,
+    {
+      attemptId: string;
+      resolve: (sdp: string) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
 
   /** Snapshots caller input; no authorization callback or lifecycle operation is accepted. */
@@ -774,6 +795,224 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       );
     else if (this.#renewal) this.#stopRenewal(this.#renewal);
   }
+  /** Subscribe to bounded, attempt-scoped Cloud voice events on the admitted session socket. */
+  subscribeVoice(handler: CloudVoiceEventHandler): Unsubscribe {
+    this.#voiceHandlers.add(handler);
+    return () => this.#voiceHandlers.delete(handler);
+  }
+  /** Explicitly requests server-owned activation; microphone policy remains the caller's responsibility. */
+  activateVoice(attemptId: string): void {
+    if (!isCloudVoiceIdentifier(attemptId))
+      throw new CloudAdmissionError('invalid_request');
+    const attempt = this.#gate();
+    if (this.#voiceAttemptId !== null)
+      throw new ConnectorError(
+        'transport',
+        'A Cloud voice attempt is already active.',
+        { retryable: false },
+      );
+    if (this.#voiceAttemptIds.has(attemptId))
+      throw new CloudAdmissionError('invalid_request');
+    if (this.#voiceAttemptIds.size >= 256)
+      throw new ConnectorError(
+        'transport',
+        'Cloud voice attempt limit reached.',
+        { retryable: false },
+      );
+    this.#voiceAttemptIds.add(attemptId);
+    this.#voiceAttemptId = attemptId;
+    this.#voiceInvocations.clear();
+    try {
+      this.#send(
+        attempt,
+        encodeCloudVoiceControl({
+          type: 'runtime.voice.activate',
+          connectionId: this.#voiceConnectionId(),
+          attemptId,
+        }),
+      );
+    } catch (error) {
+      this.#endVoiceAttempt(
+        'failed',
+        error instanceof Error
+          ? error
+          : new Error('Cloud voice activation failed.'),
+      );
+      throw error;
+    }
+  }
+  /** Exchanges an SDP offer with the server; no key, model or provider configuration is accepted. */
+  sendVoiceOffer(attemptId: string, sdp: string): Promise<string> {
+    if (
+      !isCloudVoiceIdentifier(attemptId) ||
+      typeof sdp !== 'string' ||
+      sdp.length === 0 ||
+      sdp.length > 49_152 ||
+      new TextEncoder().encode(sdp).byteLength > 49_152
+    )
+      throw new CloudAdmissionError('invalid_request');
+    const attempt = this.#gate();
+    this.#assertVoiceAttempt(attemptId);
+    const connectionId = this.#voiceConnectionId();
+    const requestId = MessageId();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#voiceAnswers.delete(requestId);
+        reject(
+          new ConnectorError('timeout', 'Cloud voice SDP exchange timed out.'),
+        );
+      }, this.#timeout);
+      this.#voiceAnswers.set(requestId, { attemptId, resolve, reject, timer });
+      try {
+        this.#send(
+          attempt,
+          encodeCloudVoiceControl({
+            type: 'runtime.voice.sdp.offer',
+            connectionId,
+            attemptId,
+            requestId,
+            sdp,
+          }),
+        );
+      } catch (error) {
+        clearTimeout(timer);
+        this.#voiceAnswers.delete(requestId);
+        reject(
+          error instanceof Error ? error : new Error('Cloud voice send failed'),
+        );
+      }
+    });
+  }
+  /** Sends scoped cancellation; provider cancellation remains server-side. */
+  interruptVoice(attemptId: string, interruptionId: string): void {
+    this.#sendVoiceControl({
+      type: 'runtime.voice.interrupt',
+      attemptId,
+      interruptionId,
+    });
+  }
+  /** Returns a settled submit_intent result to the sole provider sideband owner. */
+  completeVoiceTool(
+    attemptId: string,
+    invocationId: string,
+    result: {
+      status: 'applied' | 'not_submitted' | 'unknown' | 'failed';
+      summary: string;
+    },
+  ): void {
+    let status: unknown;
+    let summary: unknown;
+    try {
+      status = result?.status;
+      summary = result?.summary;
+    } catch {
+      throw new CloudAdmissionError('invalid_request');
+    }
+    if (
+      (status !== 'applied' &&
+        status !== 'not_submitted' &&
+        status !== 'unknown' &&
+        status !== 'failed') ||
+      typeof summary !== 'string' ||
+      summary.length > 2_048 ||
+      new TextEncoder().encode(summary).byteLength > 2_048
+    )
+      throw new CloudAdmissionError('invalid_request');
+    this.#sendVoiceControl({
+      type: 'runtime.voice.tool_result',
+      attemptId,
+      invocationId,
+      result: { status, summary },
+    });
+  }
+  /** Ends one voice attempt without claiming remote closure. */
+  stopVoice(attemptId: string): void {
+    try {
+      this.#sendVoiceControl({ type: 'runtime.voice.stop', attemptId });
+    } finally {
+      // Local ownership ends even when the transport cannot confirm/send stop.
+      if (this.#voiceAttemptId === attemptId)
+        this.#endVoiceAttempt(
+          'stopped',
+          new ConnectorError('cancelled', 'Cloud voice attempt stopped.'),
+        );
+    }
+  }
+  #sendVoiceControl(value: Record<string, unknown>): void {
+    if (!isCloudVoiceIdentifier(value.attemptId))
+      throw new CloudAdmissionError('invalid_request');
+    this.#assertVoiceAttempt(value.attemptId);
+    if (
+      value.type === 'runtime.voice.interrupt' &&
+      !isCloudVoiceIdentifier(value.interruptionId)
+    )
+      throw new CloudAdmissionError('invalid_request');
+    if (
+      value.type === 'runtime.voice.tool_result' &&
+      (!isCloudVoiceIdentifier(value.invocationId) ||
+        !value.result ||
+        typeof value.result !== 'object' ||
+        !['applied', 'not_submitted', 'unknown', 'failed'].includes(
+          String((value.result as { status?: unknown }).status),
+        ))
+    )
+      throw new CloudAdmissionError('invalid_request');
+    const attempt = this.#gate();
+    this.#send(
+      attempt,
+      encodeCloudVoiceControl({
+        ...value,
+        connectionId: this.#voiceConnectionId(),
+      }),
+    );
+  }
+  #assertVoiceAttempt(attemptId: string): void {
+    if (this.#voiceAttemptId !== attemptId)
+      throw new ConnectorError(
+        'transport',
+        'Cloud voice attempt is not active.',
+        { retryable: false },
+      );
+  }
+  #voiceConnectionId(): string {
+    const connectionId = this.#ready?.connectionId;
+    if (!connectionId)
+      throw new ConnectorError('transport', 'Cloud connection is not ready.');
+    return connectionId;
+  }
+  #endVoiceAttempt(
+    reason: 'stopped' | 'revoked' | 'expired' | 'failed',
+    error: Error,
+    notifyAdapter = true,
+  ): void {
+    const attemptId = this.#voiceAttemptId;
+    if (attemptId === null) return;
+    this.#voiceAttemptId = null;
+    this.#voiceInvocations.clear();
+    for (const [id, pending] of this.#voiceAnswers) {
+      if (pending.attemptId !== attemptId) continue;
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      this.#voiceAnswers.delete(id);
+    }
+    const connectionId = this.#ready?.connectionId;
+    if (connectionId && notifyAdapter)
+      this.#notifyVoiceHandlers({
+        type: 'runtime.voice.closed',
+        connectionId,
+        attemptId,
+        reason,
+      });
+  }
+  #notifyVoiceHandlers(event: CloudVoiceEvent): void {
+    for (const handler of this.#voiceHandlers) {
+      try {
+        handler(event);
+      } catch {
+        /* Listener faults cannot affect Engine transport. */
+      }
+    }
+  }
   /** Sends one chart request and waits for its validated response, not settled UI/Action application. */
   async process(message: ChartRequestMessage): Promise<MaelstromResponse> {
     const { sessionId, id, timestamp, request } = message;
@@ -1091,6 +1330,20 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       return;
     this.#authorization = Object.freeze(value);
     if (value.state !== 'active') {
+      const error =
+        value.state === 'denied'
+          ? new CloudAdmissionError('denied')
+          : new ConnectorError('transport', 'Session authority paused.', {
+              retryable: false,
+            });
+      this.#endVoiceAttempt(
+        value.state === 'denied'
+          ? 'revoked'
+          : value.reason === 'expired'
+            ? 'expired'
+            : 'failed',
+        error,
+      );
       this.#rejectPending(
         value.state === 'denied'
           ? new CloudAdmissionError('denied')
@@ -1208,6 +1461,59 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       value = JSON.parse(raw);
     } catch {
       this.#application(attempt, raw);
+      return;
+    }
+    if (
+      value &&
+      typeof value === 'object' &&
+      'type' in value &&
+      typeof value.type === 'string' &&
+      value.type.startsWith('runtime.voice.')
+    ) {
+      if (
+        this.#authorization?.state !== 'active' ||
+        this.#denied ||
+        this.#expired ||
+        this.#terminal
+      )
+        return;
+      const event = decodeCloudVoiceEvent(raw);
+      if (
+        event &&
+        event.connectionId === this.#ready?.connectionId &&
+        event.attemptId === this.#voiceAttemptId
+      ) {
+        if (event.type === 'runtime.voice.sdp.answer') {
+          const pending = this.#voiceAnswers.get(event.requestId);
+          if (!pending || pending.attemptId !== event.attemptId) return;
+          clearTimeout(pending.timer);
+          this.#voiceAnswers.delete(event.requestId);
+          pending.resolve(event.sdp);
+        }
+        if (event.type === 'runtime.voice.tool_call') {
+          if (this.#voiceInvocations.has(event.invocationId)) return;
+          if (this.#voiceInvocations.size >= 256) {
+            this.#endVoiceAttempt(
+              'failed',
+              new ConnectorError(
+                'transport',
+                'Cloud voice invocation limit reached.',
+                { retryable: false },
+              ),
+            );
+            return;
+          }
+          this.#voiceInvocations.add(event.invocationId);
+        }
+        if (event.type === 'runtime.voice.closed') {
+          this.#endVoiceAttempt(
+            event.reason,
+            new ConnectorError('cancelled', 'Cloud voice attempt closed.'),
+            false,
+          );
+        }
+        this.#notifyVoiceHandlers(event);
+      }
       return;
     }
     if (
@@ -1465,6 +1771,14 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   #fail(attempt: Attempt, error: ConnectorError, clean = false): void {
     if (!this.#current(attempt)) return;
+    this.#endVoiceAttempt(
+      error instanceof CloudAdmissionError && error.code === 'denied'
+        ? 'revoked'
+        : this.#expired || this.#authorization?.reason === 'expired'
+          ? 'expired'
+          : 'failed',
+      error,
+    );
     this.#retiring++;
     const registrations = [...this.#handlers];
     const attemptRegistrations = [...attempt.handlers];

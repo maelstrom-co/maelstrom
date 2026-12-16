@@ -20,6 +20,7 @@ export const PACKED_PACKAGE_NAMES = Object.freeze([
   '@maelstrom-co/react',
   '@maelstrom-co/react-devtools',
   '@maelstrom-co/realtime',
+  '@maelstrom-co/realtime-cloud',
   '@maelstrom-co/realtime-livekit',
   '@maelstrom-co/realtime-livekit-agent',
   '@maelstrom-co/realtime-livekit-server',
