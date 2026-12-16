@@ -1,4 +1,4 @@
-import { describe, expect, it, mock, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
 import type {
   CloudConnector,
@@ -6,6 +6,7 @@ import type {
   CloudVoiceEventHandler,
   CloudVoiceHistoryEntry,
 } from '@maelstrom-co/client';
+import * as vad from '@maelstrom-co/realtime-vad';
 import type { CreateBrowserVadOptions } from '@maelstrom-co/realtime-vad';
 import FakeTimers from '@sinonjs/fake-timers';
 
@@ -13,24 +14,20 @@ let vadOptions: CreateBrowserVadOptions | undefined;
 let vadStartupError: Error | undefined;
 let vadStartup: Promise<{ destroy: () => Promise<void> }> | undefined;
 let vadMicEnabledOnStart: boolean | undefined;
-mock.module('@maelstrom-co/realtime-vad', () => ({
-  resolveBrowserVadConfig: (value: unknown) =>
-    value === false
-      ? { enabled: false }
-      : {
-          enabled: true,
-          assetBaseUrl: '/vad-web/',
-          preRollMs: 250,
-          providerOptions: {},
-        },
-  createBrowserVad: async (options: CreateBrowserVadOptions) => {
-    vadOptions = options;
-    vadMicEnabledOnStart = options.stream.getAudioTracks()[0]?.enabled;
-    if (vadStartupError) throw vadStartupError;
-    if (vadStartup) return vadStartup;
-    return { destroy: async () => {} };
-  },
-}));
+let restoreVad: () => void;
+beforeEach(() => {
+  const createVad = spyOn(vad, 'createBrowserVad').mockImplementation(
+    async (options) => {
+      vadOptions = options;
+      vadMicEnabledOnStart = options.stream.getAudioTracks()[0]?.enabled;
+      if (vadStartupError) throw vadStartupError;
+      if (vadStartup) return vadStartup;
+      return { destroy: async () => {} };
+    },
+  );
+  restoreVad = () => createVad.mockRestore();
+});
+afterEach(() => restoreVad());
 
 import { CloudVoiceAdapter } from './cloud-voice-adapter.js';
 

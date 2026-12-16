@@ -122,7 +122,7 @@ the realtime extension. Activation remains a user gesture through
 the adapter:
 
 ```ts
-import { CloudVoiceAdapter } from "@maelstrom-co/realtime-cloud";
+import { CloudVoiceAdapter } from "@maelstrom-co/realtime-openai/cloud";
 import { maelstromRealtime } from "@maelstrom-co/react-realtime";
 
 const realtime = maelstromRealtime({
@@ -141,7 +141,7 @@ are connection-level transport-quality proxies. Timing values do not prove
 speech-end-to-audible-playback or acoustic silence. No content, SDP, arguments, or credentials are
 included in these metrics.
 
-The SDK provides the public `@maelstrom-co/realtime-cloud` adapter and validates
+The SDK provides the public `@maelstrom-co/realtime-openai/cloud` adapter and validates
 and transports this additive contract. Socket and adapter fixtures exercise
 wire admission and browser lifecycle without live provider calls. Cloud
 interoperability, server authority/history behavior, and acoustic quality remain
