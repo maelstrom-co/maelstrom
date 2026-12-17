@@ -10,6 +10,7 @@ import {
   htmlToMarkdown,
   localPageUrl,
   SMALL_DOCS_BUDGET_BYTES,
+  trimToMainContent,
 } from './llm-docs-integration';
 import { markdownPath } from './markdown-path';
 import { mermaidDiagrams } from './mermaid-diagrams';
@@ -40,6 +41,29 @@ test('a focused page keeps destinations, table relationships, warnings, code, an
   expect(markdown).toContain('Check permissions in your handler.');
   expect(markdown).toContain('```ts\nconst first = 1;\n\nconst second = 2;');
   expect(markdown).not.toContain('Do not copy this navigation');
+});
+
+test('trimming a page drops the site shell and keeps its version context and content', () => {
+  const head =
+    '<!DOCTYPE html><html><head><meta name="maelstrom-docs-revision" content="abc123"></head>';
+  const main =
+    '<main data-pagefind-body><h1>Guide</h1><div class="sl-markdown-content"><p>Body</p><script>const tag = "</main>";</script><p>After</p></div></main>';
+  const trimmed = trimToMainContent(
+    `${head}<body><nav><a href="/other/">Other</a></nav>${main}<footer>Footer</footer></body></html>`,
+  );
+  expect(trimmed).toBe(`${head}<body>${main}</body></html>`);
+  const markdown = htmlToMarkdown(trimmed, new URL('https://docs.example/'));
+  expect(markdown).toContain('Documentation revision: abc123');
+  expect(markdown).toContain('Body\n\nAfter');
+});
+
+test('trimming leaves pages without a main element unchanged', () => {
+  for (const html of [
+    '<h1>Guide</h1><div class="sl-markdown-content">Body</div>',
+    '<html><head><title>Redirect</title></head><body><a href="/new/">New</a></body></html>',
+  ]) {
+    expect(trimToMainContent(html)).toBe(html);
+  }
 });
 
 test('readers get a static SVG and Markdown exports keep the authored diagram', async () => {
