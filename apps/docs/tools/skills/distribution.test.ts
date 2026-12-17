@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { resolve } from 'node:path';
 
-import { skillTasks } from '../../src/lib/skill-onboarding';
+import { skillTasks } from '@maelstrom-co/prompt-library/skill-onboarding';
+
 import { createPublicDistributions } from './distribution';
 
 const root = resolve(import.meta.dir, '../../../..');

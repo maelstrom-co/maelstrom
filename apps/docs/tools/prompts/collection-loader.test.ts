@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { promptLibraryDirectory } from '@maelstrom-co/prompt-library';
 import type { LoaderContext } from 'astro/loaders';
 
 import {
@@ -111,7 +112,7 @@ const validSource = (id = 'sample', body = 'Body.\n') =>
 describe('prompt content collection loader', () => {
   test('loads app-owned canonical sources into separate metadata and exact body fields', async () => {
     const [actual, loaded] = await Promise.all([
-      loadPromptLibrary(join(import.meta.dir, '../../prompts/library')),
+      loadPromptLibrary(promptLibraryDirectory),
       loadCollection(),
     ]);
 
