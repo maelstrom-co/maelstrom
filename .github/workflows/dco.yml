@@ -33,7 +33,7 @@ jobs:
   # override. There is also deliberately no `if:` — a skipped job reports
   # success to branch protection, which would hollow out the check entirely.
   dco:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     # The action's pagination loops only exit on a short page or a thrown
     # error; anything that keeps returning full pages would otherwise burn
     # the 6-hour default budget with the required check stuck pending.

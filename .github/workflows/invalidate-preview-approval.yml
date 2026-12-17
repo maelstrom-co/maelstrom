@@ -15,7 +15,7 @@ jobs:
       github.event.pull_request.state == 'open'
       && github.event.pull_request.head.repo.full_name == github.repository
       && contains(github.event.pull_request.labels.*.name, 'deploy-preview')
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     concurrency:
       group: deploy-preview-pr-${{ github.event.pull_request.number }}
@@ -68,7 +68,7 @@ jobs:
     if: >-
       github.event.pull_request.state == 'open'
       && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
       actions: write
