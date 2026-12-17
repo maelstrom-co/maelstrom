@@ -1,4 +1,4 @@
-import { PRODUCTION_RATE_LIMIT } from './RateLimitContract.js';
+import { PRODUCTION_RATE_LIMIT } from '@maelstrom-co/scripts/rate-limit-contract';
 
 export const narrationDelivery = {
   stack: 'MaelstromNarrationProductionDelivery',

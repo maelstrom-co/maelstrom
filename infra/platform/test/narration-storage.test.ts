@@ -21,7 +21,7 @@ import {
 import {
   OSS_PREVIEW_STACKS,
   OSS_PREVIEW_STAGE_PATTERN,
-} from '../src/PreviewStateStoreContract.js';
+} from '@maelstrom-co/scripts/preview-state-store-contract';
 
 const production = 'a'.repeat(32);
 const preview = 'b'.repeat(32);
