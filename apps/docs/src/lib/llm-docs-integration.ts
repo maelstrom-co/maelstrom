@@ -27,6 +27,21 @@ export function assertSmallDocsBudget(content: string): void {
   }
 }
 
+/**
+ * Keep the head and main element of a rendered page. The sidebar is most of
+ * the page, and parsing it dominates the export. Pages without a main element
+ * are returned unchanged.
+ */
+export function trimToMainContent(html: string): string {
+  const headEnd = html.indexOf('</head>');
+  if (headEnd === -1) return html;
+  const bodyStart = headEnd + '</head>'.length;
+  const mainStart = html.indexOf('<main', bodyStart);
+  const mainEnd = html.lastIndexOf('</main>');
+  if (mainStart === -1 || mainEnd < mainStart) return html;
+  return `${html.slice(0, bodyStart)}<body>${html.slice(mainStart, mainEnd)}</main></body></html>`;
+}
+
 /** Convert the rendered page without running scripts or loading resources. */
 export function htmlToMarkdown(html: string, url: URL): string | null {
   const virtualConsole = new VirtualConsole();
@@ -35,7 +50,10 @@ export function htmlToMarkdown(html: string, url: URL): string | null {
     if (!('type' in error) || error.type !== 'css-parsing')
       console.error(error);
   });
-  const dom = new JSDOM(html, { url: url.href, virtualConsole });
+  const dom = new JSDOM(trimToMainContent(html), {
+    url: url.href,
+    virtualConsole,
+  });
   try {
     return documentToMarkdown(dom.window.document);
   } finally {
