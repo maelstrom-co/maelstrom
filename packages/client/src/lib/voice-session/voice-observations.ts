@@ -60,6 +60,10 @@ export interface TimedTranscriptFragment {
   readonly endMs: number;
   /** Provider evidence that an utterance ends here. Absence means unknown. */
   readonly final?: boolean;
+  /** Canonical-history excerpts are retained separately from live captions. */
+  readonly source?: 'history';
+  /** Server-recorded certainty for canonical-history excerpts. */
+  readonly delivery?: 'complete' | 'uncertain';
 }
 
 /** A revisable display group, separate from an authoritative conversation turn. */

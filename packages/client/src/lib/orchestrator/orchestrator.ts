@@ -19,6 +19,7 @@ import {
   readCapabilitySnapshot,
   type SessionHistoryEntry,
   type SessionId,
+  type SessionRecoverySnapshot,
   type TilingLayout,
   TilingLayoutSchema,
   tilingLeafInstanceId,
@@ -1152,6 +1153,20 @@ export class Orchestrator {
     return this.#connector.addAssistantMessageAcknowledged(args);
   }
 
+  /** Reads completed history and permanent unknown outcomes separately, with no execution replay. */
+  async getRecoverySnapshot(
+    sessionId: SessionId,
+  ): Promise<SessionRecoverySnapshot> {
+    if (this.#isDisposed) throw new Error('Orchestrator is disposed');
+    const connector = this.#connector;
+    if (!connector.getRecoverySnapshot)
+      throw new Error('Recovery snapshot unavailable');
+    const snapshot = await connector.getRecoverySnapshot(sessionId);
+    if (this.#isDisposed || connector !== this.#connector)
+      throw new Error('Recovery snapshot unavailable');
+    return snapshot;
+  }
+
   /**
    * Fetch the engine-recorded history for the given session.
    *
@@ -1209,20 +1224,49 @@ export class Orchestrator {
     }
     if (Object.is(next, this.#connector)) return;
 
-    this.#unsubPush?.();
-    this.#unsubPush = null;
-
     this.#connector = next;
-    this.#connectorEpoch += 1;
-    this.#intentScheduler.retire('connector_replaced');
-    this.#requestCoordinator.resolveFlushPromises(null);
-    this.#connectionManager.setConnector(next);
+    const epoch = ++this.#connectorEpoch;
     this.#requestCoordinator.setConnector(next);
-
+    const current = () => !this.#isDisposed && this.#connectorEpoch === epoch;
+    const release = this.#unsubPush;
+    this.#unsubPush = null;
+    release?.();
+    if (!current()) return;
+    this.#intentScheduler.retire('connector_replaced');
+    if (!current()) return;
+    this.#requestCoordinator.resolveFlushPromises(null);
+    if (!current()) return;
+    this.#connectionManager.setConnector(next);
+    if (!current()) return;
     this.#attachPushSubscription();
+    if (!current()) return;
     this.#agentConversation.replaceConnector();
+    if (!current()) return;
     this.#agentHistory.reset();
+    if (!current()) return;
     this.#refreshDiagnosticConnector();
+  }
+
+  /**
+   * Captures conditional retirement for a matching installation. Later replacement
+   * leaves the current runtime intact; restoring the captured connector retires it.
+   * @throws If the connector does not match at capture time.
+   * @internal
+   */
+  captureSessionRetirement(connector: EngineConnector): () => void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    return () => {
+      if (connector === this.#connector) this.retireSession(connector);
+    };
+  }
+
+  /** Permanently fences work and output for the exact installation before remote close dispatch. */
+  retireSession(connector: EngineConnector): void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    void this.dispose().catch(() => {});
+    this.#commandProcessor.dispose();
   }
 
   // ==========================================================================
@@ -1352,7 +1396,8 @@ export class Orchestrator {
   #attachPushSubscription(): void {
     if (!('onPushMessage' in this.#connector)) return;
     const isFenced = this.#captureFence('Push message');
-    this.#unsubPush = (this.#connector as PushConnector).onPushMessage(
+    const epoch = this.#connectorEpoch;
+    const release = (this.#connector as PushConnector).onPushMessage(
       (response: MaelstromResponse) => {
         // Logged before the fence, not after: the discarded case drops an
         // entire engine-authored layout, so it must be at least as visible as
@@ -1372,6 +1417,9 @@ export class Orchestrator {
         this.#dispatchResponse(response, requestId);
       },
     );
+    if (!this.#isDisposed && this.#connectorEpoch === epoch)
+      this.#unsubPush = release;
+    else release();
   }
 
   // A response can outlive the state it was meant to update: the transport has

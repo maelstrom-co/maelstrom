@@ -47,6 +47,7 @@ describe('RealtimeSession agent message submission', () => {
   async function setup(
     options: {
       sendAgentMessage?: (text: string) => Promise<SettledAgentRun>;
+      useIntentScope?: boolean;
     } = {},
   ) {
     const agentMessages: string[] = [];
@@ -99,6 +100,9 @@ describe('RealtimeSession agent message submission', () => {
       },
     };
     const provider = adapter();
+    (
+      provider.instance as unknown as { useIntentScope?: boolean }
+    ).useIntentScope = options.useIntentScope;
     const session = new RealtimeSession({
       sessionId,
       instance: bridge,
@@ -152,6 +156,52 @@ describe('RealtimeSession agent message submission', () => {
       }
     });
   }
+
+  it('rejects a scoped-FIFO adapter when its instance cannot provide a scope', () => {
+    const provider = adapter();
+    (
+      provider.instance as unknown as { useIntentScope?: boolean }
+    ).useIntentScope = true;
+    expect(
+      () =>
+        new RealtimeSession({
+          sessionId,
+          instance: {} as RealtimeInstance,
+          adapter: provider.instance,
+        }),
+    ).toThrow('This adapter requires an instance with createIntentScope');
+  });
+
+  it('does not connect a scoped-FIFO adapter when scope creation returns no scope', async () => {
+    const provider = adapter();
+    (
+      provider.instance as unknown as { useIntentScope?: boolean }
+    ).useIntentScope = true;
+    const connect = spyOn(provider.instance, 'connect');
+    const session = new RealtimeSession({
+      sessionId,
+      instance: {
+        createIntentScope: () => undefined,
+      } as unknown as RealtimeInstance,
+      adapter: provider.instance,
+    });
+    await expect(session.connect()).rejects.toThrow(
+      'This adapter requires an instance with createIntentScope',
+    );
+    expect(connect).not.toHaveBeenCalled();
+    await session.dispose();
+  });
+
+  it('uses the scoped FIFO instead of an Agent override when requested by the adapter', async () => {
+    const state = await setup({ useIntentScope: true });
+    expect(state.provider.instance.useIntentScope).toBe(true);
+    state.provider.call('cloud-invocation', 'show the orders');
+    await Promise.resolve();
+    await clock.tickAsync(0);
+    expect(state.agentMessages).toEqual([]);
+    expect(state.legacyCalls.enqueueIntent).toBe(1);
+    expect(state.legacyCalls.submitIntent).toBe(0);
+  });
 
   it('sends an submit_intent intent once through sendAgentMessage and never through the scope or legacy admission', async () => {
     const state = await setup();
@@ -473,7 +523,7 @@ describe('RealtimeSession agent message submission', () => {
     ).toEqual(['not_submitted']);
   });
 
-  it('answers a rejecting bridge as unconfirmed without logging its raw error or resending the message', async () => {
+  it('answers a rejecting bridge as unconfirmed without logging sensitive details or resending the message', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const rejection = new Error('bridge broke its contract');
@@ -521,13 +571,11 @@ describe('RealtimeSession agent message submission', () => {
       ).toBe(true);
       const warningArguments = warn.mock.calls.flat();
       expect(warningArguments).not.toContain(rejection);
-      expect(
-        warningArguments
-          .filter(
-            (argument): argument is string => typeof argument === 'string',
-          )
-          .join('\n'),
-      ).not.toContain(rejection.message);
+      const warningText = warningArguments
+        .filter((argument): argument is string => typeof argument === 'string')
+        .join('\n');
+      expect(warningText).not.toContain(rejection.message);
+      expect(warningText).not.toContain('show my last order');
     } finally {
       warn.mockRestore();
     }

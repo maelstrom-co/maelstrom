@@ -27,6 +27,12 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
+    },
+    "./cloud": {
+      "@maelstrom-co/source": "./src/cloud/index.ts",
+      "types": "./dist/cloud/index.d.ts",
+      "import": "./dist/cloud/index.js",
+      "default": "./dist/cloud/index.js"
     }
   },
   "files": [
