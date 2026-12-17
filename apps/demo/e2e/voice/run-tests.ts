@@ -14,17 +14,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { selectVoiceBenchmark } from './benchmark-selection.ts';
 import {
   logVoiceDiagnostic,
   type VoiceDiagnostic,
   voiceDiagnosticConsumer,
-} from './ci-diagnostics.ts';
+} from '../../../../scripts/voice-benchmark-protocol/ci-diagnostics.ts';
 import {
   dockerOutputTokenEnvironment,
   encodeDockerOutput,
   logDockerOutput,
-} from './docker-output.ts';
+} from '../../../../scripts/voice-benchmark-protocol/docker-output.ts';
+import { selectVoiceBenchmark } from './benchmark-selection.ts';
 import { resolveTtsCacheDir } from './tts-cache-dir.ts';
 
 process.umask(0o077);
@@ -287,7 +287,14 @@ async function main(): Promise<number> {
 
     beginPhase('docker-build');
     console.log('Building voice E2E container.');
-    await runDocker(['build', '--tag', image, voiceRoot]);
+    await runDocker([
+      'build',
+      '--build-context',
+      `voice-benchmark-protocol=${join(repositoryRoot, 'scripts/voice-benchmark-protocol')}`,
+      '--tag',
+      image,
+      voiceRoot,
+    ]);
     imageBuilt = true;
     diagnostic('completed');
     beginPhase('docker-create');
