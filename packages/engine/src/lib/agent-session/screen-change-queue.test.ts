@@ -18,6 +18,7 @@ import {
   ok,
   type Result,
   RunId,
+  VesselId,
 } from '@maelstrom-co/protocol';
 
 import { defer, type Deferred } from '../__test-helpers__/defer.js';
@@ -26,6 +27,7 @@ import { type EngineError, providerError } from '../errors.js';
 import type { Logger } from '../logger.js';
 import { createFakeAgentRunTime } from './__test-helpers__/fake-agent-run-time.js';
 import { createOrderedEmitter } from './ordered-emitter.js';
+import type { ScreenChangeAuthority } from './screen-change-authority.js';
 import {
   createScreenChangeQueue,
   type ScreenChangeJob,
@@ -47,6 +49,210 @@ const LATE_NOTE_PREFIX =
 const monthChart = makeGridRequest();
 const weekChart = calendarChart('week');
 const dayChart = calendarChart('day');
+
+describe('Screen Change authority', () => {
+  test.each(['response', 'needs_clarification'] as const)(
+    'a refused mixed %s settles in goal order and preserves the sibling question',
+    async (type) => {
+      const mixed = screenChange(1, 1, 2);
+      const next = screenChange(2);
+      const authorizationAttempts: boolean[] = [];
+      const h = createHarness({
+        authority: {
+          prepare({ goals, willEmit }) {
+            if (goals.length > 1) {
+              authorizationAttempts.push(willEmit);
+              throw new Error('Write needs one owner.');
+            }
+          },
+        },
+      });
+      h.queue.noteChart(monthChart);
+      const answers = h.queue.request(mixed);
+      const [answer] = h.queue.request(next);
+      h.planner.outcome(0, {
+        ...(type === 'response'
+          ? { type, response: changeResponse(monthChart) }
+          : { type, question: 'Which order?' }),
+        verdicts: [
+          { id: 'r1', status: 'planned' },
+          { id: 'r2', status: 'needs_clarification', question: 'Which entry?' },
+        ],
+      });
+      expect(await Promise.all(answers)).toEqual([
+        expect.objectContaining({ status: 'failed' }),
+        expect.objectContaining({
+          status: 'needs_clarification',
+          question: 'Which entry?',
+        }),
+      ]);
+      expect(authorizationAttempts).toEqual([type === 'response']);
+      expect(uiChangesIn(h.received)).toEqual([]);
+      expect(h.observedOf('engine.agent.ui_change.emitted')).toEqual([]);
+      h.planner.respond(1, noScreenChange(monthChart));
+      expect(await answer).toMatchObject({ status: 'applied' });
+      await h.queue.whenIdle();
+    },
+  );
+
+  test('an authorized dispatch is observed only after preparation and can still be revoked by the observer', async () => {
+    const order: string[] = [];
+    const h = createHarness({
+      authority: {
+        prepare({ goals }) {
+          order.push('prepared');
+          return {
+            callId: goals[0].callId,
+            finish(status) {
+              order.push(status);
+              return undefined;
+            },
+          };
+        },
+      },
+      onRunDiagnostic(kind) {
+        if (kind !== 'engine.agent.ui_change.emitted') return;
+        order.push('observed');
+        h.queue.close();
+      },
+    });
+    h.queue.noteChart(monthChart);
+    const [answer] = h.queue.request(screenChange(1));
+    h.planner.respond(0, changeResponse(monthChart));
+    expect(await answer).toMatchObject({ status: 'cancelled' });
+    expect(order).toEqual(['prepared', 'observed', 'unsent']);
+    expect(uiChangesIn(h.received)).toEqual([]);
+    expect(h.time.pending()).toBe(0);
+  });
+
+  test('a reentrant Chart change retires only the unsent permit; a synchronous ack settles the new one', async () => {
+    const finished: string[] = [];
+    let prepared = 0;
+    const h = createHarness({
+      authority: {
+        prepare({ goals }) {
+          const attempt = ++prepared;
+          if (attempt === 1) h.queue.noteChart(weekChart);
+          return {
+            callId: goals[0].callId,
+            finish(status): Record<string, string> | undefined {
+              finished.push(`${attempt}:${status}`);
+              return status === 'applied' ? { recordId: 'second' } : undefined;
+            },
+          };
+        },
+      },
+    });
+    h.queue.noteChart(monthChart);
+    const [answer] = h.queue.request(screenChange(1));
+    h.events.subscribe((event) => {
+      if (event.type === 'ui_change')
+        h.queue.acknowledge(applied(event.changeId, weekChart, [{ ok: true }]));
+    });
+    h.planner.respond(0, changeResponse(monthChart));
+    await h.planner.nextCall();
+    expect(uiChangesIn(h.received)).toEqual([]);
+    h.planner.respond(1, changeResponse(weekChart));
+    expect(await answer).toMatchObject({
+      status: 'applied',
+      applicationEvidence: { recordId: 'second' },
+    });
+    await h.queue.whenIdle();
+    h.queue.close();
+    expect(uiChangesIn(h.received)).toHaveLength(1);
+    expect(h.observedOf('engine.agent.ui_change.emitted')).toEqual([
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          changeId: uiChangesIn(h.received)[0].changeId,
+        }),
+      }),
+    ]);
+    expect(finished).toEqual(['1:unsent', '2:applied']);
+  });
+
+  test('closing the queue from the ack deadline canceler retires the issued permit exactly once', async () => {
+    const finished: string[] = [];
+    const h = createHarness({
+      onCancelAckDeadline: () => h.queue.close(),
+      authority: {
+        prepare({ goals }) {
+          return {
+            callId: goals[0].callId,
+            finish(status) {
+              finished.push(status);
+              return status === 'applied'
+                ? { recordId: 'confirmed' }
+                : undefined;
+            },
+          };
+        },
+      },
+    });
+    h.queue.noteChart(monthChart);
+    const [answer] = h.queue.request(screenChange(1));
+    const [pending] = h.queue.request(screenChange(2));
+    h.planner.respond(0, changeResponse(monthChart));
+    const change = await h.nextUiChange();
+    const idle = h.queue.whenIdle();
+    const ack = applied(change.changeId, weekChart, [{ ok: true }]);
+    h.queue.acknowledge(ack);
+    expect(await answer).toEqual({
+      status: 'unknown',
+      summary: 'unknown (the screen did not confirm): "Show order 1.1"',
+      changeId: change.changeId,
+    });
+    expect(await pending).toMatchObject({ status: 'cancelled' });
+    await idle;
+    h.queue.acknowledge(ack);
+    expect(h.time.pending()).toBe(0);
+    expect(finished).toEqual(['unknown']);
+  });
+
+  test.each(['close', 'timeout', 'oversize receipt'] as const)(
+    '%s releases its permit exactly once and cannot deliver evidence to another change',
+    async (terminal) => {
+      const finished: string[] = [];
+      const h = createHarness({
+        authority: {
+          prepare({ goals }) {
+            return {
+              callId: goals[0].callId,
+              finish(status) {
+                finished.push(status);
+                return { recordId: 'x'.repeat(2_001) };
+              },
+            };
+          },
+        },
+      });
+      h.queue.noteChart(monthChart);
+      const [answer] = h.queue.request(screenChange(1));
+      h.planner.respond(0, changeResponse(monthChart));
+      const change = await h.nextUiChange();
+      const idle = h.queue.whenIdle();
+      // A wrong outcome count cannot consume the live permit.
+      h.queue.acknowledge(applied(change.changeId, weekChart, []));
+      expect(finished).toEqual([]);
+      const ack = applied(change.changeId, weekChart, [{ ok: true }]);
+      if (terminal === 'close') h.queue.close();
+      else if (terminal === 'timeout')
+        h.time.advance(ACKNOWLEDGEMENT_TIMEOUT_MS);
+      else h.queue.acknowledge(ack);
+      const result = await answer;
+      expect(result).toMatchObject({
+        status: 'unknown',
+        changeId: change.changeId,
+      });
+      expect(result).not.toHaveProperty('applicationEvidence');
+      await idle;
+      h.queue.acknowledge(ack);
+      h.queue.close();
+      expect(finished).toEqual([
+        terminal === 'oversize receipt' ? 'applied' : 'unknown',
+      ]);
+    },
+  );
+});
 
 describe('createScreenChangeQueue', () => {
   test('starts planning at once on the latest Chart with fresh ids', () => {
@@ -217,7 +423,7 @@ describe('createScreenChangeQueue', () => {
         version: AGENT_WIRE_VERSION,
         changeId: change.changeId,
         code: 'invalid_action_outcomes',
-        error: 'Expected one outcome per Action.',
+        error: 'Action evidence does not match the application status.',
       },
     ]);
     expect(harness.sessionObserved).toEqual([]);
@@ -368,10 +574,9 @@ describe('createScreenChangeQueue', () => {
     const answers = harness.queue.request(screenChange(1, 1, 2));
     harness.planner.respond(0, changeResponse(monthChart, 2));
     const change = await harness.nextUiChange();
-    const notRun = { ok: false, error: 'not run: layout could not be applied' };
 
     harness.queue.acknowledge(
-      applied(change.changeId, monthChart, [notRun, notRun], 'failed'),
+      applied(change.changeId, monthChart, [], 'failed'),
     );
 
     expect(await Promise.all(answers)).toEqual(
@@ -423,7 +628,7 @@ describe('createScreenChangeQueue', () => {
     expect((await answer)?.status).toBe('unknown');
   });
 
-  test('answers unknown, never failed, when a browser that reports no batch status has an Action that did not succeed', async () => {
+  test('answers unknown, never failed, when the browser reports a partially executed Action batch', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
     const [answer] = harness.queue.request(screenChange(1, 1, 1));
@@ -1931,7 +2136,7 @@ describe('clarification changes and per-goal verdicts', () => {
   const question = 'Which order do you mean?';
   const options = ['The latest order', 'The order from last week'];
 
-  test('a clarification with a partial layout sends it as a change and, once acknowledged, answers every goal with the question, options, change id and what the sent layout shows', async () => {
+  test('a clarification with a partial layout answers every goal with Vessels visible on the acknowledged Chart', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
     const answers = harness.queue.request(screenChange(1, 1, 2));
@@ -1947,7 +2152,13 @@ describe('clarification changes and per-goal verdicts', () => {
     expect(change.response.executionPlan).toEqual([]);
     expect(change.response).not.toHaveProperty('userMessage');
     expect(change.response).not.toHaveProperty('verdicts');
-    harness.queue.acknowledge(applied(change.changeId, weekChart, []));
+    const agenda = VesselId('agenda');
+    const acknowledgedChart = {
+      ...weekChart,
+      vessels: [{ ...weekChart.vessels[0], id: agenda }],
+      instances: [{ ...weekChart.instances[0], vesselId: agenda }],
+    };
+    harness.queue.acknowledge(applied(change.changeId, acknowledgedChart, []));
 
     expect(await Promise.all(answers)).toEqual(
       [1, 2].map((goal) => ({
@@ -1956,7 +2167,7 @@ describe('clarification changes and per-goal verdicts', () => {
         changeId: change.changeId,
         question,
         options,
-        onScreen: ['calendar'],
+        onScreen: [agenda],
       })),
     );
     expect(harness.uiChangeNotes).toEqual(
@@ -2464,7 +2675,7 @@ describe('reply jobs', () => {
     expect(await silentAnswer).not.toHaveProperty('code');
   });
 
-  test('a reply job answers unknown with ui_apply_failed when an Action did not finish, and is not marked screen unconfirmed', async () => {
+  test('a reply job answers unknown with ui_apply_unknown when an Action did not finish, and is not marked screen unconfirmed', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
     const [answer] = harness.queue.request(replyJob(1));
@@ -2487,7 +2698,7 @@ describe('reply jobs', () => {
       summary: 'unknown (some steps may not have run): "Show order 1.1"',
       changeId: change.changeId,
       userMessage: reply,
-      code: 'ui_apply_failed',
+      code: 'ui_apply_unknown',
     });
   });
 
@@ -2591,7 +2802,7 @@ describe('reply jobs', () => {
     });
   });
 
-  test('a reply job clarification whose partial change has a failed Action answers needs_clarification with ui_apply_failed', async () => {
+  test('a reply job clarification whose partial change has a failed Action answers needs_clarification with ui_apply_unknown', async () => {
     const harness = createHarness();
     harness.queue.noteChart(monthChart);
     const [answer] = harness.queue.request(replyJob(1));
@@ -2608,7 +2819,7 @@ describe('reply jobs', () => {
       changeId: change.changeId,
       question: 'Which order do you mean?',
       onScreen: ['calendar'],
-      code: 'ui_apply_failed',
+      code: 'ui_apply_unknown',
     });
     expect(harness.uiChangeNotes).toEqual([
       {
@@ -3189,11 +3400,15 @@ describe('jobs without a model turn', () => {
 });
 
 function createHarness({
+  authority,
   planningTimeoutMs,
   onRunDiagnostic,
+  onCancelAckDeadline,
 }: {
+  readonly authority?: ScreenChangeAuthority;
   readonly planningTimeoutMs?: number;
   readonly onRunDiagnostic?: (kind: string) => void;
+  readonly onCancelAckDeadline?: () => void;
 } = {}) {
   const time = createFakeAgentRunTime();
   const events = createOrderedEmitter<AgentEvent>();
@@ -3225,6 +3440,7 @@ function createHarness({
   const planner = createControlledPlanner();
   const queue = createScreenChangeQueue({
     planner: planner.plan,
+    authority,
     events,
     diagnostics: {
       run: (runId, inputId, kind, metadata, readContent) => {
@@ -3238,7 +3454,13 @@ function createHarness({
     recordUiChange: (runId, turnId, text) =>
       uiChangeNotes.push({ runId, turnId, text }),
     logger,
-    scheduleTimeout: time.clock.scheduleTimeout,
+    scheduleTimeout(callback, delay) {
+      const cancel = time.clock.scheduleTimeout(callback, delay);
+      return () => {
+        cancel();
+        if (delay === ACKNOWLEDGEMENT_TIMEOUT_MS) onCancelAckDeadline?.();
+      };
+    },
     acknowledgementTimeoutMs: ACKNOWLEDGEMENT_TIMEOUT_MS,
     planningTimeoutMs,
   });
@@ -3381,15 +3603,20 @@ function applied(
   changeId: ChangeId,
   chart: ChartRequest,
   actionOutcomes: AgentActionOutcome[],
-  batchStatus?: AgentUiAppliedInput['batchStatus'],
+  status: AgentUiAppliedInput['status'] = actionOutcomes.some(
+    (outcome) => !outcome.ok,
+  )
+    ? 'unknown'
+    : 'applied',
 ): AgentUiAppliedInput {
   return {
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
     version: AGENT_WIRE_VERSION,
     changeId,
     chart,
     actionOutcomes,
-    ...(batchStatus === undefined ? {} : { batchStatus }),
+    status,
   };
 }
 

@@ -6,6 +6,7 @@ import type {
   AgentInputSource,
   AgentMessageEvent,
   AgentPlaceholderEvent,
+  AgentUiAppliedInput,
   ChangeId,
   MessageId,
   RunId,
@@ -13,6 +14,7 @@ import type {
 import type { Store } from '@tanstack/store';
 
 import type { EventSubscriber } from '../utils/typed-emitter.js';
+import type { UIStructuralSnapshot } from '../voice-session/ui-structural-snapshot.js';
 import type { AgentHistorySnapshot } from './agent-history-tracker.js';
 import type { AgentRunsSnapshot, SettledAgentRun } from './agent-run-state.js';
 
@@ -56,8 +58,13 @@ export type AgentUiChangeAppliedEvent = {
   /** The change the agent sent, as echoed in its acknowledgement. */
   changeId: ChangeId;
   /**
-   * Outcome of each Action in Execution Plan order, as computed for the
-   * acknowledgement, whether or not it was sent.
+   * Whole-batch application status, including Layout-only changes. Always
+   * set by the Orchestrator; optional for events constructed by older clients.
+   */
+  status?: AgentUiAppliedInput['status'];
+  /**
+   * One outcome per planned Action in order. A refused Layout marks every
+   * Action as not run. Use `status` to determine whether the batch succeeded.
    */
   actionOutcomes: readonly Readonly<AgentActionOutcome>[];
 };
@@ -156,6 +163,13 @@ export type AgentConversationEvents = {
   message: AgentMessageEvent;
   /** Fires when an Agent Run ends, whatever the reason. */
   finished: AgentFinishedEvent;
+  /** Fires when a terminal cannot confirm the outcome of its Agent Run. */
+  terminal_unconfirmed: {
+    /** Identifies this notification. */
+    readonly type: 'terminal_unconfirmed';
+    /** The affected Agent Run, whose outcome remains unknown. */
+    readonly runId: RunId;
+  };
   /**
    * Fires when the agent reports a failure that is not an Agent Run's own
    * ending, such as an admission rejection. It carries the `inputId` when the
@@ -172,6 +186,12 @@ export type AgentConversationEvents = {
    * still being applied is dropped.
    */
   conversation_lost: ConversationLostEvent;
+};
+
+export type TrackedAgentConversationEvents = AgentConversationEvents & {
+  finished: AgentFinishedEvent & {
+    readonly settledScreen?: UIStructuralSnapshot;
+  };
 };
 
 /**

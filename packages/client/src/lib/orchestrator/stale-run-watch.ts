@@ -91,13 +91,16 @@ export class StaleRunWatch {
       case 'finished':
         this.#stopRun(event.runId);
         return;
+      case 'refused':
+        this.stopInput(event.inputId);
+        return;
       case 'history':
         return;
     }
   }
 
-  /** Restarts the paused windows once a client-applied change was acknowledged. */
-  changeAcknowledged(changeId: ChangeId): void {
+  /** Restarts the paused windows when local application settles. */
+  changeSettled(changeId: ChangeId): void {
     if (!this.#changesApplying.has(changeId)) return;
     const runId = this.#changesApplying.get(changeId) ?? null;
     this.#changesApplying.delete(changeId);

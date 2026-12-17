@@ -100,6 +100,13 @@ const offMessage = orchestrator.agent.events.on('message', (event) => {
 const offFinished = orchestrator.agent.events.on('finished', (event) => {
   // The run is done
 });
+const offUnconfirmed = orchestrator.agent.events.on(
+  'terminal_unconfirmed',
+  (event) => {
+    // Clear the pending indicator for event.runId only.
+    console.warn('Run outcome is unknown:', event.runId);
+  },
+);
 const offLost = orchestrator.agent.events.on('conversation_lost', (event) => {
   // event.reason is 'disconnected', 'connector_replaced' or 'stale_run'
 });
@@ -107,7 +114,11 @@ const offLost = orchestrator.agent.events.on('conversation_lost', (event) => {
 
 Each `on` call returns an unsubscribe function. On each `ui_change` the Orchestrator applies the layout, runs the actions, then reports the result to the engine. Two more events report what already happened. `accepted` links the `inputId` that `sendMessage` returned to the Agent Run that handles it, with the agent's disposition and its short `ack`. `ui_change` fires once the Orchestrator finished applying a change, with its `runId`, `changeId` and one outcome per Action. It fires even when the report could not be sent, and a change still applying when the conversation is lost reports no `ui_change`. Listeners can alter neither the apply nor the report. The agent session ends with the socket, so `conversation_lost` fires on every disconnect after agent activity, and also when the Orchestrator is disposed. An `error` event reports a failure outside any Agent Run, such as an admission rejection, and carries the `inputId` when the failure relates to an input.
 
-`agentRunStaleTimeoutMs` (default 150000, `Infinity` disables) is a rolling silence window for each pending message and each Agent Run. Any event for it restarts the window. If the window runs out before `finished`, `conversation_lost` fires with reason `stale_run`, so the UI can stop waiting on a run that looks stale. This does not prove the server failed. Any `stale_run` settles the `result` of every open input `lost`. Late events can still arrive, are delivered, and still update the store.
+`terminal_unconfirmed` means the agent sent a terminal event for a UI-only run, but the event did not confirm the run's outcome. The Orchestrator stops that run's silence watch before it emits `terminal_unconfirmed`. Clear the pending indicator on this event without waiting for `conversation_lost` or `finished`. The tracker marks only the run named by `event.runId` as `lost` with `lostReason: 'stale_run'`. Other open runs keep waiting.
+
+`agentRunStaleTimeoutMs` sets the silence window (150000 ms by default; `Infinity` disables it). A matching `placeholder` refreshes the window for a pending input. Acceptance can start a run's window. Stream traffic can keep a queued run alive until its own activity begins. After that, the run's own progress refreshes its window. Applying a UI change locally pauses the applying run's window and those of pending inputs and queued runs waiting behind the change. The paused windows restart when the corresponding application work settles.
+
+The first window to expire clears all watches and emits `conversation_lost` with reason `stale_run`. This settles every open input's `result` as `lost`. Late events can still update the store, but they cannot change a settled `result`. Both kinds of loss leave the outcome unknown. They do not prove server failure, so do not replay the input automatically.
 
 `HttpConnector` cannot carry the agent conversation. `sendMessage` settles `not_submitted` there, with the `AgentWireUnsupportedError` message, so use `WebSocketConnector`.
 

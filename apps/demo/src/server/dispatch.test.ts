@@ -7,6 +7,7 @@ import {
 import { describe, expect, it } from 'vitest';
 
 import { dispatchFrame } from './dispatch';
+import { MAX_FRAME_BYTES, rejectOversizedFrame } from './frame-size';
 
 const chartRequest = encodeEnvelope(
   ChartRequestMessage({
@@ -37,6 +38,33 @@ const base = {
   wasHelloed: false,
   engineUnavailableReason: 'session engine unavailable',
 };
+
+describe('demo WebSocket message size', () => {
+  it('keeps the production ceiling at 1 MiB', () => {
+    expect(MAX_FRAME_BYTES).toBe(1_048_576);
+  });
+
+  it.each([
+    ['ASCII', 'abc', 3],
+    ['two-byte character', 'aé', 3],
+    ['three-byte character', 'a界', 4],
+    ['surrogate pair', 'a🙂', 5],
+    ['unpaired high surrogate', '\uD800a', 4],
+    ['unpaired low surrogate', 'a\uDC00', 4],
+    ['ArrayBuffer', new ArrayBuffer(3), 3],
+    ['Buffer view with an offset', Buffer.from('abcde').subarray(1, 4), 3],
+    ['DataView with an offset', new DataView(new ArrayBuffer(8), 2, 3), 3],
+  ] as const)(
+    'uses the inclusive byte count for %s',
+    (_label, message, bytes) => {
+      expect(rejectOversizedFrame(message, bytes + 1)).toBeUndefined();
+      expect(rejectOversizedFrame(message, bytes)).toBeUndefined();
+      expect(rejectOversizedFrame(message, bytes - 1)).toMatchObject({
+        code: 1009,
+      });
+    },
+  );
+});
 
 describe('dispatchFrame', () => {
   it('classifies a heartbeat before the hello gate', async () => {

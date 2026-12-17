@@ -231,7 +231,17 @@ describe('createRealtimeInstance sendAgentMessage', () => {
       ]);
 
       agent.emit(agentAcceptedEvent(inputId, runA, 'ui_only'));
-      agent.emit(agentFinishedEvent(runA, { reply: 'Board is up' }));
+      agent.emit(
+        agentFinishedEvent(runA, {
+          reply: 'Board is up',
+          uiSettlement: {
+            inputId,
+            application: { status: 'not_dispatched' },
+            continuation: 'safe',
+            goals: [],
+          },
+        }),
+      );
 
       expect(await outcome).toMatchObject({
         inputId,
