@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
-import { OSS_PREVIEW_STATE_STORE_WORKER } from '../infra/platform/src/PreviewStateStoreContract.ts';
 import {
   assertAlchemyVersion,
   assertWorkspaceAlchemyVersion,
@@ -16,6 +15,7 @@ import {
 } from './preview-state-isolation-receipt.ts';
 import { isolationPullNumbers } from './preview-state-manifest.ts';
 import { previewRevalidationSource } from './preview-state-revalidation.ts';
+import { OSS_PREVIEW_STATE_STORE_WORKER } from './preview-state-store-contract.ts';
 
 const repository = 'maelstrom-co/maelstrom';
 const version = '2.0.0-beta.85';

@@ -2,7 +2,7 @@ import {
   OSS_PREVIEW_STACKS,
   OSS_PREVIEW_STATE_STORE_WORKER,
   OSS_PREVIEW_STAGE_PATTERN,
-} from '../infra/platform/src/PreviewStateStoreContract.ts';
+} from './preview-state-store-contract.ts';
 
 /** Fully resolved request inspected before a state-isolation network send. */
 export interface PreviewStateHttpRequest {
