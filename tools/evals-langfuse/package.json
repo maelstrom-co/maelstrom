@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@langfuse/client": "catalog:",
+    "@maelstrom-co/evals": "workspace:*",
     "@opentelemetry/api": "catalog:"
   }
 }

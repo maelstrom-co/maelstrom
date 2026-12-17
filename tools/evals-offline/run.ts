@@ -1,13 +1,14 @@
-import type { LoadedCase } from '../../packages/evals/src/adapters/offline-case.js';
-import { validateJudgeSelection } from '../../packages/evals/src/core/judge.js';
+import type { LoadedCase } from '@maelstrom-co/evals/adapters/offline-case';
+import { validateJudgeSelection } from '@maelstrom-co/evals/core/judge';
+import type { EvalOptions } from '@maelstrom-co/evals/core/run';
 import {
   type EvaluationRun,
   runEvaluationRun,
   selectEvaluationCases,
-} from '../../packages/evals/src/core/run-orchestration.js';
-import type { EvalOptions } from '../../packages/evals/src/core/run.js';
-import type { EvaluationResult } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { validateStageJudgeSelection } from '../../packages/evals/src/core/stage-eval.js';
+} from '@maelstrom-co/evals/core/run-orchestration';
+import type { EvaluationResult } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { validateStageJudgeSelection } from '@maelstrom-co/evals/core/stage-eval';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 

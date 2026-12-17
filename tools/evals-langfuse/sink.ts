@@ -1,9 +1,9 @@
 import { LangfuseClient } from '@langfuse/client';
-
 import type {
   EvaluationResultSink,
   PublicationStatus,
-} from '../../packages/evals/src/core/publication.js';
+} from '@maelstrom-co/evals/core/publication';
+
 import {
   type LangfuseV3DatasetItem,
   mapLangfuseV3DatasetItem,

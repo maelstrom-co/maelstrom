@@ -13,9 +13,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { createOperationalCollector } from '../../packages/evals/src/core/operational-telemetry.js';
-import type { EvaluationResult } from '../../packages/evals/src/core/runtime/evaluate.js';
-import type { EvaluationJudgeResult } from '../../packages/evals/src/core/runtime/judge-result.js';
+import { createOperationalCollector } from '@maelstrom-co/evals/core/operational-telemetry';
+import type { EvaluationResult } from '@maelstrom-co/evals/core/runtime/evaluate';
+import type { EvaluationJudgeResult } from '@maelstrom-co/evals/core/runtime/judge-result';
+
 import { runLangfuseCli } from './cli.ts';
 import { type LangfuseV3Transport, startLangfuseV3Sink } from './sink.js';
 

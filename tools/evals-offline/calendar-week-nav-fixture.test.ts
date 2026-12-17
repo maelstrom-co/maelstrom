@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 
-import { calendarWeekNavDataSchema } from '../../packages/evals/src/adapters/legacy-calendar-week-nav.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+import { calendarWeekNavDataSchema } from '@maelstrom-co/evals/adapters/legacy-calendar-week-nav';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import {
   type CalendarWeekNavTurn,
   legacyCalendarWeekNav,

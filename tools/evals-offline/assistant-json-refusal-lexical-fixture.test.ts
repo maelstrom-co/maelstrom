@@ -5,9 +5,10 @@ import {
   jsonRefusalLexicalExpectationsSchema,
   jsonRefusalLexicalInputsSchema,
   jsonRefusalLexicalObservationSchema,
-} from '../../packages/evals/src/adapters/assistant-json-refusal-lexical.js';
-import { parseOfflineCase } from '../../packages/evals/src/adapters/offline-case.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/assistant-json-refusal-lexical';
+import { parseOfflineCase } from '@maelstrom-co/evals/adapters/offline-case';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import {
   assistantJsonRefusalLexical,
   scoreJsonRefusalLexical,

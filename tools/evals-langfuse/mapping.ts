@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 
 import type { LangfuseClient } from '@langfuse/client';
+import { normalizeJudgeResult } from '@maelstrom-co/evals/core/judge-result';
+import type { EvaluationPublication } from '@maelstrom-co/evals/core/publication';
+import { validateOperationalTelemetry } from '@maelstrom-co/evals/core/runtime/operational-telemetry';
 
-import { normalizeJudgeResult } from '../../packages/evals/src/core/judge-result.ts';
-import type { EvaluationPublication } from '../../packages/evals/src/core/publication.js';
-import { validateOperationalTelemetry } from '../../packages/evals/src/core/runtime/operational-telemetry.ts';
 import type { LangfuseV3Config } from './sink.js';
 
 type BatchRequest = Parameters<LangfuseClient['api']['ingestion']['batch']>[0];
