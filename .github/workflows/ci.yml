@@ -85,9 +85,10 @@ jobs:
           git show "$BASE_SHA:bun.lock" > "$base/bun.lock"
           bun scripts/audit-dependency-changes.ts "$base"
 
+      # See docs/dependency-audit-exceptions.md before changing the ignore list.
       - name: Audit dependency advisories on main
         if: github.event_name == 'push'
-        run: bun audit --audit-level=moderate
+        run: bun audit --audit-level=moderate --ignore=GHSA-rfgr-cjwv-66j6
 
       - name: Validate canonical prompt sources and versions
         if: github.event_name == 'pull_request'

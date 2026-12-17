@@ -160,8 +160,9 @@ jobs:
       - name: Assert registry metadata is complete
         run: bun scripts/assert-registry-metadata.ts
 
+      # See docs/dependency-audit-exceptions.md before changing the ignore list.
       - name: Audit dependency advisories
-        run: bun audit --audit-level=moderate
+        run: bun audit --audit-level=moderate --ignore=GHSA-rfgr-cjwv-66j6
 
       - name: Build packages
         run: bunx nx run-many -t build --projects='packages/*'

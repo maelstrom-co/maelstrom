@@ -1,7 +1,31 @@
 # Dependency audit exceptions
 
 CI and release builds audit the complete lockfile with `bun audit`.
-There are no active workspace audit exceptions.
+The daily dependency audit runs without exceptions, so it keeps reporting every
+active exception below until it is retired.
+
+## Workspace exceptions
+
+### semver range parsing
+
+The push-to-`main` audit in `ci.yml` and the release audit in `release.yml`
+pass `--ignore=GHSA-rfgr-cjwv-66j6`.
+
+| Advisory | Blocked by | Workspace assessment |
+| --- | --- | --- |
+| [semver ReDoS](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) | `nx` 24.0.2 and `verdaccio` 6 pin semver 7.8.5. `@microsoft/api-extractor` and `@rushstack/node-core-library` pin `~7.7.4`. | A hostile version range can stall parsing. These dev tools parse ranges from the workspace's own manifests and lockfile, not from untrusted input. |
+
+Fixed releases: `nx` 24.1.1 and `verdaccio` 7 allow semver 7.8.6. No
+`api-extractor` release does yet. The workspace does not force semver with
+overrides, to avoid pinning packages it does not use directly.
+
+Retire the exception when plain `bun audit` no longer reports it, then remove
+both `--ignore` flags. Tracked in [MAE-1084](https://app.clickup.com/t/123nktk32fp).
+
+Owner: Chris. Review by: 2027-01-31.
+
+## Retired exceptions
+
 
 The [deepmerge exception](https://github.com/advisories/GHSA-gcqx-w48m-w2h4) was retired after removing unused Nx/Jest scaffolding and its dependency chain.
 Any future exception needs a documented reachability assessment, an owner, and a review date.
