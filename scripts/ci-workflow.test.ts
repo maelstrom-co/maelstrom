@@ -179,7 +179,11 @@ test('pull requests audit dependencies only when they change a manifest or the l
     `\${{ github.event.pull_request.base.sha }}`,
   );
   expect(
-    steps.find((step) => step.run === 'bun audit --audit-level=moderate')?.if,
+    steps.find(
+      (step) =>
+        step.run ===
+        'bun audit --audit-level=moderate --ignore=GHSA-rfgr-cjwv-66j6',
+    )?.if,
   ).toBe(`github.event_name == 'push'`);
 
   const pattern = detect?.run?.match(/grep -Eq '([^']+)'/)?.[1];
