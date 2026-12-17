@@ -30,7 +30,7 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "typescript": "6.0.3",
-    "vite": "8.3.4",
+    "vite": "8.3.7",
     "@vitejs/plugin-react": "6.1.2",
     "@playwright/test": "1.62.1",
     "oxlint": "1.90.0",
