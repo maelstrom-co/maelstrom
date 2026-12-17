@@ -11,9 +11,10 @@ sorting.
 | `bun run check` | Runs all lint targets and the native formatter check. | Lint targets hold the cached results. |
 
 Local jj and code-index metadata are ignored because they change independently
-of source files. An explicit root lint target covers scripts, `.github`, shared
-tools, and the root Vitest configuration. It excludes tool project roots to
-avoid checking their files twice. The official plugin infers other lint targets.
+of source files. An explicit root lint target covers `.github`, shared tools,
+and the root Vitest configuration. It excludes tool project roots to avoid
+checking their files twice. The official plugin infers other lint targets,
+including the one for the `scripts` project.
 Server and worker packages extend the root lint config and restrict browser imports. The
 layer-boundary tests check both the configuration and actual linter diagnostics.
 
