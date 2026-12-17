@@ -28,7 +28,7 @@ jobs:
       && github.event.label.name == 'run-evals'
       && github.event.pull_request.state == 'open'
       && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
     environment: preview
     timeout-minutes: 180
     steps:

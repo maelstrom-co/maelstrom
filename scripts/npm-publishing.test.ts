@@ -556,9 +556,7 @@ test('forks use hosted CI without shared caching and cannot run owner operations
       };
       const external = repository !== 'maelstrom-co/maelstrom' || fork;
       for (const jobName of ['verify', 'e2e']) {
-        expect(evaluate(ci.jobs[jobName]!['runs-on']!, github)).toBe(
-          external ? 'ubuntu-latest' : 'blacksmith-4vcpu-ubuntu-2404',
-        );
+        expect(ci.jobs[jobName]!['runs-on']).toBe('ubuntu-latest');
       }
       expect(ci.jobs.main!['runs-on']).toBe('ubuntu-latest');
       expect(evaluate(ci.env!.NX_NO_CLOUD!, github)).toBe(external);
