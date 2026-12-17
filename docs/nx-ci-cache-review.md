@@ -25,8 +25,8 @@ and head SHAs through `nx-set-shas`.
 These are resolved target settings, not observed CI cache hit rates. The
 uncached checks belong to the offline and Langfuse evaluation tools.
 
-Nx Cloud is configured. Trusted CI runs use one four-CPU Blacksmith runner;
-forks use a GitHub-hosted runner with Cloud disabled. The workflow does not
+Nx Cloud is configured. All CI runs use one GitHub-hosted runner; forks run
+with Cloud disabled. The workflow does not
 start distributed Nx Cloud Workers.
 
 ## 1. Use Nx 24 task-based affected selection
@@ -108,7 +108,7 @@ hash the entire root manifest or lockfile will still invalidate broadly.
 ## 4. Trial Workers before Ultracache and dynamic task packing
 
 Ultracache records file reads only on Nx Cloud Workers. Ordinary CI machines
-can consume recordings but cannot create them. The current Blacksmith-only
+can consume recordings but cannot create them. The current single-runner
 workflow needs a Worker trial to assess this feature. All Cloud plans include
 it, and declared outputs still control which artifacts are restored.
 [Ultracache](https://nx.dev/docs/features/ci-features/remote-cache)
@@ -120,7 +120,7 @@ The default behavior allows fallback to declared inputs.
 [Version behavior](https://nx.dev/docs/kb/ultracache-nx-versions)
 
 Dynamic task packing also needs distributed Workers. Compare actual duration
-and cost with Blacksmith before changing the runner strategy. Preserve tasks'
+and cost with the GitHub-hosted runner before changing the runner strategy. Preserve tasks'
 shared-port and output-directory concurrency restrictions.
 [Distributed execution](https://nx.dev/docs/features/ci-features/distribute-task-execution)
 
