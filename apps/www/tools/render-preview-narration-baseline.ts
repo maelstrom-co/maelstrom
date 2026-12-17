@@ -1,6 +1,6 @@
 import { appendFileSync } from 'node:fs';
 
-import { readPreviewBlogChanges } from '../../../scripts/preview-lifecycle';
+import { readPreviewBlogChanges } from '@maelstrom-co/scripts/preview-lifecycle';
 import {
   baselineCandidatePaths,
   buildNarrationBaseline,

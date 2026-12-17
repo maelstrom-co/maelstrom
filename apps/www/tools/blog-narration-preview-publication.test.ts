@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { isPreviewComparisonCurrent } from '../../../scripts/preview-lifecycle';
+import { isPreviewComparisonCurrent } from '@maelstrom-co/scripts/preview-lifecycle';
 import {
   fixtureSpeech,
   memoryStore,

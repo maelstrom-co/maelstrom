@@ -2,7 +2,7 @@ import {
   isPreviewComparisonCurrent,
   readApprovedWebsitePreview,
   readPreviewBlogChanges,
-} from '../../../scripts/preview-lifecycle.ts';
+} from '@maelstrom-co/scripts/preview-lifecycle';
 import { previewNarrationBase } from '../src/lib/blog-narration-preview';
 import { publishPreviewNarration } from './blog-narration-preview-publication';
 import { compareNarrationBaseline } from './preview-narration-baseline';
