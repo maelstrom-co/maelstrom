@@ -9,6 +9,7 @@
     "import",
     "nextjs"
   ],
+  "jsPlugins": ["@nx/oxlint/boundaries-plugin"],
   "categories": {
     "correctness": "off"
   },
@@ -246,6 +247,30 @@
             "name": "@tanstack/ai",
             "importNames": ["chat"],
             "message": "Import chat only in the agent run seam (packages/engine/src/lib/agent-session/agent-run-chat.ts, behind runAgent in agent-run.ts) or the two planner LLM call files. See packages/engine/src/lib/agent-session/chat-import-boundary.test.ts."
+          }
+        ]
+      }
+    ],
+    "@nx/enforce-module-boundaries": [
+      "error",
+      {
+        "checkDynamicDependenciesExceptions": ["@maelstrom-co/**"],
+        "depConstraints": [
+          {
+            "sourceTag": "type:app",
+            "onlyDependOnLibsWithTags": ["type:package", "type:tool"]
+          },
+          {
+            "sourceTag": "type:package",
+            "onlyDependOnLibsWithTags": ["type:package"]
+          },
+          {
+            "sourceTag": "type:tool",
+            "onlyDependOnLibsWithTags": ["type:package", "type:tool"]
+          },
+          {
+            "sourceTag": "type:root",
+            "onlyDependOnLibsWithTags": ["type:package", "type:tool"]
           }
         ]
       }
