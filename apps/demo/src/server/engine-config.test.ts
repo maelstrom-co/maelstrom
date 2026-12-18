@@ -24,6 +24,7 @@ import { validateLivePlan } from '../talking-points/live-plan';
 import {
   createDemoAgentConfig,
   createJevPlaygroundEngine,
+  createKeepLayoutPlaygroundEngine,
   createPlaygroundEngine,
 } from './engine-config';
 import { createDemoOpenaiChat } from './engine-model';
@@ -88,6 +89,12 @@ describe('playground engines and the agent slot', () => {
         typesafe,
         ...(agentOption ? { agent: agentOption } : {}),
       }),
+    createKeepLayoutPlaygroundEngine: (agentOption?: AgentConfig) =>
+      createKeepLayoutPlaygroundEngine({
+        adapter,
+        typesafe,
+        ...(agentOption ? { agent: agentOption } : {}),
+      }),
   };
 
   for (const [name, build] of Object.entries(builders)) {
@@ -122,5 +129,15 @@ describe('playground engines and the agent slot', () => {
 
     expect(plannerMocks.llmPlanner).toHaveBeenCalledTimes(1);
     expect(plannerMocks.clarifyingLlmPlanner).not.toHaveBeenCalled();
+  });
+
+  it('createKeepLayoutPlaygroundEngine hands off to the skipReply-aware planner with engine retry off', () => {
+    builders.createKeepLayoutPlaygroundEngine();
+
+    expect(plannerMocks.clarifyingLlmPlanner).toHaveBeenCalledTimes(1);
+    expect(plannerMocks.llmPlanner).not.toHaveBeenCalled();
+    const config = createEngineMock.mock.calls[0]?.[0];
+    expect(config?.retry).toBe(false);
+    expect(typeof config?.planner).toBe('function');
   });
 });
