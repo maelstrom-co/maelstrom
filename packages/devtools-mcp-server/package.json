@@ -43,7 +43,7 @@
   "dependencies": {
     "@maelstrom-co/devtools-protocol": "0.3.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "ws": "8.22.0",
+    "ws": "8.23.0",
     "zod": "catalog:"
   },
   "devDependencies": {
