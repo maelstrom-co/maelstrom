@@ -552,6 +552,8 @@ describe('the grader caller label', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'grader/provider_http',
+      source: 'grader',
+      code: 'provider_http',
     });
     expect(failing.recorded[0]).toMatchObject({
       stage: 'grader',
@@ -710,6 +712,8 @@ describe('createTypeSafeClient', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevLayout/provider_timeout',
+      source: 'jevLayout',
+      code: 'provider_timeout',
     });
     expect(
       entries.some(
@@ -771,6 +775,8 @@ describe('createTypeSafeClient', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: `jevActions/${code}`,
+      source: 'jevActions',
+      code: code,
     });
     expect(recorded[0]?.outcome).toBe(code);
     expect(recorded[0]?.answers).toBe(undefined);
@@ -793,6 +799,8 @@ describe('createTypeSafeClient', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevLayout/option_cap',
+      source: 'jevLayout',
+      code: 'option_cap',
     });
     expect(calls).toHaveLength(0);
   });
@@ -925,6 +933,8 @@ describe('TypeSafe invalid reply reasons', () => {
       expect(isErr(result) && result.error).toEqual({
         _tag: 'Deferred',
         reason: 'jevActions/provider_invalid_reply',
+        source: 'jevActions',
+        code: 'provider_invalid_reply',
       });
       expect(
         entries.find((entry) => entry.msg === 'jev.provider_failure')?.data,
@@ -975,6 +985,8 @@ describe('the TypeSafe key never leaks', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevSelect/provider_http',
+      source: 'jevSelect',
+      code: 'provider_http',
     });
     const captured = JSON.stringify({ result, entries, events, recorded });
     expect(captured).not.toContain(KEY);
