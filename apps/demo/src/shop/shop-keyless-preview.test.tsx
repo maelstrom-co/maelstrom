@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { voiceProviderStore } from '../lib/voice-provider';
@@ -22,45 +22,36 @@ function renderPreview() {
   );
 }
 
-function optionLabels(picker: HTMLElement): (string | null)[] {
-  return Array.from(
-    picker.querySelectorAll('option'),
-    (option) => option.textContent,
-  );
-}
-
-describe('ShopKeylessPreview voice picker', () => {
-  it('offers only GPT-Live and OpenAI Realtime', () => {
-    const { getByRole } = renderPreview();
-    const picker = getByRole('combobox', {
-      name: 'Voice provider',
-    });
-    expect(optionLabels(picker)).toEqual(['GPT-Live', 'OpenAI Realtime']);
+describe('ShopKeylessPreview voice menu', () => {
+  it('keeps GPT-Live selected and offers conversation plus standalone speech', () => {
+    renderPreview();
+    const voice = screen.getByText('Voice');
+    expect(voice.parentElement?.textContent).toContain('GPT-Live');
+    fireEvent.click(voice);
+    expect(screen.getByRole('button', { name: 'GPT-Live' })).toBeTruthy();
     expect(
-      getByRole('option', { name: 'GPT-Live', selected: true }),
+      screen.getByRole('button', { name: 'OpenAI Realtime' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'ElevenLabs Agents' }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: /elevenlabs text-to-speech/i }),
     ).toBeTruthy();
   });
 
   it('stores the chosen provider for the session the key starts', () => {
-    const { getByRole } = renderPreview();
-    fireEvent.change(getByRole('combobox', { name: 'Voice provider' }), {
-      target: { value: 'realtime' },
-    });
+    renderPreview();
+    fireEvent.click(screen.getByText('Voice'));
+    fireEvent.click(screen.getByRole('button', { name: 'OpenAI Realtime' }));
     expect(voiceProviderStore.state.provider).toBe('realtime');
-    expect(
-      getByRole('option', { name: 'OpenAI Realtime', selected: true }),
-    ).toBeTruthy();
   });
 
   it('shows GPT-Live when the stored choice is LiveKit', () => {
     voiceProviderStore.setState(() => ({ provider: 'livekit' }));
-    const { getByRole } = renderPreview();
-    const picker = getByRole('combobox', {
-      name: 'Voice provider',
-    });
-    expect(optionLabels(picker)).toEqual(['GPT-Live', 'OpenAI Realtime']);
-    expect(
-      getByRole('option', { name: 'GPT-Live', selected: true }),
-    ).toBeTruthy();
+    renderPreview();
+    expect(screen.getByText('Voice').parentElement?.textContent).toContain(
+      'GPT-Live',
+    );
   });
 });

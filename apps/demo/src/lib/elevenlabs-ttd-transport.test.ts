@@ -39,9 +39,7 @@ class FakeSocket {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 const completeSetup = () => ({
-  openAIApiKey: 'openai-planning-key',
   apiKey: 'visitor-secret',
-  agentId: 'private-agent',
   voiceId: 'v',
 });
 
@@ -63,7 +61,7 @@ afterEach(() => {
 describe('ElevenLabs TTD transport', () => {
   it('fails closed without complete setup and creates no socket', async () => {
     const transport = createElevenLabsTTDTransport({
-      getSetup: () => ({ ...completeSetup(), agentId: null }),
+      getSetup: () => ({ ...completeSetup(), apiKey: null }),
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
     await expect(
@@ -103,19 +101,44 @@ describe('ElevenLabs TTD transport', () => {
   });
 
   it.each([
-    ['hosted build', '1', 'localhost'],
-    ['non-loopback origin', '0', 'demo.example.com'],
-  ])('does not open a TTD socket for %s', async (_reason, hosted, hostname) => {
-    vi.stubEnv('VITE_HOSTED', hosted);
-    vi.stubGlobal('window', { location: { hostname, protocol: 'https:' } });
+    ['insecure non-loopback origin', '0', 'demo.example.com', 'http:'],
+    ['insecure loopback production build', '0', 'localhost', 'http:'],
+  ])(
+    'does not open a TTD socket for %s',
+    async (_reason, hosted, hostname, protocol) => {
+      vi.stubEnv('VITE_HOSTED', hosted);
+      vi.stubEnv('DEV', false);
+      vi.stubGlobal('window', { location: { hostname, protocol } });
+      const transport = createElevenLabsTTDTransport({
+        getSetup: completeSetup,
+        socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
+      });
+      await expect(
+        transport(
+          { text: 'hello', model: 'eleven_v4', voiceId: 'v' },
+          () => {},
+        ),
+      ).rejects.toMatchObject({ category: 'setup' });
+      expect(FakeSocket.instances).toHaveLength(0);
+    },
+  );
+
+  it('allows direct speech on an HTTPS hosted preview with only the key and voice ID', async () => {
+    vi.stubEnv('VITE_HOSTED', '1');
+    vi.stubGlobal('window', {
+      location: { hostname: 'preview.example.test', protocol: 'https:' },
+    });
     const transport = createElevenLabsTTDTransport({
       getSetup: completeSetup,
       socketFactory: (url) => new FakeSocket(url) as unknown as WebSocket,
     });
-    await expect(
-      transport({ text: 'hello', model: 'eleven_v4', voiceId: 'v' }, () => {}),
-    ).rejects.toMatchObject({ category: 'setup' });
-    expect(FakeSocket.instances).toHaveLength(0);
+    const request = transport(
+      { text: 'preview speech', model: 'eleven_v4', voiceId: 'v' },
+      () => {},
+    );
+    expect(FakeSocket.instances).toHaveLength(1);
+    FakeSocket.instances[0]!.close();
+    await expect(request).rejects.toMatchObject({ category: 'transport' });
   });
 
   it('uses the exact selected model, authenticates first, then sends complete input and close before completion', async () => {

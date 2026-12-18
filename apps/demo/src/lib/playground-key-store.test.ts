@@ -6,6 +6,7 @@ import {
   clearPlaygroundKey,
   setElevenLabsAgentId,
   setElevenLabsVoiceId,
+  setElevenLabsConversationSetup,
   playgroundKeyStore,
   setElevenLabsApiKey,
   setPlaygroundKey,
@@ -45,8 +46,8 @@ describe('playgroundKeyStore', () => {
     setElevenLabsApiKey('elevenlabs-key');
 
     expect(playgroundKeyStore.state.apiKey).toBe('openai-key');
-    setElevenLabsAgentId('agent-id');
     setElevenLabsVoiceId('voice-id');
+    setElevenLabsAgentId('agent-id');
 
     expect(playgroundKeyStore.state.elevenLabsApiKey).toBe('elevenlabs-key');
     expect(playgroundKeyStore.state.elevenLabsAgentId).toBe('agent-id');
@@ -57,16 +58,39 @@ describe('playgroundKeyStore', () => {
   it('preserves store identity when a visitor saves unchanged setup', () => {
     setPlaygroundKey('openai-key');
     setElevenLabsApiKey('elevenlabs-key');
-    setElevenLabsAgentId('agent-id');
     setElevenLabsVoiceId('voice-id');
+    setElevenLabsAgentId('agent-id');
     const savedSetup = playgroundKeyStore.state;
 
     setPlaygroundKey('openai-key');
     setElevenLabsApiKey('elevenlabs-key');
-    setElevenLabsAgentId('agent-id');
     setElevenLabsVoiceId('voice-id');
+    setElevenLabsAgentId('agent-id');
 
     expect(playgroundKeyStore.state).toBe(savedSetup);
+  });
+
+  it('publishes a verified conversation setup atomically and invalidates it on replacement', () => {
+    const receipt = {};
+    setElevenLabsConversationSetup({
+      openAIApiKey: 'openai-key',
+      apiKey: 'elevenlabs-key',
+      voiceId: 'voice-id',
+      agentId: 'agent-id',
+      receipt,
+    });
+    expect(playgroundKeyStore.state).toMatchObject({
+      apiKey: 'openai-key',
+      elevenLabsApiKey: 'elevenlabs-key',
+      elevenLabsVoiceId: 'voice-id',
+      elevenLabsAgentId: 'agent-id',
+      elevenLabsSetupReceipt: receipt,
+    });
+
+    setElevenLabsVoiceId('replacement-voice');
+    expect(playgroundKeyStore.state.elevenLabsAgentId).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsSetupReceipt).toBeNull();
+    expect(localStorage.length).toBe(0);
   });
 
   it('clearing one provider key leaves the other provider key unchanged', () => {

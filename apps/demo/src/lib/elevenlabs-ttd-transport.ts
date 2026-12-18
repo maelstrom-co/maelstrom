@@ -1,6 +1,6 @@
 import type { SpeechTransport } from '@maelstrom-co/speech-elevenlabs';
 
-import { isElevenLabsLocalTestingAvailable } from './elevenlabs-local-testing';
+import { isElevenLabsOriginAvailable } from './elevenlabs-origin-availability';
 
 export const TTD_ENDPOINT = (model: 'eleven_v4' | 'eleven_v4_turbo') =>
   `wss://api.elevenlabs.io/v1/text-to-dialogue/stream-input?model_id=${model}&output_format=pcm_24000`;
@@ -9,9 +9,7 @@ interface TTDTransportOptions {
   readonly socketFactory?: (url: string) => WebSocket;
   readonly getSetup?: () =>
     | {
-        readonly openAIApiKey: string | null;
         readonly apiKey: string | null;
-        readonly agentId: string | null;
         readonly voiceId: string | null;
       }
     | undefined;
@@ -125,23 +123,18 @@ function parseServerMessage(data: unknown): TTDServerMessage {
   return message;
 }
 
-/** Creates the fixed-origin TTD transport for explicitly initiated local testing. */
+/** Creates the fixed-origin TTD transport for explicitly initiated speech generation. */
 export function createElevenLabsTTDTransport(
   options: TTDTransportOptions = {},
 ): SpeechTransport {
   return (request, emit) =>
     new Promise<void>((resolve, reject) => {
-      if (!isElevenLabsLocalTestingAvailable() || request.signal?.aborted) {
+      if (!isElevenLabsOriginAvailable() || request.signal?.aborted) {
         reject(new SpeechFailure('setup', false));
         return;
       }
       const setup = options.getSetup?.();
-      if (
-        !setup?.openAIApiKey ||
-        !setup.apiKey ||
-        !setup.agentId ||
-        !setup.voiceId
-      ) {
+      if (!setup?.apiKey || !setup.voiceId) {
         reject(new SpeechFailure('setup', false));
         return;
       }

@@ -5,6 +5,7 @@ export type TasklaneVoiceProvider = Exclude<DemoVoiceProvider, 'livekit'>;
 export const TASKLANE_VOICE_PROVIDERS: readonly TasklaneVoiceProvider[] = [
   'live',
   'realtime',
+  'elevenlabs',
 ];
 
 // Tasklane does not offer the LiveKit cascade, so a LiveKit choice made on

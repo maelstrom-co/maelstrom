@@ -18,8 +18,6 @@ interface KeylessDemoProps {
   readonly onSpeechSetupSaved?: () => void;
   readonly cleanupMessage?: string;
   readonly setCleanupMessage?: (message: string) => void;
-  readonly setupReceiptRef?: { current: object | null };
-  readonly setupGenerationRef?: { current: number };
 }
 
 export function KeylessDemo({
@@ -30,8 +28,6 @@ export function KeylessDemo({
   onSpeechSetupSaved,
   cleanupMessage,
   setCleanupMessage,
-  setupReceiptRef,
-  setupGenerationRef,
 }: KeylessDemoProps) {
   const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const [mounted, setMounted] = useState(false);
@@ -67,8 +63,6 @@ export function KeylessDemo({
             onSpeechSetupSaved={onSpeechSetupSaved}
             cleanupMessage={cleanupMessage}
             setCleanupMessage={setCleanupMessage}
-            setupReceiptRef={setupReceiptRef}
-            setupGenerationRef={setupGenerationRef}
           />
         </KeylessVoiceProviderSelect>
         <button

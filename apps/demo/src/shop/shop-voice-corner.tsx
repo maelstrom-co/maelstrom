@@ -3,6 +3,7 @@ import type { MouseEvent, ReactNode } from 'react';
 
 import { EnablePlaybackButton } from '../components/enable-playback-button';
 import { TurnModeToggle } from '../components/turn-mode-toggle';
+import { canStartDemoConversation } from '../lib/speech-admission';
 import { prepareBrowserOpenAIVoice } from '../lib/voice-adapter';
 import { isVoiceConnected } from '../lib/voice-session-state';
 import { shopM } from './maelstrom';
@@ -54,6 +55,14 @@ export function ShopVoiceCorner({
   // blocks the click when no key is on hand, and otherwise unlocks browser
   // audio inside the same user gesture before the orb connects.
   const handleOrbClickCapture = (event: MouseEvent) => {
+    if (
+      (state === 'idle' || state === 'error') &&
+      !canStartDemoConversation()
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (needsKey) {
       event.preventDefault();
       event.stopPropagation();

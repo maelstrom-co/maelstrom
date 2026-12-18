@@ -96,7 +96,11 @@ describe('Tasklane instance', () => {
   it('offers GPT-Live and OpenAI Realtime through the shared demo voice wiring', () => {
     const [options] = state.realtimeOptions;
     expect(options?.providers).toBe(TASKLANE_VOICE_PROVIDERS);
-    expect(TASKLANE_VOICE_PROVIDERS).toEqual(['live', 'realtime']);
+    expect(TASKLANE_VOICE_PROVIDERS).toEqual([
+      'live',
+      'realtime',
+      'elevenlabs',
+    ]);
     expect(options).not.toHaveProperty('onSession');
     expect(options).not.toHaveProperty('greeting');
     expect(options).not.toHaveProperty('generatedOpening');

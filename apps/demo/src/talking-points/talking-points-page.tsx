@@ -3,6 +3,7 @@ import { RealtimeVoiceError } from '@maelstrom-co/realtime';
 import { useStore } from '@tanstack/react-store';
 import {
   type Dispatch,
+  type ReactNode,
   type RefObject,
   type SetStateAction,
   useCallback,
@@ -14,7 +15,12 @@ import {
 } from 'react';
 
 import { KeyDrawer } from '../components/key-drawer';
+import { StandaloneSpeech } from '../components/standalone-speech';
 import { TurnModeToggle } from '../components/turn-mode-toggle';
+import {
+  KeylessVoiceProviderSelect,
+  VoiceProviderSelect,
+} from '../components/voice-provider-select';
 import { createDemoConnector } from '../lib/connector';
 import { usesBrowserKey } from '../lib/hosted-mode';
 import {
@@ -30,7 +36,12 @@ import {
   playgroundKeyStore,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
+import {
+  canStartDemoConversation,
+  speechAdmissionStore,
+} from '../lib/speech-admission';
 import { prepareBrowserOpenAIVoice } from '../lib/voice-adapter';
+import { availableVoiceProviders } from '../lib/voice-provider';
 import { createLiveTake, type LiveTake } from './live-take';
 import {
   createPreparationRuntime,
@@ -43,6 +54,8 @@ import { createOutlineStore, type OutlineStore } from './outline.store';
 import { preparationChartHeight } from './preparation-layout';
 
 import './talking-points.css';
+
+async function disconnectNoConversation() {}
 
 type Boundary = PreparationRuntime & {
   sessionId: SessionId;
@@ -57,6 +70,7 @@ export function TalkingPointsPage() {
   const [store, setStore] = useState<OutlineStore | null>(null);
   const [boundary, setBoundary] = useState<Boundary | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [recovery, setRecovery] = useState<readonly UnsentInstruction[]>([]);
@@ -214,7 +228,23 @@ export function TalkingPointsPage() {
             </m.Provider>
           ) : (
             <>
-              <TalkingPointsHeader onRequireKey={() => setDrawerOpen(true)} />
+              <TalkingPointsHeader onRequireKey={() => setDrawerOpen(true)}>
+                <KeylessVoiceProviderSelect
+                  options={availableVoiceProviders().filter(
+                    (provider) => provider !== 'livekit',
+                  )}
+                  compactMenu
+                  onSetupRequired={() =>
+                    setConversationSetupRequest((request) => request + 1)
+                  }
+                >
+                  <StandaloneSpeech
+                    embedded
+                    disconnectConversation={disconnectNoConversation}
+                    requestConversationSetup={conversationSetupRequest}
+                  />
+                </KeylessVoiceProviderSelect>
+              </TalkingPointsHeader>
               <main className="talking-points-preview">
                 <h2>Prepare your next talk</h2>
                 <PreparationInstructions />
@@ -263,8 +293,10 @@ export function TalkingPointsPage() {
 
 function TalkingPointsHeader({
   onRequireKey,
+  children,
 }: {
   readonly onRequireKey: () => void;
+  readonly children?: ReactNode;
 }) {
   return (
     <header className="talking-points-header">
@@ -281,6 +313,7 @@ function TalkingPointsHeader({
         </a>
       </div>
       <div className="talking-points-controls">
+        {children}
         {usesBrowserKey() && (
           <button
             className="btn btn-ghost"
@@ -353,6 +386,10 @@ function PreparationWorkspace({
   readonly onCancelStart: () => void;
 }) {
   const { m, owner } = runtime;
+  const speechReserved = useStore(
+    speechAdmissionStore,
+    (admission) => admission.owner !== null,
+  );
   m.usePreparationProjection();
   const { connectionStatus } = m.useMaelstrom();
   const intake = m.usePreparationIntake();
@@ -363,6 +400,7 @@ function PreparationWorkspace({
     store.getSnapshot,
   );
   const [receipt, setReceipt] = useState('');
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const revision = useRef(0);
   useEffect(() => {
     if (voice.state !== 'error') return;
@@ -441,9 +479,14 @@ function PreparationWorkspace({
             className="btn btn-primary"
             type="button"
             disabled={
-              sealing || !topics.length || connectionStatus !== 'connected'
+              sealing ||
+              !topics.length ||
+              connectionStatus !== 'connected' ||
+              speechReserved ||
+              !canStartDemoConversation()
             }
             onClick={() => {
+              if (!canStartDemoConversation()) return;
               onSeal();
               setReceipt(
                 'Starting: waiting for accepted preparation to settle…',
@@ -491,8 +534,32 @@ function PreparationWorkspace({
       {!sealing && (
         <footer className="talking-points-dock">
           <div className="talking-points-voice">
+            <VoiceProviderSelect
+              useVoice={m.useVoice}
+              options={availableVoiceProviders().filter(
+                (provider) => provider !== 'livekit',
+              )}
+              compactMenu
+              onSetupRequired={() =>
+                setConversationSetupRequest((request) => request + 1)
+              }
+            >
+              <StandaloneSpeech
+                embedded
+                disconnectConversation={voice.disconnect}
+                requestConversationSetup={conversationSetupRequest}
+              />
+            </VoiceProviderSelect>
             <div
-              onClickCapture={() => {
+              onClickCapture={(event) => {
+                if (
+                  (voice.state === 'idle' || voice.state === 'error') &&
+                  !canStartDemoConversation()
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  return;
+                }
                 if (voice.state === 'idle' || voice.state === 'error')
                   prepareBrowserOpenAIVoice(voice.provider);
               }}

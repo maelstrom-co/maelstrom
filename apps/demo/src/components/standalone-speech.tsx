@@ -11,19 +11,21 @@ import { useStore } from '@tanstack/react-store';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { isElevenLabsLocalTestingAvailable } from '../lib/elevenlabs-local-testing';
+import { isElevenLabsOriginAvailable } from '../lib/elevenlabs-origin-availability';
 import {
   createElevenLabsTTDTransport,
   SpeechFailure,
 } from '../lib/elevenlabs-ttd-transport';
 import { createPCMPlayback, type PCMPlayback } from '../lib/pcm-playback';
 import {
+  beginElevenLabsConversationSetup,
   clearElevenLabsAgentId,
   clearElevenLabsApiKey,
+  isCurrentElevenLabsConversationSetup,
   playgroundKeyStore,
-  setElevenLabsAgentId,
   setElevenLabsApiKey,
   setElevenLabsVoiceId,
+  setElevenLabsConversationSetup,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
 import {
@@ -32,7 +34,6 @@ import {
   speechAdmissionStore,
   type SpeechAdmissionOwner,
 } from '../lib/speech-admission';
-import { selectVoiceProvider } from '../lib/voice-provider';
 import { KeyDrawer } from './key-drawer';
 
 interface ElevenLabsSetup {
@@ -51,18 +52,23 @@ function sameSetup(left: ElevenLabsSetup, right: ElevenLabsSetup): boolean {
   );
 }
 
+function sameSpeechSetup(
+  left: ElevenLabsSetup,
+  right: ElevenLabsSetup,
+): boolean {
+  return left.apiKey === right.apiKey && left.voiceId === right.voiceId;
+}
+
 interface StandaloneSpeechProps {
   readonly disconnectConversation: () => Promise<void>;
   readonly testTransport?: SpeechTransport;
   readonly onOpenAIApiKeySave?: (apiKey: string) => void;
-  readonly onConversationSetupSaved?: () => void;
   readonly createAudioContext?: () => AudioContext;
   readonly embedded?: boolean;
+  readonly speechOnly?: boolean;
   readonly requestConversationSetup?: number;
   readonly requestSpeechPanel?: boolean;
   readonly onSpeechSetupSaved?: () => void;
-  readonly setupReceiptRef?: { current: object | null };
-  readonly setupGenerationRef?: { current: number };
   readonly onSpeechPanelRequestHandled?: () => void;
   readonly onSpeechPanelClosed?: () => void;
   readonly cleanupMessage?: string;
@@ -74,14 +80,12 @@ export function StandaloneSpeech({
   disconnectConversation,
   testTransport,
   onOpenAIApiKeySave,
-  onConversationSetupSaved,
   createAudioContext = () => new AudioContext(),
   embedded = false,
+  speechOnly = false,
   requestConversationSetup = 0,
   requestSpeechPanel = false,
   onSpeechSetupSaved,
-  setupReceiptRef,
-  setupGenerationRef,
   onSpeechPanelRequestHandled,
   onSpeechPanelClosed,
   cleanupMessage: sharedCleanupMessage,
@@ -101,12 +105,12 @@ export function StandaloneSpeech({
     (state) => state.elevenLabsVoiceId,
   );
   const setup: ElevenLabsSetup = { openAIApiKey, apiKey, agentId, voiceId };
-  const [localTestingAvailable, setLocalTestingAvailable] = useState(false);
+  const [originAvailable, setOriginAvailable] = useState(false);
   const [selected, setSelected] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [drawerPurpose, setDrawerPurpose] = useState<
-    'select' | 'manage' | 'tts'
-  >('select');
+  const [drawerPurpose, setDrawerPurpose] = useState<'select' | 'speech'>(
+    'select',
+  );
   const [text, setText] = useState('');
   const [model, setModel] = useState<'eleven_v4' | 'eleven_v4_turbo'>(
     'eleven_v4',
@@ -118,12 +122,13 @@ export function StandaloneSpeech({
   const [localCleanupMessage, setLocalCleanupMessage] = useState('');
   const cleanupMessage = sharedCleanupMessage ?? localCleanupMessage;
   const setCleanupMessage = setSharedCleanupMessage ?? setLocalCleanupMessage;
-  const localCleanupReceiptRef = useRef<object | null>(null);
-  const cleanupReceiptRef = setupReceiptRef ?? localCleanupReceiptRef;
-  const localSetupGenerationRef = useRef(0);
-  const activeSetupGenerationRef =
-    setupGenerationRef ?? localSetupGenerationRef;
+  const localCleanupReceiptRef = useRef<object | null>(
+    playgroundKeyStore.state.elevenLabsSetupReceipt,
+  );
+  const cleanupReceiptRef = localCleanupReceiptRef;
+  const activeSetupGenerationRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const cleanupControllerRef = useRef<AbortController | null>(null);
   const playbackRef = useRef<PCMPlayback | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const generationRef = useRef(0);
@@ -164,7 +169,7 @@ export function StandaloneSpeech({
   const cleanupAgent = async () => {
     const receipt = cleanupReceiptRef.current;
     if (
-      !isElevenLabsLocalTestingAvailable() ||
+      !isElevenLabsOriginAvailable() ||
       !apiKey ||
       !agentId ||
       !receipt ||
@@ -176,8 +181,11 @@ export function StandaloneSpeech({
     cleanupReservationRef.current = cleanupOwner;
     reservationRef.current = cleanupOwner;
     const cleanupController = new AbortController();
+    cleanupControllerRef.current = cleanupController;
     let cleanupTimeout: ReturnType<typeof setTimeout> | undefined;
     activeSetupGenerationRef.current += 1;
+    const cleanupGeneration = activeSetupGenerationRef.current;
+    const cleanupOperationGeneration = beginElevenLabsConversationSetup();
     const operationAgentId = agentId;
     const operationApiKey = apiKey;
     const operationVoiceId = voiceId;
@@ -186,6 +194,18 @@ export function StandaloneSpeech({
     stop();
     try {
       await disconnectConversation();
+      const afterDisconnect = playgroundKeyStore.state;
+      if (
+        cleanupGeneration !== activeSetupGenerationRef.current ||
+        !isCurrentElevenLabsConversationSetup(cleanupOperationGeneration) ||
+        afterDisconnect.elevenLabsApiKey !== operationApiKey ||
+        afterDisconnect.elevenLabsAgentId !== operationAgentId ||
+        afterDisconnect.elevenLabsVoiceId !== operationVoiceId ||
+        cleanupReceiptRef.current !== receipt
+      )
+        throw new Error('Setup changed; agent deletion was not attempted.');
+      if (cleanupController.signal.aborted)
+        throw new Error('Cleanup was cancelled before deletion.');
       cleanupTimeout = setTimeout(() => cleanupController.abort(), 30_000);
       await cleanupElevenLabsAgent({
         apiKey,
@@ -220,6 +240,7 @@ export function StandaloneSpeech({
       );
     } finally {
       if (cleanupTimeout !== undefined) clearTimeout(cleanupTimeout);
+      cleanupControllerRef.current = null;
       cleanupReservationRef.current = null;
       releaseOwner(cleanupOwner);
       setCleanupPending(false);
@@ -227,11 +248,13 @@ export function StandaloneSpeech({
   };
 
   const speak = async () => {
-    if (!isElevenLabsLocalTestingAvailable()) {
-      setStatus('ElevenLabs is available only for local testing.');
+    if (!isElevenLabsOriginAvailable()) {
+      setStatus(
+        'ElevenLabs requires HTTPS, or local development over loopback HTTP.',
+      );
       return;
     }
-    if (!openAIApiKey || !apiKey || !agentId || !voiceId || !text.trim()) {
+    if (!apiKey || !voiceId || !text.trim()) {
       return;
     }
     const owner = reserveSpeechAdmission();
@@ -287,19 +310,16 @@ export function StandaloneSpeech({
         createElevenLabsTTDTransport({
           getSetup: () => {
             const current = playgroundKeyStore.state;
-            const currentSetup: ElevenLabsSetup = {
-              openAIApiKey: current.apiKey,
+            const currentSetup = {
               apiKey: current.elevenLabsApiKey,
-              agentId: current.elevenLabsAgentId,
               voiceId: current.elevenLabsVoiceId,
             };
-            return sameSetup(requestSetup, currentSetup)
-              ? {
-                  openAIApiKey: currentSetup.openAIApiKey,
-                  apiKey: currentSetup.apiKey,
-                  agentId: currentSetup.agentId,
-                  voiceId: currentSetup.voiceId,
-                }
+            return sameSpeechSetup(requestSetup, {
+              ...currentSetup,
+              openAIApiKey: current.apiKey,
+              agentId: current.elevenLabsAgentId,
+            })
+              ? currentSetup
               : undefined;
           },
         });
@@ -387,7 +407,7 @@ export function StandaloneSpeech({
           );
         } else if (failure?.category === 'setup') {
           setStatus(
-            'Local testing or setup is unavailable. Check the local testing address and configuration before retrying.',
+            'Secure origin or ElevenLabs setup is unavailable. Check the page address and configuration before retrying.',
           );
         } else {
           setStatus(
@@ -401,10 +421,16 @@ export function StandaloneSpeech({
 
   const stopRef = useRef(stop);
   stopRef.current = stop;
-  useEffect(() => () => stopRef.current(), []);
+  useEffect(
+    () => () => {
+      stopRef.current();
+      cleanupControllerRef.current?.abort();
+    },
+    [],
+  );
 
   useEffect(() => {
-    setLocalTestingAvailable(isElevenLabsLocalTestingAvailable());
+    setOriginAvailable(isElevenLabsOriginAvailable());
   }, []);
 
   useEffect(() => {
@@ -428,7 +454,13 @@ export function StandaloneSpeech({
       previous.voiceId !== voiceId
     ) {
       stopRef.current();
-      if (previous.apiKey !== apiKey) {
+      if (
+        previous.agentId &&
+        (previous.apiKey !== apiKey ||
+          previous.agentId !== agentId ||
+          previous.voiceId !== voiceId ||
+          previous.openAIApiKey !== openAIApiKey)
+      ) {
         void disconnectConversation().catch(() => {
           setShutdownError(
             'Voice shutdown failed. Try ending voice again before continuing.',
@@ -437,14 +469,14 @@ export function StandaloneSpeech({
       }
       storedKeyRef.current = { openAIApiKey, apiKey, agentId, voiceId };
     }
-    if (!openAIApiKey || !apiKey || !agentId || !voiceId) {
+    if (!apiKey || !voiceId) {
       setSelected(false);
     }
   }, [openAIApiKey, apiKey, agentId, voiceId, disconnectConversation]);
 
   const choose = () => {
-    if (!openAIApiKey || !apiKey || !agentId || !voiceId) {
-      setDrawerPurpose('tts');
+    if (!apiKey || !voiceId) {
+      setDrawerPurpose('speech');
       setDrawerOpen(true);
       return;
     }
@@ -456,17 +488,17 @@ export function StandaloneSpeech({
       className={embedded ? 'space-y-2' : 'relative'}
       aria-label="Standalone speech synthesis"
     >
-      {embedded && (
+      {embedded && !speechOnly && (
         <div className="space-y-1 border-t border-line pt-3">
           <p className="px-2 text-xs text-ink-3">ElevenLabs</p>
           <p className="px-2 text-xs text-ink-2">
-            {localTestingAvailable
+            {originAvailable
               ? openAIApiKey && apiKey && agentId && voiceId
-                ? 'Conversation available for local testing.'
-                : 'Add your OpenAI planning key, separate ElevenLabs key, and voice ID before starting conversation.'
-              : 'ElevenLabs conversation and speech are unavailable in hosted mode; use a local development loopback address.'}
+                ? 'Conversation is ready after explicit provider selection and Start.'
+                : 'Add an OpenAI planning key, separate ElevenLabs key, and voice ID before selecting ElevenLabs conversation.'
+              : 'ElevenLabs requires HTTPS, or local development over loopback HTTP.'}
           </p>
-          {localTestingAvailable && (
+          {originAvailable && (
             <button
               type="button"
               className="mt-2 min-h-11 w-full rounded-lg border border-brand/40 bg-brand/15 px-3 text-sm font-medium text-ink hover:bg-brand/25 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
@@ -481,7 +513,7 @@ export function StandaloneSpeech({
         </div>
       )}
       {!selected ? (
-        embedded && !localTestingAvailable ? null : (
+        embedded && !originAvailable ? null : (
           <button
             type="button"
             className={
@@ -504,7 +536,7 @@ export function StandaloneSpeech({
                   type="button"
                   className="btn btn-ghost text-xs"
                   onClick={() => {
-                    setDrawerPurpose('manage');
+                    setDrawerPurpose('speech');
                     setDrawerOpen(true);
                   }}
                 >
@@ -565,20 +597,18 @@ export function StandaloneSpeech({
                 : 'Enter an explicitly authorized ElevenLabs voice ID.'}
             </p>
             <p role="status" className="text-sm text-ink-3">
-              {!openAIApiKey || !apiKey || !agentId || !voiceId
-                ? 'Enter the OpenAI planning key, separate ElevenLabs key, and voice ID to complete demo setup.'
-                : 'Available for local testing only. Your complete text is sent directly to ElevenLabs; do not submit sensitive information. Provider access, account permissions, and audible output are not verified.'}
+              {!apiKey || !voiceId
+                ? 'Enter an ElevenLabs key and voice ID to use standalone speech.'
+                : 'Your complete text is sent directly to ElevenLabs; do not submit sensitive information. Provider access, account permissions, and audible output are not verified.'}
             </p>
             <div className="flex gap-2">
               <button
                 type="button"
                 className="btn btn-primary"
                 disabled={
-                  !isElevenLabsLocalTestingAvailable() ||
+                  !isElevenLabsOriginAvailable() ||
                   speechReserved ||
-                  !openAIApiKey ||
                   !apiKey ||
-                  !agentId ||
                   !voiceId ||
                   !text.trim()
                 }
@@ -595,7 +625,7 @@ export function StandaloneSpeech({
                 {status}
               </p>
             )}
-            {localTestingAvailable && agentId && (
+            {originAvailable && agentId && (
               <div className="space-y-2 border-t border-line pt-3">
                 <p className="text-xs text-ink-3">
                   Deleting the provisioned agent is permanent. Its three client
@@ -656,6 +686,9 @@ export function StandaloneSpeech({
         )}
       <KeyDrawer
         provider="elevenlabs"
+        elevenLabsPurpose={
+          drawerPurpose === 'select' ? 'conversation' : 'speech'
+        }
         isOpen={drawerOpen}
         onClose={() => {
           setDrawerOpen(false);
@@ -668,6 +701,7 @@ export function StandaloneSpeech({
         }}
         errorMessage={setupError}
         onSaveElevenLabsSetup={async ({
+          purpose,
           openAIApiKey: newOpenAIApiKey,
           apiKey: newApiKey,
           voiceId: newVoiceId,
@@ -675,17 +709,64 @@ export function StandaloneSpeech({
         }) => {
           const setupGeneration = ++activeSetupGenerationRef.current;
           setSetupError(null);
-          if (!isElevenLabsLocalTestingAvailable()) {
+          if (!isElevenLabsOriginAvailable()) {
             setSetupError(
-              'ElevenLabs setup is available only on a local development loopback address.',
+              'ElevenLabs requires HTTPS, or local development over loopback HTTP.',
             );
             throw new Error('ElevenLabs setup is unavailable.');
           }
-          const setupChanging =
-            (newOpenAIApiKey && newOpenAIApiKey !== openAIApiKey) ||
-            apiKey !== newApiKey ||
-            voiceId !== newVoiceId;
-          if (setupChanging) stop();
+          const speechSetupChanging =
+            apiKey !== newApiKey || voiceId !== newVoiceId;
+          const conversationSetupChanging =
+            Boolean(agentId) &&
+            (speechSetupChanging ||
+              (purpose === 'conversation' &&
+                newOpenAIApiKey !== undefined &&
+                newOpenAIApiKey !== openAIApiKey));
+          if (speechSetupChanging) stop();
+          if (conversationSetupChanging) {
+            cleanupControllerRef.current?.abort();
+            try {
+              await disconnectConversation();
+            } catch {
+              if (
+                !signal.aborted &&
+                setupGeneration === activeSetupGenerationRef.current
+              )
+                setSetupError(
+                  'Voice could not be shut down safely. End the current conversation and try again.',
+                );
+              throw new Error('Voice shutdown failed.');
+            }
+            if (
+              signal.aborted ||
+              setupGeneration !== activeSetupGenerationRef.current ||
+              playgroundKeyStore.state.elevenLabsApiKey !== apiKey ||
+              playgroundKeyStore.state.elevenLabsVoiceId !== voiceId
+            )
+              return;
+          }
+          if (purpose === 'speech') {
+            if (
+              signal.aborted ||
+              setupGeneration !== activeSetupGenerationRef.current
+            )
+              return;
+            setElevenLabsApiKey(newApiKey);
+            setElevenLabsVoiceId(newVoiceId);
+            storedKeyRef.current = {
+              openAIApiKey,
+              apiKey: newApiKey,
+              agentId: newApiKey === apiKey ? agentId : null,
+              voiceId: newVoiceId,
+            };
+            setDrawerOpen(false);
+            setSelected(true);
+            onSpeechSetupSaved?.();
+            return;
+          }
+          const operationGeneration = beginElevenLabsConversationSetup();
+          const setupStateAtStart = playgroundKeyStore.state;
           let result: Awaited<ReturnType<typeof setupElevenLabsAgent>>;
           try {
             result = await setupElevenLabsAgent({
@@ -706,13 +787,23 @@ export function StandaloneSpeech({
             }
             throw error;
           }
+          const setupStateNow = playgroundKeyStore.state;
           if (
             signal.aborted ||
-            setupGeneration !== activeSetupGenerationRef.current
+            setupGeneration !== activeSetupGenerationRef.current ||
+            !isCurrentElevenLabsConversationSetup(operationGeneration) ||
+            setupStateNow.apiKey !== setupStateAtStart.apiKey ||
+            setupStateNow.elevenLabsApiKey !==
+              setupStateAtStart.elevenLabsApiKey ||
+            setupStateNow.elevenLabsAgentId !==
+              setupStateAtStart.elevenLabsAgentId ||
+            setupStateNow.elevenLabsVoiceId !==
+              setupStateAtStart.elevenLabsVoiceId
           )
             return;
           cleanupReceiptRef.current = result.receipt ?? null;
           if (
+            !conversationSetupChanging &&
             apiKey === newApiKey &&
             (agentId !== result.agentId || voiceId !== newVoiceId)
           ) {
@@ -722,23 +813,27 @@ export function StandaloneSpeech({
               );
             });
           }
-          setElevenLabsApiKey(newApiKey);
           if (newOpenAIApiKey && newOpenAIApiKey !== openAIApiKey) {
             (onOpenAIApiKeySave ?? setPlaygroundKey)(newOpenAIApiKey);
           }
-          setElevenLabsAgentId(result.agentId);
-          setElevenLabsVoiceId(newVoiceId);
+          storedKeyRef.current = {
+            openAIApiKey: newOpenAIApiKey ?? openAIApiKey,
+            apiKey: newApiKey,
+            agentId: result.agentId,
+            voiceId: newVoiceId,
+          };
+          setElevenLabsConversationSetup({
+            openAIApiKey: newOpenAIApiKey,
+            apiKey: newApiKey,
+            voiceId: newVoiceId,
+            agentId: result.agentId,
+            receipt: result.receipt ?? null,
+          });
           setDrawerOpen(false);
-          if (drawerPurpose === 'select') {
-            selectVoiceProvider('elevenlabs');
-            onConversationSetupSaved?.();
-          } else if (drawerPurpose === 'tts') {
-            setSelected(true);
-            onSpeechSetupSaved?.();
-          }
         }}
         onRemove={() => {
           activeSetupGenerationRef.current += 1;
+          cleanupControllerRef.current?.abort();
           cleanupReceiptRef.current = null;
           stop();
           void disconnectConversation().catch(() => {

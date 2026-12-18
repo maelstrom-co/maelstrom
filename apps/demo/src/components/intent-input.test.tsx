@@ -48,8 +48,8 @@ vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
     receipt: {},
   })),
 }));
-vi.mock('../lib/elevenlabs-local-testing', () => ({
-  isElevenLabsLocalTestingAvailable: () => true,
+vi.mock('../lib/elevenlabs-origin-availability', () => ({
+  isElevenLabsOriginAvailable: () => true,
 }));
 
 let voiceState = 'idle';
@@ -310,8 +310,6 @@ it('serializes a VoiceOrb start racing synthesis through buffered playback retir
   });
   fireEvent.click(view.getByRole('button', { name: /save/i }));
   await waitFor(() => expect(view.queryByRole('dialog')).toBeNull());
-  await waitFor(() => expect(disconnectConversation).toHaveBeenCalledOnce());
-  disconnectConversation.mockClear();
   disconnectConversation.mockImplementationOnce(() => {
     speechEvents.push('disconnect');
     return shutdown.promise;

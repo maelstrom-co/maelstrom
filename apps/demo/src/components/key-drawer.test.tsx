@@ -97,6 +97,7 @@ describe('KeyDrawer', () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(onSaveElevenLabsSetup).toHaveBeenCalledWith({
+      purpose: 'conversation',
       openAIApiKey: 'sk-test-openai-planning-key-123456',
       apiKey: 'short-key',
       voiceId: 'shared-voice',
@@ -104,6 +105,35 @@ describe('KeyDrawer', () => {
     });
     expect(playgroundKeyStore.state.apiKey).toBeNull();
     expect(localStorage.length).toBe(0);
+  });
+
+  it('collects only the ElevenLabs key and voice ID for standalone speech', async () => {
+    const onSaveElevenLabsSetup = vi.fn().mockResolvedValue(undefined);
+    render(
+      <KeyDrawer
+        provider="elevenlabs"
+        elevenLabsPurpose="speech"
+        isOpen
+        onClose={() => {}}
+        onSave={() => {}}
+        onSaveElevenLabsSetup={onSaveElevenLabsSetup}
+      />,
+    );
+    expect(screen.queryByLabelText(/openai planning api key/i)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'speech-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'speech-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await vi.waitFor(() => expect(onSaveElevenLabsSetup).toHaveBeenCalled());
+    expect(onSaveElevenLabsSetup).toHaveBeenCalledWith({
+      purpose: 'speech',
+      apiKey: 'speech-key',
+      voiceId: 'speech-voice',
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('accepts a visitor-provided voice ID without requiring a manual agent ID', () => {

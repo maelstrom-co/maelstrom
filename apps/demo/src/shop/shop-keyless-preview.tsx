@@ -1,4 +1,8 @@
+import { useEffect, useState } from 'react';
+
+import { StandaloneSpeech } from '../components/standalone-speech';
 import { KeylessVoiceProviderSelect } from '../components/voice-provider-select';
+import { availableVoiceProviders } from '../lib/voice-provider';
 import { ShopHeader } from './shop-header';
 import { ShopIntentForm } from './shop-intent-form';
 import { cartTotals, useCartStore } from './stores/cart.store';
@@ -7,6 +11,8 @@ import { useOrdersStore } from './stores/orders.store';
 import { SHOP_VOICE_PROVIDERS } from './voice-providers';
 
 const PREVIEW_ORDER_COUNT = 3;
+
+async function disconnectConversation() {}
 
 export function ShopKeylessPreview({
   intent,
@@ -19,6 +25,9 @@ export function ShopKeylessPreview({
   readonly onRequireKey: () => void;
   readonly onBlockedSubmit: () => void;
 }) {
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const { orders } = useOrdersStore();
   const { lines } = useCartStore();
   const itemCount = lines.reduce((sum, line) => sum + line.quantity, 0);
@@ -26,7 +35,23 @@ export function ShopKeylessPreview({
   return (
     <div className="demo-shell keyless-shell relative z-[2]">
       <ShopHeader>
-        <KeylessVoiceProviderSelect options={SHOP_VOICE_PROVIDERS} />
+        <KeylessVoiceProviderSelect
+          options={SHOP_VOICE_PROVIDERS.filter(
+            (provider) =>
+              (mounted || provider !== 'elevenlabs') &&
+              availableVoiceProviders().includes(provider),
+          )}
+          compactMenu
+          onSetupRequired={() =>
+            setConversationSetupRequest((request) => request + 1)
+          }
+        >
+          <StandaloneSpeech
+            embedded
+            disconnectConversation={disconnectConversation}
+            requestConversationSetup={conversationSetupRequest}
+          />
+        </KeylessVoiceProviderSelect>
         <button
           type="button"
           onClick={onRequireKey}

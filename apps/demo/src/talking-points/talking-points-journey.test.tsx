@@ -27,7 +27,12 @@ import {
   clearPlaygroundKey,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
-import { selectVoiceProvider } from '../lib/voice-provider';
+import {
+  releaseSpeechAdmission,
+  reserveSpeechAdmission,
+  speechAdmissionStore,
+} from '../lib/speech-admission';
+import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
 import type { LiveCaptureOptions } from './live-capture';
 import { OUTLINE_STORAGE_KEY, type Topic } from './outline.store';
 
@@ -240,6 +245,8 @@ beforeEach(() => {
   engine.delayConnection = false;
   engine.connections = [];
   FakeRealtimeSession.instances = [];
+  const speechOwner = speechAdmissionStore.state.owner;
+  if (speechOwner) releaseSpeechAdmission(speechOwner);
   liveCapture.callbacks = undefined;
   liveCapture.ready = undefined;
   liveCapture.begin.mockClear();
@@ -261,6 +268,32 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('reactively enables Start after standalone speech releases admission', async () => {
+  localStorage.setItem(
+    OUTLINE_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      topics: [
+        { id: 'tp-00000000-0000-4000-8000-000000000001', content: 'Opening' },
+      ],
+    }),
+  );
+  const { TalkingPointsPage } = await import('./talking-points-page');
+  render(<TalkingPointsPage />);
+  await screen.findByRole('status', { name: 'Connection status: connected' });
+  const start = screen.getByRole('button', {
+    name: 'Start take',
+  }) as HTMLButtonElement;
+  const owner = reserveSpeechAdmission();
+  expect(owner).not.toBeNull();
+  await waitFor(() => expect(start.disabled).toBe(true));
+
+  act(() => {
+    releaseSpeechAdmission(owner!);
+  });
+  await waitFor(() => expect(start.disabled).toBe(false));
 });
 
 it('shows only the active runtime DevTools through preparation, Start, Reset and disposal without recording', async () => {
@@ -611,6 +644,22 @@ it.each([false, true])(
     }
   },
 );
+
+it('opens ElevenLabs conversation setup when keyless Talking Points selects an unconfigured provider', async () => {
+  vi.stubEnv('VITE_HOSTED', '0');
+  vi.stubEnv('VITE_BROWSER_KEY_MODE', '1');
+  clearPlaygroundKey();
+  const { TalkingPointsPage } = await import('./talking-points-page');
+  render(<TalkingPointsPage />);
+
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(screen.getByRole('button', { name: /elevenlabs agents/i }));
+
+  expect(voiceProviderStore.state.provider).toBe('realtime');
+  expect(
+    screen.getByRole('dialog', { name: /add your elevenlabs key/i }),
+  ).toBeTruthy();
+});
 
 it('queues text and actual voice-bridge preparation, projects stable Topic Vessels, and restores only the ordered outline', async () => {
   const { TalkingPointsPage } = await import('./talking-points-page');

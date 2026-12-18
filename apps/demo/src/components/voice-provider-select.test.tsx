@@ -20,9 +20,7 @@ import {
   clearElevenLabsApiKey,
   clearPlaygroundKey,
   playgroundKeyStore,
-  setElevenLabsAgentId,
-  setElevenLabsApiKey,
-  setElevenLabsVoiceId,
+  setElevenLabsConversationSetup,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
@@ -102,8 +100,8 @@ vi.mock('../lib/hosted-vad', () => ({
   HOSTED_VAD_MODEL: 'legacy',
   preloadHostedVadAssets: async () => {},
 }));
-vi.mock('../lib/elevenlabs-local-testing', () => ({
-  isElevenLabsLocalTestingAvailable: () => true,
+vi.mock('../lib/elevenlabs-origin-availability', () => ({
+  isElevenLabsOriginAvailable: () => true,
 }));
 
 beforeEach(() => {
@@ -202,9 +200,12 @@ it('selects local ElevenLabs from the single Voice menu without starting a conne
   vi.stubEnv('VITE_HOSTED', '0');
   vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
   vi.stubEnv('DEV', true);
-  setElevenLabsApiKey('visitor-elevenlabs-key');
-  setElevenLabsAgentId('private-agent');
-  setElevenLabsVoiceId('shared-voice');
+  setElevenLabsConversationSetup({
+    apiKey: 'visitor-elevenlabs-key',
+    voiceId: 'shared-voice',
+    agentId: 'private-agent',
+    receipt: {},
+  });
   render(<HomePage />);
 
   fireEvent.click(screen.getByText('Voice').closest('summary')!);
@@ -215,7 +216,7 @@ it('selects local ElevenLabs from the single Voice menu without starting a conne
   );
   expect(
     screen
-      .getByRole('button', { name: /elevenlabs agents \(local testing\)/i })
+      .getByRole('button', { name: /elevenlabs agents/i })
       .getAttribute('aria-pressed'),
   ).toBe('true');
   expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(true);
@@ -230,7 +231,7 @@ it('opens setup instead of switching an unconfigured connected session to Eleven
   fireEvent.click(screen.getByText('Voice').closest('summary')!);
   fireEvent.click(
     screen.getByRole('button', {
-      name: /elevenlabs agents \(local testing\)/i,
+      name: /elevenlabs agents/i,
     }),
   );
 
@@ -263,7 +264,7 @@ it('saves local setup into the selected session without starting until Start voi
   fireEvent.click(screen.getByText('Voice').closest('summary')!);
   fireEvent.click(
     screen.getByRole('button', {
-      name: /elevenlabs agents \(local testing\)/i,
+      name: /elevenlabs agents/i,
     }),
   );
   expect(voiceProviderStore.state.provider).toBe('live');
@@ -283,15 +284,21 @@ it('saves local setup into the selected session without starting until Start voi
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
   await waitFor(() =>
-    expect(voiceProviderStore.state.provider).toBe('elevenlabs'),
+    expect(playgroundKeyStore.state.elevenLabsAgentId).toBe('fixture-agent'),
   );
+  expect(voiceProviderStore.state.provider).toBe('live');
+  expect(screen.queryByLabelText('Complete text')).toBeNull();
   expect(fixtures.provision).toHaveBeenCalledWith({
     apiKey: 'visitor-elevenlabs-key',
     voiceId: 'visitor-voice',
     signal: expect.any(AbortSignal),
   });
-  expect(screen.queryByLabelText('Complete text')).toBeNull();
   expect(liveAdapter?.starts).toBe(1);
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(screen.getByRole('button', { name: /elevenlabs agents/i }));
+  await waitFor(() =>
+    expect(voiceProviderStore.state.provider).toBe('elevenlabs'),
+  );
   const elevenLabsAdapter = fixtures.adapters.find(
     (adapter) => adapter.constructor.name === 'ElevenLabsAdapter',
   );
@@ -312,7 +319,7 @@ it('keeps the previous provider when provisioning fails and does not start voice
   fireEvent.click(screen.getByText('Voice').closest('summary')!);
   fireEvent.click(
     screen.getByRole('button', {
-      name: /elevenlabs agents \(local testing\)/i,
+      name: /elevenlabs agents/i,
     }),
   );
   fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
@@ -349,9 +356,6 @@ it('preserves an explicit TTS setup request across the browser-key session mount
   fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
     target: { value: 'visitor-elevenlabs-key' },
   });
-  fireEvent.change(screen.getByLabelText('OpenAI planning API key'), {
-    target: { value: 'visitor-openai-key-for-keyless-transition' },
-  });
   fireEvent.change(screen.getByLabelText('ElevenLabs voice ID'), {
     target: { value: 'visitor-voice' },
   });
@@ -366,17 +370,10 @@ it('preserves an explicit TTS setup request across the browser-key session mount
     'receipt-canary',
   );
   expect(localStorage.length).toBe(0);
-  fireEvent.click(
-    screen.getByRole('button', { name: /delete provisioned agent/i }),
-  );
-  await waitFor(() =>
-    expect(fixtures.cleanup).toHaveBeenCalledWith({
-      apiKey: 'visitor-elevenlabs-key',
-      agentId: 'fixture-agent',
-      receipt: { session: 'receipt-canary' },
-      signal: expect.any(AbortSignal),
-    }),
-  );
+  expect(playgroundKeyStore.state.apiKey).toBeNull();
+  expect(playgroundKeyStore.state.elevenLabsAgentId).toBeNull();
+  expect(fixtures.provision).not.toHaveBeenCalled();
+  expect(fixtures.cleanup).not.toHaveBeenCalled();
 });
 
 it('keeps the first browser-key setup selected across the key-triggered session mount', async () => {
@@ -392,7 +389,7 @@ it('keeps the first browser-key setup selected across the key-triggered session 
   fireEvent.click(screen.getByText('Voice').closest('summary')!);
   fireEvent.click(
     screen.getByRole('button', {
-      name: /elevenlabs agents \(local testing\)/i,
+      name: /elevenlabs agents/i,
     }),
   );
   fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
@@ -410,9 +407,14 @@ it('keeps the first browser-key setup selected across the key-triggered session 
       'visitor-openai-key-for-keyless-transition',
     ),
   );
-  expect(voiceProviderStore.state.provider).toBe('elevenlabs');
+  expect(voiceProviderStore.state.provider).toBe('live');
   expect(screen.queryByLabelText('Complete text')).toBeNull();
   expect(fixtures.adapters.every((adapter) => adapter.starts === 0)).toBe(true);
+  fireEvent.click(screen.getByText('Voice').closest('summary')!);
+  fireEvent.click(screen.getByRole('button', { name: /elevenlabs agents/i }));
+  await waitFor(() =>
+    expect(voiceProviderStore.state.provider).toBe('elevenlabs'),
+  );
   const orb = await screen.findByLabelText('Start voice');
   fireEvent.click(orb);
   await waitFor(() =>
