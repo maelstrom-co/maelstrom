@@ -21,10 +21,11 @@ import {
   beginElevenLabsConversationSetup,
   clearElevenLabsAgentId,
   clearElevenLabsApiKey,
+  clearSpeechElevenLabsSetup,
   isCurrentElevenLabsConversationSetup,
   playgroundKeyStore,
   setElevenLabsApiKey,
-  setElevenLabsVoiceId,
+  setSpeechElevenLabsSetup,
   setElevenLabsConversationSetup,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
@@ -41,15 +42,6 @@ interface ElevenLabsSetup {
   readonly apiKey: string | null;
   readonly agentId: string | null;
   readonly voiceId: string | null;
-}
-
-function sameSetup(left: ElevenLabsSetup, right: ElevenLabsSetup): boolean {
-  return (
-    left.openAIApiKey === right.openAIApiKey &&
-    left.apiKey === right.apiKey &&
-    left.agentId === right.agentId &&
-    left.voiceId === right.voiceId
-  );
 }
 
 function sameSpeechSetup(
@@ -104,7 +96,21 @@ export function StandaloneSpeech({
     playgroundKeyStore,
     (state) => state.elevenLabsVoiceId,
   );
+  const speechApiKey = useStore(
+    playgroundKeyStore,
+    (state) => state.speechElevenLabsApiKey ?? state.elevenLabsApiKey,
+  );
+  const speechVoiceId = useStore(
+    playgroundKeyStore,
+    (state) => state.speechElevenLabsVoiceId ?? state.elevenLabsVoiceId,
+  );
   const setup: ElevenLabsSetup = { openAIApiKey, apiKey, agentId, voiceId };
+  const speechSetup: ElevenLabsSetup = {
+    openAIApiKey,
+    apiKey: speechApiKey,
+    agentId,
+    voiceId: speechVoiceId,
+  };
   const [originAvailable, setOriginAvailable] = useState(false);
   const [selected, setSelected] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -135,8 +141,12 @@ export function StandaloneSpeech({
   const reservationRef = useRef<SpeechAdmissionOwner | null>(null);
   const cleanupReservationRef = useRef<SpeechAdmissionOwner | null>(null);
   const storedKeyRef = useRef(setup);
-  const currentSetup = useRef(setup);
-  currentSetup.current = setup;
+  const storedSpeechSetupRef = useRef({
+    apiKey: speechApiKey,
+    voiceId: speechVoiceId,
+  });
+  const currentSetup = useRef(speechSetup);
+  currentSetup.current = speechSetup;
   const speechReserved = useStore(
     speechAdmissionStore,
     (admission) => admission.owner !== null,
@@ -231,8 +241,14 @@ export function StandaloneSpeech({
         error instanceof ElevenLabsSetupError &&
         error.code === 'UNKNOWN_OUTCOME' &&
         cleanupReceiptRef.current === receipt
-      )
+      ) {
         cleanupReceiptRef.current = null;
+        playgroundKeyStore.setState((state) =>
+          state.elevenLabsSetupReceipt === receipt
+            ? { ...state, elevenLabsSetupReceipt: null }
+            : state,
+        );
+      }
       setCleanupMessage(
         error instanceof Error
           ? error.message
@@ -254,14 +270,14 @@ export function StandaloneSpeech({
       );
       return;
     }
-    if (!apiKey || !voiceId || !text.trim()) {
+    if (!speechApiKey || !speechVoiceId || !text.trim()) {
       return;
     }
     const owner = reserveSpeechAdmission();
     if (!owner) return;
     reservationRef.current = owner;
     const attempt = ++generationRef.current;
-    const requestSetup = setup;
+    const requestSetup = speechSetup;
     const controller = new AbortController();
     abortRef.current = controller;
     let audioContext: AudioContext | null = null;
@@ -292,7 +308,7 @@ export function StandaloneSpeech({
         generationRef.current !== attempt ||
         reservationRef.current !== owner ||
         controller.signal.aborted ||
-        !sameSetup(requestSetup, currentSetup.current)
+        !sameSpeechSetup(requestSetup, currentSetup.current)
       ) {
         if (generationRef.current === attempt) {
           if (audioContextRef.current) {
@@ -311,8 +327,10 @@ export function StandaloneSpeech({
           getSetup: () => {
             const current = playgroundKeyStore.state;
             const currentSetup = {
-              apiKey: current.elevenLabsApiKey,
-              voiceId: current.elevenLabsVoiceId,
+              apiKey:
+                current.speechElevenLabsApiKey ?? current.elevenLabsApiKey,
+              voiceId:
+                current.speechElevenLabsVoiceId ?? current.elevenLabsVoiceId,
             };
             return sameSpeechSetup(requestSetup, {
               ...currentSetup,
@@ -326,7 +344,7 @@ export function StandaloneSpeech({
       const stream = await synthesizeSpeech({
         text,
         model,
-        voiceId,
+        voiceId: speechVoiceId,
         signal: controller.signal,
         transport,
       });
@@ -334,7 +352,7 @@ export function StandaloneSpeech({
         generationRef.current !== attempt ||
         reservationRef.current !== owner ||
         abortRef.current !== controller ||
-        !sameSetup(requestSetup, currentSetup.current)
+        !sameSpeechSetup(requestSetup, currentSetup.current)
       ) {
         await stream.cancel();
         return;
@@ -469,13 +487,32 @@ export function StandaloneSpeech({
       }
       storedKeyRef.current = { openAIApiKey, apiKey, agentId, voiceId };
     }
-    if (!apiKey || !voiceId) {
+    const previousSpeechSetup = storedSpeechSetupRef.current;
+    if (
+      previousSpeechSetup.apiKey !== speechApiKey ||
+      previousSpeechSetup.voiceId !== speechVoiceId
+    ) {
+      stopRef.current();
+      storedSpeechSetupRef.current = {
+        apiKey: speechApiKey,
+        voiceId: speechVoiceId,
+      };
+    }
+    if (!speechApiKey || !speechVoiceId) {
       setSelected(false);
     }
-  }, [openAIApiKey, apiKey, agentId, voiceId, disconnectConversation]);
+  }, [
+    openAIApiKey,
+    apiKey,
+    agentId,
+    voiceId,
+    speechApiKey,
+    speechVoiceId,
+    disconnectConversation,
+  ]);
 
   const choose = () => {
-    if (!apiKey || !voiceId) {
+    if (!speechApiKey || !speechVoiceId) {
       setDrawerPurpose('speech');
       setDrawerOpen(true);
       return;
@@ -592,12 +629,12 @@ export function StandaloneSpeech({
               <option value="eleven_v4_turbo">eleven_v4_turbo</option>
             </select>
             <p className="text-sm text-ink-2">
-              {voiceId
-                ? `Visitor-selected voice: ${voiceId}`
+              {speechVoiceId
+                ? `Visitor-selected voice: ${speechVoiceId}`
                 : 'Enter an explicitly authorized ElevenLabs voice ID.'}
             </p>
             <p role="status" className="text-sm text-ink-3">
-              {!apiKey || !voiceId
+              {!speechApiKey || !speechVoiceId
                 ? 'Enter an ElevenLabs key and voice ID to use standalone speech.'
                 : 'Your complete text is sent directly to ElevenLabs; do not submit sensitive information. Provider access, account permissions, and audible output are not verified.'}
             </p>
@@ -608,8 +645,8 @@ export function StandaloneSpeech({
                 disabled={
                   !isElevenLabsOriginAvailable() ||
                   speechReserved ||
-                  !apiKey ||
-                  !voiceId ||
+                  !speechApiKey ||
+                  !speechVoiceId ||
                   !text.trim()
                 }
                 onClick={() => void speak()}
@@ -716,10 +753,12 @@ export function StandaloneSpeech({
             throw new Error('ElevenLabs setup is unavailable.');
           }
           const speechSetupChanging =
-            apiKey !== newApiKey || voiceId !== newVoiceId;
+            speechApiKey !== newApiKey || speechVoiceId !== newVoiceId;
           const conversationSetupChanging =
+            purpose === 'conversation' &&
             Boolean(agentId) &&
-            (speechSetupChanging ||
+            (apiKey !== newApiKey ||
+              voiceId !== newVoiceId ||
               (purpose === 'conversation' &&
                 newOpenAIApiKey !== undefined &&
                 newOpenAIApiKey !== openAIApiKey));
@@ -752,14 +791,7 @@ export function StandaloneSpeech({
               setupGeneration !== activeSetupGenerationRef.current
             )
               return;
-            setElevenLabsApiKey(newApiKey);
-            setElevenLabsVoiceId(newVoiceId);
-            storedKeyRef.current = {
-              openAIApiKey,
-              apiKey: newApiKey,
-              agentId: newApiKey === apiKey ? agentId : null,
-              voiceId: newVoiceId,
-            };
+            setSpeechElevenLabsSetup(newApiKey, newVoiceId);
             setDrawerOpen(false);
             setSelected(true);
             onSpeechSetupSaved?.();
@@ -832,6 +864,13 @@ export function StandaloneSpeech({
           setDrawerOpen(false);
         }}
         onRemove={() => {
+          if (drawerPurpose === 'speech') {
+            stop();
+            clearSpeechElevenLabsSetup();
+            setDrawerOpen(false);
+            setSelected(false);
+            return;
+          }
           activeSetupGenerationRef.current += 1;
           cleanupControllerRef.current?.abort();
           cleanupReceiptRef.current = null;

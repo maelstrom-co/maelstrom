@@ -8,6 +8,8 @@ export interface PlaygroundKeyState {
   readonly elevenLabsAgentId: string | null;
   readonly elevenLabsVoiceId: string | null;
   readonly elevenLabsSetupReceipt: object | null;
+  readonly speechElevenLabsApiKey: string | null;
+  readonly speechElevenLabsVoiceId: string | null;
 }
 
 /**
@@ -59,6 +61,8 @@ export const playgroundKeyStore = new Store<PlaygroundKeyState>({
   elevenLabsAgentId: null,
   elevenLabsVoiceId: null,
   elevenLabsSetupReceipt: null,
+  speechElevenLabsApiKey: null,
+  speechElevenLabsVoiceId: null,
 });
 
 export function setPlaygroundKey(apiKey: string): void {
@@ -97,6 +101,8 @@ export function clearElevenLabsApiKey(): void {
     elevenLabsAgentId: null,
     elevenLabsVoiceId: null,
     elevenLabsSetupReceipt: null,
+    speechElevenLabsApiKey: null,
+    speechElevenLabsVoiceId: null,
   }));
 }
 
@@ -130,6 +136,25 @@ export function setElevenLabsVoiceId(elevenLabsVoiceId: string): void {
           elevenLabsSetupReceipt: null,
         },
   );
+}
+
+export function setSpeechElevenLabsSetup(
+  apiKey: string,
+  voiceId: string,
+): void {
+  playgroundKeyStore.setState((state) => ({
+    ...state,
+    speechElevenLabsApiKey: apiKey,
+    speechElevenLabsVoiceId: voiceId,
+  }));
+}
+
+export function clearSpeechElevenLabsSetup(): void {
+  playgroundKeyStore.setState((state) => ({
+    ...state,
+    speechElevenLabsApiKey: null,
+    speechElevenLabsVoiceId: null,
+  }));
 }
 
 export function setElevenLabsConversationSetup(setup: {

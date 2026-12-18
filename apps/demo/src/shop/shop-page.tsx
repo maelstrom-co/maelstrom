@@ -91,13 +91,14 @@ export function ShopPage() {
   // and keyEpoch is the dependency so a new epoch mints a new id.
   // oxlint-disable-next-line react/exhaustive-deps -- Session epochs and queued-resume transitions are the intentional triggers.
   const sessionId = useMemo(() => SessionId(), [keyEpoch]);
+  const connectorApiKey = browserKeyMode ? apiKey : null;
   const connector = useMemo(() => {
-    if (browserKeyMode && !apiKey) return null;
+    if (browserKeyMode && !connectorApiKey) return null;
     return createDemoConnector({
       sessionId,
       getApiKey: () => playgroundKeyStore.state.apiKey,
     });
-  }, [apiKey, browserKeyMode, sessionId]);
+  }, [browserKeyMode, connectorApiKey, sessionId]);
   useEffect(() => {
     if (connector && layoutHostWidth !== null) return;
     const layoutHost = layoutHostRef.current;

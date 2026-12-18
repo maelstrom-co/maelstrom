@@ -6,6 +6,7 @@ import {
   clearPlaygroundKey,
   setElevenLabsAgentId,
   setElevenLabsVoiceId,
+  setSpeechElevenLabsSetup,
   setElevenLabsConversationSetup,
   playgroundKeyStore,
   setElevenLabsApiKey,
@@ -91,6 +92,30 @@ describe('playgroundKeyStore', () => {
     expect(playgroundKeyStore.state.elevenLabsAgentId).toBeNull();
     expect(playgroundKeyStore.state.elevenLabsSetupReceipt).toBeNull();
     expect(localStorage.length).toBe(0);
+  });
+
+  it('keeps speech-only credentials separate from a verified conversation setup', () => {
+    const receipt = {};
+    setElevenLabsConversationSetup({
+      apiKey: 'conversation-key',
+      voiceId: 'conversation-voice',
+      agentId: 'conversation-agent',
+      receipt,
+    });
+    setSpeechElevenLabsSetup('speech-key', 'speech-voice');
+
+    expect(playgroundKeyStore.state).toMatchObject({
+      elevenLabsApiKey: 'conversation-key',
+      elevenLabsVoiceId: 'conversation-voice',
+      elevenLabsAgentId: 'conversation-agent',
+      elevenLabsSetupReceipt: receipt,
+      speechElevenLabsApiKey: 'speech-key',
+      speechElevenLabsVoiceId: 'speech-voice',
+    });
+
+    clearElevenLabsApiKey();
+    expect(playgroundKeyStore.state.speechElevenLabsApiKey).toBeNull();
+    expect(playgroundKeyStore.state.speechElevenLabsVoiceId).toBeNull();
   });
 
   it('clearing one provider key leaves the other provider key unchanged', () => {

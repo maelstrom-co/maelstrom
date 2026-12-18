@@ -58,11 +58,19 @@ export function KeyDrawer({
   const storedKeys = useStore(playgroundKeyStore, (state) => state);
   const [apiKey, setApiKey] = useState('');
   const [openAIApiKey, setOpenAIApiKey] = useState('');
-  const [voiceId, setVoiceId] = useState(
-    provider === 'elevenlabs' ? (storedKeys.elevenLabsVoiceId ?? '') : '',
-  );
+  const storedVoiceId =
+    provider === 'elevenlabs'
+      ? elevenLabsPurpose === 'speech'
+        ? (storedKeys.speechElevenLabsVoiceId ?? storedKeys.elevenLabsVoiceId)
+        : storedKeys.elevenLabsVoiceId
+      : null;
   const storedKey =
-    provider === 'openai' ? storedKeys.apiKey : storedKeys.elevenLabsApiKey;
+    provider === 'openai'
+      ? storedKeys.apiKey
+      : elevenLabsPurpose === 'speech'
+        ? (storedKeys.speechElevenLabsApiKey ?? storedKeys.elevenLabsApiKey)
+        : storedKeys.elevenLabsApiKey;
+  const [voiceId, setVoiceId] = useState(storedVoiceId ?? '');
   const id = useId();
   const headingId = `${id}-heading`;
   const inputId = `${id}-input`;
@@ -89,7 +97,7 @@ export function KeyDrawer({
   const trimmedVoiceId = voiceId.trim();
   const elevenLabsSetupIncomplete =
     provider === 'elevenlabs' &&
-    ((!storedKeys.elevenLabsApiKey && !trimmedApiKey) ||
+    ((!storedKey && !trimmedApiKey) ||
       !trimmedVoiceId ||
       (elevenLabsPurpose === 'conversation' &&
         !storedKeys.apiKey &&
@@ -116,7 +124,7 @@ export function KeyDrawer({
           ...(elevenLabsPurpose === 'conversation' && trimmedOpenAIApiKey
             ? { openAIApiKey: trimmedOpenAIApiKey }
             : {}),
-          apiKey: trimmedApiKey || storedKeys.elevenLabsApiKey || '',
+          apiKey: trimmedApiKey || storedKey || '',
           voiceId: trimmedVoiceId,
           signal: controller.signal,
         });
@@ -140,6 +148,10 @@ export function KeyDrawer({
     setOpenAIApiKey('');
   };
 
+  useEffect(() => {
+    if (isOpen) setVoiceId(storedVoiceId ?? '');
+  }, [isOpen, storedVoiceId, elevenLabsPurpose]);
+
   const handleClose = () => {
     saveGenerationRef.current += 1;
     saveControllerRef.current?.abort();
@@ -147,7 +159,7 @@ export function KeyDrawer({
     setSaving(false);
     setApiKey('');
     setOpenAIApiKey('');
-    setVoiceId(storedKeys.elevenLabsVoiceId ?? '');
+    setVoiceId(storedVoiceId ?? '');
     onClose();
   };
 
@@ -345,13 +357,18 @@ export function KeyDrawer({
         <div className="mt-5 flex items-center justify-between">
           <RunLocallyLink />
           <div className="flex gap-2">
-            {storedKey && (
+            {(provider === 'elevenlabs' && elevenLabsPurpose === 'speech'
+              ? storedKeys.speechElevenLabsApiKey ||
+                storedKeys.speechElevenLabsVoiceId
+              : storedKey) && (
               <button
                 type="button"
                 onClick={handleRemove}
                 className="btn btn-ghost px-4 py-2 text-sm text-pink"
               >
-                Remove key
+                {provider === 'elevenlabs' && elevenLabsPurpose === 'speech'
+                  ? 'Remove speech setup'
+                  : 'Remove key'}
               </button>
             )}
             <button

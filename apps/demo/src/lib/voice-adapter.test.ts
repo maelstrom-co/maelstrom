@@ -172,6 +172,8 @@ afterEach(() => {
     elevenLabsAgentId: null,
     elevenLabsVoiceId: null,
     elevenLabsSetupReceipt: null,
+    speechElevenLabsApiKey: null,
+    speechElevenLabsVoiceId: null,
   }));
   voiceProviderStore.setState(() => ({ provider: 'live' }));
 });
@@ -191,6 +193,8 @@ describe('createAdapter', () => {
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
       elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     const request = vi.fn(
       async () =>
@@ -269,6 +273,8 @@ describe('createAdapter', () => {
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
       elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
 
     const adapter = createAdapter('elevenlabs', sessionId);
@@ -290,6 +296,8 @@ describe('createAdapter', () => {
       elevenLabsAgentId: agentId,
       elevenLabsVoiceId: voiceId,
       elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     });
     playgroundKeyStore.setState(() =>
       setup('old-elevenlabs-key', 'old-agent', 'old-voice'),
@@ -371,6 +379,8 @@ describe('createAdapter', () => {
       elevenLabsAgentId: 'old-agent',
       elevenLabsVoiceId: 'old-voice',
       elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     voiceProviderStore.setState(() => ({ provider: 'elevenlabs' }));
     clearElevenLabsApiKey();
@@ -421,6 +431,8 @@ describe('createAdapter', () => {
       elevenLabsAgentId: 'new-agent',
       elevenLabsVoiceId: 'new-voice',
       elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     expect(request).not.toHaveBeenCalled();
     expect(sockets).toHaveLength(0);
@@ -455,6 +467,8 @@ describe('createAdapter', () => {
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
       elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
 
     expect(createAdapter('elevenlabs', sessionId).constructor.name).toBe(
@@ -478,6 +492,8 @@ describe('createAdapter', () => {
         elevenLabsAgentId: 'private-agent',
         elevenLabsVoiceId: 'shared-voice',
         elevenLabsSetupReceipt: null,
+        speechElevenLabsApiKey: null,
+        speechElevenLabsVoiceId: null,
       }));
       expect(() => createAdapter('elevenlabs', sessionId)).toThrow(
         /loopback HTTP/i,
@@ -498,6 +514,8 @@ describe('createAdapter', () => {
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
       elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     const request = vi.fn();
     const createWebSocket = vi.fn();

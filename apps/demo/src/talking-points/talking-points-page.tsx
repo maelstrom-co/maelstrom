@@ -48,6 +48,7 @@ import {
   PREPARATION_LAYOUT,
   type PreparationRuntime,
   talkingPointsDiagnosticCapture,
+  talkingPointsLiveDiagnosticCapture,
 } from './maelstrom';
 import { createLiveRuntime, type LiveRuntime } from './maelstrom';
 import { createOutlineStore, type OutlineStore } from './outline.store';
@@ -162,7 +163,7 @@ export function TalkingPointsPage() {
       take,
       sessionId,
       connector: createDemoConnector({
-        capture: talkingPointsDiagnosticCapture,
+        capture: talkingPointsLiveDiagnosticCapture,
         sessionId,
         getApiKey: () => playgroundKeyStore.state.apiKey,
       }),
