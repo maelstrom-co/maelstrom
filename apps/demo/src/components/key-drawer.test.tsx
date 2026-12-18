@@ -12,7 +12,9 @@ import {
   clearElevenLabsApiKey,
   clearPlaygroundKey,
   playgroundKeyStore,
+  setElevenLabsConversationSetup,
   setPlaygroundKey,
+  setSpeechElevenLabsSetup,
 } from '../lib/playground-key-store';
 import { KeyDrawer } from './key-drawer';
 
@@ -97,6 +99,7 @@ describe('KeyDrawer', () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(onSaveElevenLabsSetup).toHaveBeenCalledWith({
+      purpose: 'conversation',
       openAIApiKey: 'sk-test-openai-planning-key-123456',
       apiKey: 'short-key',
       voiceId: 'shared-voice',
@@ -104,6 +107,35 @@ describe('KeyDrawer', () => {
     });
     expect(playgroundKeyStore.state.apiKey).toBeNull();
     expect(localStorage.length).toBe(0);
+  });
+
+  it('collects only the ElevenLabs key and voice ID for standalone speech', async () => {
+    const onSaveElevenLabsSetup = vi.fn().mockResolvedValue(undefined);
+    render(
+      <KeyDrawer
+        provider="elevenlabs"
+        elevenLabsPurpose="speech"
+        isOpen
+        onClose={() => {}}
+        onSave={() => {}}
+        onSaveElevenLabsSetup={onSaveElevenLabsSetup}
+      />,
+    );
+    expect(screen.queryByLabelText(/openai planning api key/i)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'speech-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'speech-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+    await vi.waitFor(() => expect(onSaveElevenLabsSetup).toHaveBeenCalled());
+    expect(onSaveElevenLabsSetup).toHaveBeenCalledWith({
+      purpose: 'speech',
+      apiKey: 'speech-key',
+      voiceId: 'speech-voice',
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it('accepts a visitor-provided voice ID without requiring a manual agent ID', () => {
@@ -310,6 +342,35 @@ describe('KeyDrawer', () => {
     expect(link.getAttribute('target')).toBe('_blank');
     expect(link.getAttribute('rel')).toContain('noopener');
     expect(link.getAttribute('rel')).toContain('noreferrer');
+  });
+
+  it('shows Remove speech setup only for an independent speech override', () => {
+    setElevenLabsConversationSetup({
+      apiKey: 'conversation-key',
+      voiceId: 'conversation-voice',
+      agentId: 'conversation-agent',
+      receipt: {},
+    });
+    const props = {
+      provider: 'elevenlabs' as const,
+      elevenLabsPurpose: 'speech' as const,
+      isOpen: true,
+      onClose: () => {},
+      onSave: () => {},
+    };
+    const { rerender } = render(<KeyDrawer {...props} />);
+
+    expect(
+      screen.queryByRole('button', { name: /remove speech setup/i }),
+    ).toBeNull();
+    expect(screen.queryByRole('button', { name: /remove key/i })).toBeNull();
+
+    setSpeechElevenLabsSetup('speech-key', 'speech-voice');
+    rerender(<KeyDrawer {...props} />);
+
+    expect(
+      screen.getByRole('button', { name: /remove speech setup/i }),
+    ).toBeTruthy();
   });
 
   it('shows Remove key only when a key exists in memory', () => {

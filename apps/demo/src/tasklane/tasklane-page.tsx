@@ -12,6 +12,7 @@ import {
 } from 'react';
 
 import { KeyDrawer } from '../components/key-drawer';
+import { StandaloneSpeech } from '../components/standalone-speech';
 import { VoiceProviderSelect } from '../components/voice-provider-select';
 import { createDemoConnector } from '../lib/connector';
 import { isDebugRequested } from '../lib/debug-mode';
@@ -34,6 +35,7 @@ import {
   setPlaygroundKey,
 } from '../lib/playground-key-store';
 import { prepareBrowserOpenAIVoice } from '../lib/voice-adapter';
+import { availableVoiceProviders } from '../lib/voice-provider';
 import { voiceProviderStore } from '../lib/voice-provider';
 import { selectTasklaneLayout } from './default-layout';
 import { tasklaneM } from './maelstrom';
@@ -113,6 +115,14 @@ export function TasklanePage() {
     observer.observe(layoutHost);
     return () => observer.disconnect();
   }, [connector, layoutHostWidth]);
+  const saveElevenLabsOpenAIKey = useCallback(
+    (key: string) => {
+      if (playgroundKeyStore.state.apiKey === key) return;
+      setPlaygroundKey(key);
+      if (browserKeyMode) setKeyEpoch((epoch) => epoch + 1);
+    },
+    [browserKeyMode],
+  );
   const debug = useMemo(() => isDebugRequested(), []);
   const initialLayout = useMemo(
     () => selectTasklaneLayout(layoutHostWidth),
@@ -141,6 +151,7 @@ export function TasklanePage() {
             onResumeIntentHandled={() => setResumeIntent(false)}
             autoStartVoice={autoStartVoice}
             onAutoStartVoiceHandled={() => setAutoStartVoice(false)}
+            onOpenAIApiKeySave={saveElevenLabsOpenAIKey}
           />
         </tasklaneM.Provider>
       ) : connector ? null : (
@@ -206,6 +217,7 @@ interface TasklaneWorkspaceProps {
   readonly onResumeIntentHandled: () => void;
   readonly autoStartVoice: boolean;
   readonly onAutoStartVoiceHandled: () => void;
+  readonly onOpenAIApiKeySave: (key: string) => void;
 }
 
 function TasklaneWorkspace({
@@ -218,13 +230,16 @@ function TasklaneWorkspace({
   onResumeIntentHandled,
   autoStartVoice,
   onAutoStartVoiceHandled,
+  onOpenAIApiKeySave,
 }: TasklaneWorkspaceProps) {
   const { enqueueIntent, connectionStatus, isProcessing } =
     tasklaneM.useMaelstrom();
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const {
     state: voiceState,
     error: voiceError,
     connect: connectVoice,
+    disconnect: disconnectVoice,
   } = tasklaneM.useVoice();
   const thinking = isProcessing || voiceState === 'thinking';
   const browserKeyMode = usesBrowserKey();
@@ -335,8 +350,21 @@ function TasklaneWorkspace({
       <TasklaneHeader>
         <VoiceProviderSelect
           useVoice={tasklaneM.useVoice}
-          options={TASKLANE_VOICE_PROVIDERS}
-        />
+          options={TASKLANE_VOICE_PROVIDERS.filter((provider) =>
+            availableVoiceProviders().includes(provider),
+          )}
+          compactMenu
+          onSetupRequired={() =>
+            setConversationSetupRequest((value) => value + 1)
+          }
+        >
+          <StandaloneSpeech
+            embedded
+            disconnectConversation={disconnectVoice}
+            onOpenAIApiKeySave={onOpenAIApiKeySave}
+            requestConversationSetup={conversationSetupRequest}
+          />
+        </VoiceProviderSelect>
         {browserKeyMode && (
           <button
             type="button"

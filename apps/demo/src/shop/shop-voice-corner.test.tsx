@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EMPTY_VOICE_OBSERVATIONS } from '../lib/__tests__/fake-realtime-session';
 import { createVoiceMuteToggleStub } from '../lib/__tests__/voice-mute-toggle-stub';
+import {
+  releaseSpeechAdmission,
+  reserveSpeechAdmission,
+} from '../lib/speech-admission';
 import type { DemoVoiceProvider } from '../lib/voice-provider';
 
 type ShopVoiceResult = UseVoiceResult<DemoVoiceProvider>;
@@ -154,6 +158,16 @@ describe('ShopVoiceCorner', () => {
     expect(prepareBrowserOpenAIVoice).toHaveBeenCalledTimes(1);
     expect(orbClick).toHaveBeenCalledTimes(1);
     expect(onRequireKey).not.toHaveBeenCalled();
+  });
+
+  it('blocks starting a conversation while standalone speech owns admission', () => {
+    const owner = reserveSpeechAdmission();
+    expect(owner).not.toBeNull();
+    const { getByTestId } = renderCorner('idle');
+    fireEvent.click(getByTestId('voice-orb'));
+    expect(orbClick).not.toHaveBeenCalled();
+    expect(prepareBrowserOpenAIVoice).not.toHaveBeenCalled();
+    releaseSpeechAdmission(owner!);
   });
 
   it('prepares the browser voice before reconnecting from error', () => {

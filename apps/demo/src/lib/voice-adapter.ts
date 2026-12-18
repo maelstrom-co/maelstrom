@@ -14,7 +14,7 @@ import {
   createLocalDemoGreetingSynthesizer,
   DEMO_OPENAI_VOICE,
 } from './demo-greeting-tts';
-import { isElevenLabsLocalTestingAvailable } from './elevenlabs-local-testing';
+import { isElevenLabsOriginAvailable } from './elevenlabs-origin-availability';
 import { getElevenLabsSignedUrl } from './elevenlabs-signed-url';
 import { isHosted, usesBrowserKey } from './hosted-mode';
 import { HOSTED_VAD_MODEL } from './hosted-vad';
@@ -72,8 +72,10 @@ export function createAdapter(
 ): RealtimeProviderAdapter {
   const browserKeyMode = usesBrowserKey();
   if (provider === 'elevenlabs') {
-    if (!isElevenLabsLocalTestingAvailable()) {
-      throw new Error('ElevenLabs is available only for local testing');
+    if (!isElevenLabsOriginAvailable()) {
+      throw new Error(
+        'ElevenLabs requires HTTPS, or local development over loopback HTTP',
+      );
     }
     const setup = playgroundKeyStore.state;
     const initialVoiceId = setup.elevenLabsVoiceId ?? 'setup-required';
@@ -88,7 +90,7 @@ export function createAdapter(
         const currentSetup = playgroundKeyStore.state;
         if (
           signal.aborted ||
-          !isElevenLabsLocalTestingAvailable() ||
+          !isElevenLabsOriginAvailable() ||
           !currentSetup.apiKey ||
           !currentSetup.elevenLabsApiKey ||
           !currentSetup.elevenLabsAgentId ||

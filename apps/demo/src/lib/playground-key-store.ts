@@ -7,6 +7,9 @@ export interface PlaygroundKeyState {
   readonly elevenLabsApiKey: string | null;
   readonly elevenLabsAgentId: string | null;
   readonly elevenLabsVoiceId: string | null;
+  readonly elevenLabsSetupReceipt: object | null;
+  readonly speechElevenLabsApiKey: string | null;
+  readonly speechElevenLabsVoiceId: string | null;
 }
 
 /**
@@ -39,60 +42,135 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', removeLegacyKeyWrittenByAnotherTab);
 }
 
+let conversationSetupGeneration = 0;
+
+export function beginElevenLabsConversationSetup(): number {
+  conversationSetupGeneration += 1;
+  return conversationSetupGeneration;
+}
+
+export function isCurrentElevenLabsConversationSetup(
+  generation: number,
+): boolean {
+  return conversationSetupGeneration === generation;
+}
+
 export const playgroundKeyStore = new Store<PlaygroundKeyState>({
   apiKey: null,
   elevenLabsApiKey: null,
   elevenLabsAgentId: null,
   elevenLabsVoiceId: null,
+  elevenLabsSetupReceipt: null,
+  speechElevenLabsApiKey: null,
+  speechElevenLabsVoiceId: null,
 });
 
 export function setPlaygroundKey(apiKey: string): void {
+  beginElevenLabsConversationSetup();
   playgroundKeyStore.setState((state) =>
     state.apiKey === apiKey ? state : { ...state, apiKey },
   );
 }
 
 export function clearPlaygroundKey(): void {
+  beginElevenLabsConversationSetup();
   playgroundKeyStore.setState((state) => ({ ...state, apiKey: null }));
   removeLegacyPersistedKey();
 }
 
 export function setElevenLabsApiKey(elevenLabsApiKey: string): void {
+  beginElevenLabsConversationSetup();
   playgroundKeyStore.setState((state) =>
     state.elevenLabsApiKey === elevenLabsApiKey
       ? state
-      : { ...state, elevenLabsApiKey },
+      : {
+          ...state,
+          elevenLabsApiKey,
+          elevenLabsAgentId: null,
+          elevenLabsVoiceId: null,
+          elevenLabsSetupReceipt: null,
+        },
   );
 }
 
 export function clearElevenLabsApiKey(): void {
+  beginElevenLabsConversationSetup();
   playgroundKeyStore.setState((state) => ({
     ...state,
     elevenLabsApiKey: null,
     elevenLabsAgentId: null,
     elevenLabsVoiceId: null,
+    elevenLabsSetupReceipt: null,
+    speechElevenLabsApiKey: null,
+    speechElevenLabsVoiceId: null,
   }));
 }
 
 export function clearElevenLabsAgentId(): void {
+  beginElevenLabsConversationSetup();
   playgroundKeyStore.setState((state) => ({
     ...state,
     elevenLabsAgentId: null,
+    elevenLabsSetupReceipt: null,
   }));
 }
 
 export function setElevenLabsAgentId(elevenLabsAgentId: string): void {
+  beginElevenLabsConversationSetup();
   playgroundKeyStore.setState((state) =>
     state.elevenLabsAgentId === elevenLabsAgentId
       ? state
-      : { ...state, elevenLabsAgentId },
+      : { ...state, elevenLabsAgentId, elevenLabsSetupReceipt: null },
   );
 }
 
 export function setElevenLabsVoiceId(elevenLabsVoiceId: string): void {
+  beginElevenLabsConversationSetup();
   playgroundKeyStore.setState((state) =>
     state.elevenLabsVoiceId === elevenLabsVoiceId
       ? state
-      : { ...state, elevenLabsVoiceId },
+      : {
+          ...state,
+          elevenLabsVoiceId,
+          elevenLabsAgentId: null,
+          elevenLabsSetupReceipt: null,
+        },
   );
+}
+
+export function setSpeechElevenLabsSetup(
+  apiKey: string,
+  voiceId: string,
+): void {
+  playgroundKeyStore.setState((state) => ({
+    ...state,
+    speechElevenLabsApiKey: apiKey,
+    speechElevenLabsVoiceId: voiceId,
+  }));
+}
+
+export function clearSpeechElevenLabsSetup(): void {
+  playgroundKeyStore.setState((state) => ({
+    ...state,
+    speechElevenLabsApiKey: null,
+    speechElevenLabsVoiceId: null,
+  }));
+}
+
+export function setElevenLabsConversationSetup(setup: {
+  readonly openAIApiKey?: string;
+  readonly apiKey: string;
+  readonly voiceId: string;
+  readonly agentId: string;
+  readonly receipt: object | null;
+}): void {
+  beginElevenLabsConversationSetup();
+  playgroundKeyStore.setState((state) => ({
+    ...state,
+    apiKey: setup.openAIApiKey ?? state.apiKey,
+    elevenLabsApiKey: setup.apiKey,
+    elevenLabsAgentId: setup.agentId,
+    elevenLabsVoiceId: setup.voiceId,
+    elevenLabsSetupReceipt: setup.receipt,
+  }));
 }

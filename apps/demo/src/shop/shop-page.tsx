@@ -12,6 +12,7 @@ import {
 } from 'react';
 
 import { KeyDrawer } from '../components/key-drawer';
+import { StandaloneSpeech } from '../components/standalone-speech';
 import { VoiceProviderSelect } from '../components/voice-provider-select';
 import { createDemoConnector } from '../lib/connector';
 import { isDebugRequested } from '../lib/debug-mode';
@@ -31,7 +32,10 @@ import {
   setPlaygroundKey,
 } from '../lib/playground-key-store';
 import { prepareBrowserOpenAIVoice } from '../lib/voice-adapter';
-import { voiceProviderStore } from '../lib/voice-provider';
+import {
+  availableVoiceProviders,
+  voiceProviderStore,
+} from '../lib/voice-provider';
 import { selectShopLayout } from './default-layout';
 import { shopM } from './maelstrom';
 import { ShopAgentReply } from './shop-agent-reply';
@@ -87,13 +91,14 @@ export function ShopPage() {
   // and keyEpoch is the dependency so a new epoch mints a new id.
   // oxlint-disable-next-line react/exhaustive-deps -- Session epochs and queued-resume transitions are the intentional triggers.
   const sessionId = useMemo(() => SessionId(), [keyEpoch]);
+  const connectorApiKey = browserKeyMode ? apiKey : null;
   const connector = useMemo(() => {
-    if (browserKeyMode && !apiKey) return null;
+    if (browserKeyMode && !connectorApiKey) return null;
     return createDemoConnector({
       sessionId,
       getApiKey: () => playgroundKeyStore.state.apiKey,
     });
-  }, [apiKey, browserKeyMode, sessionId]);
+  }, [browserKeyMode, connectorApiKey, sessionId]);
   useEffect(() => {
     if (connector && layoutHostWidth !== null) return;
     const layoutHost = layoutHostRef.current;
@@ -106,6 +111,14 @@ export function ShopPage() {
     observer.observe(layoutHost);
     return () => observer.disconnect();
   }, [connector, layoutHostWidth]);
+  const saveElevenLabsOpenAIKey = useCallback(
+    (key: string) => {
+      if (playgroundKeyStore.state.apiKey === key) return;
+      setPlaygroundKey(key);
+      if (browserKeyMode) setKeyEpoch((epoch) => epoch + 1);
+    },
+    [browserKeyMode],
+  );
   const debug = useMemo(() => isDebugRequested(), []);
   const initialLayout = useMemo(
     () => selectShopLayout(chartHostWidth(layoutHostWidth)),
@@ -137,6 +150,7 @@ export function ShopPage() {
             onResumeIntentHandled={() => setResumeIntent(false)}
             autoStartVoice={autoStartVoice}
             onAutoStartVoiceHandled={() => setAutoStartVoice(false)}
+            onOpenAIApiKeySave={saveElevenLabsOpenAIKey}
           />
         </shopM.Provider>
       ) : connector ? null : (
@@ -202,6 +216,7 @@ interface ShopWorkspaceProps {
   readonly onResumeIntentHandled: () => void;
   readonly autoStartVoice: boolean;
   readonly onAutoStartVoiceHandled: () => void;
+  readonly onOpenAIApiKeySave: (key: string) => void;
 }
 
 function ShopWorkspace({
@@ -214,13 +229,16 @@ function ShopWorkspace({
   onResumeIntentHandled,
   autoStartVoice,
   onAutoStartVoiceHandled,
+  onOpenAIApiKeySave,
 }: ShopWorkspaceProps) {
   const { connectionStatus, isProcessing } = shopM.useMaelstrom();
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const { run: agentRun } = shopM.useAgentRun();
   const {
     state: voiceState,
     error: voiceError,
     connect: connectVoice,
+    disconnect: disconnectVoice,
   } = shopM.useVoice();
   const thinking =
     isProcessing || voiceState === 'thinking' || isAgentRunOpen(agentRun);
@@ -287,8 +305,21 @@ function ShopWorkspace({
       <ShopHeader>
         <VoiceProviderSelect
           useVoice={shopM.useVoice}
-          options={SHOP_VOICE_PROVIDERS}
-        />
+          options={SHOP_VOICE_PROVIDERS.filter((provider) =>
+            availableVoiceProviders().includes(provider),
+          )}
+          compactMenu
+          onSetupRequired={() =>
+            setConversationSetupRequest((value) => value + 1)
+          }
+        >
+          <StandaloneSpeech
+            embedded
+            disconnectConversation={disconnectVoice}
+            onOpenAIApiKeySave={onOpenAIApiKeySave}
+            requestConversationSetup={conversationSetupRequest}
+          />
+        </VoiceProviderSelect>
         {browserKeyMode && (
           <button
             type="button"

@@ -1,3 +1,4 @@
+import { SessionId } from '@maelstrom-co/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { TASKLANE_GREETING } from '../lib/demo-greeting-tts';
@@ -57,7 +58,8 @@ vi.mock('../shop/maelstrom', () => {
   throw new Error('the Tasklane instance must not load the shop instance');
 });
 
-const { TASKLANE_OPENING_INSTRUCTIONS } = await import('./maelstrom');
+const { TASKLANE_OPENING_INSTRUCTIONS, tasklaneVoiceOpening } =
+  await import('./maelstrom');
 const { tasklaneRequestReferences } = await import('./request-references');
 const { tasklaneSettleSignal } = await import('./settle-signal');
 const { tasklaneInstanceLifetime } = await import('./instance-lifetime');
@@ -96,7 +98,11 @@ describe('Tasklane instance', () => {
   it('offers GPT-Live and OpenAI Realtime through the shared demo voice wiring', () => {
     const [options] = state.realtimeOptions;
     expect(options?.providers).toBe(TASKLANE_VOICE_PROVIDERS);
-    expect(TASKLANE_VOICE_PROVIDERS).toEqual(['live', 'realtime']);
+    expect(TASKLANE_VOICE_PROVIDERS).toEqual([
+      'live',
+      'realtime',
+      'elevenlabs',
+    ]);
     expect(options).not.toHaveProperty('onSession');
     expect(options).not.toHaveProperty('greeting');
     expect(options).not.toHaveProperty('generatedOpening');
@@ -110,6 +116,9 @@ describe('Tasklane instance', () => {
     expect(opening({ provider: 'realtime' })).toEqual({
       greeting: { text: TASKLANE_GREETING },
     });
+    expect(
+      tasklaneVoiceOpening({ provider: 'elevenlabs', sessionId: SessionId() }),
+    ).toBeUndefined();
     expect(TASKLANE_OPENING_INSTRUCTIONS).toContain('Tasklane');
     expect(TASKLANE_OPENING_INSTRUCTIONS).toContain('Maelstrom');
     expect(TASKLANE_OPENING_INSTRUCTIONS).toMatch(/^Greet in English,/);

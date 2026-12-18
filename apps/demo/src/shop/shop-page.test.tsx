@@ -517,29 +517,29 @@ describe('ShopPage chrome', () => {
     expect(h.engine.historyReads()).toEqual([sessionId]);
   });
 
-  it('offers only GPT-Live and OpenAI Realtime in the voice picker', async () => {
+  it('offers the available conversations and standalone speech in one Voice menu', async () => {
     const h = await renderShop();
 
-    const picker = h.view.getByRole('combobox', { name: 'Voice provider' });
+    fireEvent.click(h.view.getByText('Voice'));
+    expect(h.view.getByRole('button', { name: 'GPT-Live' })).toBeTruthy();
     expect(
-      Array.from(
-        picker.querySelectorAll('option'),
-        (option) => option.textContent,
-      ),
-    ).toEqual(['GPT-Live', 'OpenAI Realtime']);
+      h.view.getByRole('button', { name: 'OpenAI Realtime' }),
+    ).toBeTruthy();
     expect(
-      h.view.getByRole('option', { name: 'GPT-Live', selected: true }),
+      h.view.getByRole('button', { name: 'ElevenLabs Agents' }),
+    ).toBeTruthy();
+    expect(
+      h.view.getByRole('button', { name: /elevenlabs text-to-speech/i }),
     ).toBeTruthy();
   });
 
-  it('switches the shop voice session from the picker', async () => {
+  it('switches the shop voice session from the Voice menu', async () => {
     const switchProvider = vi.fn(async () => {});
     voiceResult.switchProvider = switchProvider;
     const h = await renderShop();
 
-    fireEvent.change(h.view.getByRole('combobox', { name: 'Voice provider' }), {
-      target: { value: 'realtime' },
-    });
+    fireEvent.click(h.view.getByText('Voice'));
+    fireEvent.click(h.view.getByRole('button', { name: 'OpenAI Realtime' }));
 
     expect(switchProvider).toHaveBeenCalledWith('realtime');
   });

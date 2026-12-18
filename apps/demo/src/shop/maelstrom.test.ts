@@ -92,7 +92,7 @@ describe('shop instance', () => {
   it('offers GPT-Live and OpenAI Realtime with no spoken opening', () => {
     const [options] = state.realtimeOptions;
     expect(options?.providers).toBe(SHOP_VOICE_PROVIDERS);
-    expect(SHOP_VOICE_PROVIDERS).toEqual(['live', 'realtime']);
+    expect(SHOP_VOICE_PROVIDERS).toEqual(['live', 'realtime', 'elevenlabs']);
     expect(options).not.toHaveProperty('onSession');
     expect(options).not.toHaveProperty('opening');
     expect(options).not.toHaveProperty('greeting');

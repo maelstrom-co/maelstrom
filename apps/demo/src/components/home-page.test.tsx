@@ -18,9 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPlaygroundKey,
   playgroundKeyStore,
-  setElevenLabsAgentId,
-  setElevenLabsApiKey,
-  setElevenLabsVoiceId,
+  setElevenLabsConversationSetup,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
 import { speechAdmissionStore } from '../lib/speech-admission';
@@ -93,11 +91,9 @@ vi.doMock('./vessel-option-sync', () => ({ VesselOptionSync: () => null }));
 vi.doMock('./standalone-speech', () => ({
   StandaloneSpeech: ({
     onOpenAIApiKeySave,
-    onConversationSetupSaved,
     setCleanupMessage,
   }: {
     onOpenAIApiKeySave: (apiKey: string) => void;
-    onConversationSetupSaved?: () => void;
     setCleanupMessage?: (message: string) => void;
   }) => (
     <>
@@ -106,15 +102,6 @@ vi.doMock('./standalone-speech', () => ({
         onClick={() => onOpenAIApiKeySave('visitor-openai-key-for-setup')}
       >
         Save standalone OpenAI key
-      </button>
-      <button
-        type="button"
-        onClick={() => {
-          selectVoiceProvider('elevenlabs');
-          onConversationSetupSaved?.();
-        }}
-      >
-        Complete ElevenLabs setup
       </button>
       <button
         type="button"
@@ -188,30 +175,6 @@ afterEach(() => {
 });
 
 describe('HomePage voice key errors', () => {
-  it('reports a failed setup switch and restores the active provider selection', async () => {
-    voiceResult = {
-      ...voiceResult,
-      provider: 'live',
-      switchProvider: async () => {
-        throw new Error('private switch detail');
-      },
-    };
-    const view = await renderHome();
-    const menu = view.getByText('Voice').closest('details');
-    fireEvent.click(view.getByText('Voice'));
-    fireEvent.click(
-      view.getByRole('button', { name: /complete elevenlabs setup/i }),
-    );
-    await waitFor(() => expect(voiceProviderStore.state.provider).toBe('live'));
-    expect(menu?.open).toBe(false);
-    expect(view.getByRole('alert').textContent).toContain(
-      'Could not switch voice provider. Try again.',
-    );
-    expect(view.getByRole('alert').textContent).not.toContain(
-      'private switch detail',
-    );
-  });
-
   it('clears the setup-switch alert when a menu retry activates ElevenLabs', async () => {
     let switchAttempts = 0;
     voiceResult = {
@@ -224,14 +187,15 @@ describe('HomePage voice key errors', () => {
       },
     };
     const view = await renderHome();
+    setElevenLabsConversationSetup({
+      apiKey: 'visitor-elevenlabs-key',
+      voiceId: 'visitor-voice',
+      agentId: 'visitor-agent',
+      receipt: {},
+    });
     openVoiceMenu(view);
-    fireEvent.click(
-      view.getByRole('button', { name: /complete elevenlabs setup/i }),
-    );
+    fireEvent.click(view.getByRole('button', { name: /elevenlabs agents/i }));
     await waitFor(() => expect(view.getByRole('alert')).toBeTruthy());
-    setElevenLabsApiKey('visitor-elevenlabs-key');
-    setElevenLabsAgentId('visitor-agent');
-    setElevenLabsVoiceId('visitor-voice');
 
     openVoiceMenu(view);
     fireEvent.click(view.getByRole('button', { name: /elevenlabs agents/i }));
