@@ -31,9 +31,11 @@ import {
   connectorAttempt,
   CloudAdmissionError,
   CloudConnector,
+  ConnectorError,
   ConnectionManager,
   type CloudVoiceEvent,
   prepareSessionToken,
+  SessionTokenError,
 } from '../../../../index.js';
 import { buildEnvelope } from './connector-test-helpers.js';
 import { FakeWebSocket, installFakeWebSocket } from './fake-websocket.js';
@@ -113,6 +115,274 @@ async function admit(connector: CloudConnector = create()) {
   await pending;
   return connector;
 }
+test('Cloud preparation opens before token settlement and adopts an already-open socket once', async () => {
+  let resolveToken!: (value: ReturnType<typeof token>) => void;
+  const pendingToken = new Promise<ReturnType<typeof token>>((resolve) => {
+    resolveToken = resolve;
+  });
+  const preparing = CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: pendingToken,
+  });
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  const provisional = socket();
+  provisional.emitOpen();
+  resolveToken(token());
+  const connector = await preparing;
+  connectors.push(connector);
+  const connecting = connector.connect(SessionId('thread-1'));
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  expect(provisional.sent).toHaveLength(1);
+  expect(JSON.parse(provisional.sent[0] as string)).toMatchObject({
+    type: 'runtime.authenticate',
+    sessionId: 'thread-1',
+    token: 'A'.repeat(43),
+  });
+  provisional.emitJson(ready());
+  await connecting;
+  expect(provisional.sent).toHaveLength(1);
+});
+
+test('Cloud preparation retains its provisional timeout after token settlement until adoption', async () => {
+  const connector = await CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.resolve(token()),
+  });
+  connectors.push(connector);
+  const provisional = socket();
+  await clock.tickAsync(5_000);
+  expect(provisional.readyState).toBe(FakeWebSocket.CLOSED);
+  const connecting = connector.connect(SessionId('thread-1'));
+  expect(FakeWebSocket.instances).toHaveLength(2);
+  const fallback = socket();
+  fallback.emitOpen();
+  fallback.emitJson(ready());
+  await connecting;
+});
+
+test('Cloud preparation also adopts a connecting socket when the token settles first', async () => {
+  const connector = await CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.resolve(token()),
+  });
+  connectors.push(connector);
+  const provisional = socket();
+  const connecting = connector.connect(SessionId('thread-1'));
+  expect(FakeWebSocket.instances).toHaveLength(1);
+  expect(provisional.sent).toHaveLength(0);
+  provisional.emitOpen();
+  expect(provisional.sent).toHaveLength(1);
+  provisional.emitJson(ready());
+  await connecting;
+  expect(provisional.sent).toHaveLength(1);
+});
+
+test('Cloud preparation closes timed-out provisional sockets and falls back without reacquiring authority', async () => {
+  let resolveToken!: (value: ReturnType<typeof token>) => void;
+  const pendingToken = new Promise<ReturnType<typeof token>>((resolve) => {
+    resolveToken = resolve;
+  });
+  const preparing = CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: pendingToken,
+  });
+  const provisional = socket();
+  await clock.tickAsync(5_000);
+  expect(provisional.readyState).toBe(FakeWebSocket.CLOSED);
+  resolveToken(token());
+  const connector = await preparing;
+  connectors.push(connector);
+  const connecting = connector.connect(SessionId('thread-1'));
+  expect(FakeWebSocket.instances).toHaveLength(2);
+  const fallback = socket();
+  fallback.emitOpen();
+  expect(fallback.sent).toHaveLength(1);
+  fallback.emitJson(ready({ expiresAt: token().expiresAt }));
+  await connecting;
+});
+
+test('Cloud preparation cancellation after token settlement closes and fences the provisional socket', async () => {
+  const controller = new AbortController();
+  const connector = await CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.resolve(token()),
+    signal: controller.signal,
+  });
+  connectors.push(connector);
+  const provisional = socket();
+  controller.abort();
+  expect(provisional.readyState).toBe(FakeWebSocket.CLOSED);
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toMatchObject({
+    message: 'Cloud preparation cancelled.',
+  });
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toMatchObject({
+    message: 'Cloud preparation cancelled.',
+  });
+  await connector.disconnect();
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toMatchObject({
+    message: 'Cloud preparation cancelled.',
+  });
+  expect(FakeWebSocket.instances).toHaveLength(1);
+});
+
+test('Cloud preparation abort remains terminal through disconnect before first connect', async () => {
+  const controller = new AbortController();
+  const connector = await CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.resolve(token()),
+    signal: controller.signal,
+  });
+  connectors.push(connector);
+  const provisional = socket();
+  controller.abort();
+  await connector.disconnect();
+  expect(provisional.readyState).toBe(FakeWebSocket.CLOSED);
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toMatchObject({
+    message: 'Cloud preparation cancelled.',
+  });
+  expect(FakeWebSocket.instances).toHaveLength(1);
+});
+
+test('Cloud preparation cancellation and token failure close the provisional socket', async () => {
+  const controller = new AbortController();
+  let resolveToken!: (value: ReturnType<typeof token>) => void;
+  const pendingToken = new Promise<ReturnType<typeof token>>((resolve) => {
+    resolveToken = resolve;
+  });
+  const preparing = CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: pendingToken,
+    signal: controller.signal,
+  });
+  const provisional = socket();
+  controller.abort();
+  await expect(preparing).rejects.toMatchObject({
+    message: 'Cloud preparation cancelled.',
+  });
+  expect(provisional.readyState).toBe(FakeWebSocket.CLOSED);
+  resolveToken(token());
+
+  const rejected = CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.reject(new Error('private token failure')),
+  });
+  const failedSocket = socket();
+  await expect(rejected).rejects.toMatchObject({
+    code: 'outcome_unknown',
+    message: 'Session operation outcome unknown.',
+  });
+  expect(failedSocket.readyState).toBe(FakeWebSocket.CLOSED);
+
+  const expired = CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.resolve({ ...token(), expiresAt: Date.now() }),
+  });
+  const expiredSocket = socket();
+  await expect(expired).rejects.toMatchObject({ code: 'invalid_request' });
+  expect(expiredSocket.readyState).toBe(FakeWebSocket.CLOSED);
+});
+
+test('Cloud preparation observes token rejection before pre-abort and WebSocket-construction failures', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let rejectPreAborted!: (error: Error) => void;
+  const preAbortedToken = new Promise<ReturnType<typeof token>>((_, reject) => {
+    rejectPreAborted = reject;
+  });
+  await expect(
+    CloudConnector.prepare({
+      url: 'wss://runtime.example/connect',
+      sessionId: 'thread-1',
+      sessionToken: preAbortedToken,
+      signal: controller.signal,
+    }),
+  ).rejects.toMatchObject({ code: 'invalid_request' });
+  rejectPreAborted(new Error('pre-aborted secret'));
+  await Promise.resolve();
+
+  const originalWebSocket = globalThis.WebSocket;
+  globalThis.WebSocket = class extends FakeWebSocket {
+    constructor(url: string) {
+      super(url);
+      throw new Error('socket constructor secret');
+    }
+  } as unknown as typeof WebSocket;
+  let rejectAfterSocketFailure!: (error: Error) => void;
+  const socketFailureToken = new Promise<ReturnType<typeof token>>(
+    (_, reject) => {
+      rejectAfterSocketFailure = reject;
+    },
+  );
+  try {
+    await expect(
+      CloudConnector.prepare({
+        url: 'wss://runtime.example/connect',
+        sessionId: 'thread-1',
+        sessionToken: socketFailureToken,
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_request' });
+  } finally {
+    globalThis.WebSocket = originalWebSocket;
+  }
+  rejectAfterSocketFailure(new Error('socket-failure secret'));
+  await Promise.resolve();
+});
+
+test('Cloud preparation sanitizes rejected token promises to bounded lifecycle outcomes', async () => {
+  const unknown = CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.reject(
+      new ConnectorError('transport', 'untrusted connector message'),
+    ),
+  });
+  const unknownError = await unknown.catch((error: unknown) => error);
+  expect(unknownError).toBeInstanceOf(SessionTokenError);
+  expect(unknownError).toMatchObject({
+    code: 'outcome_unknown',
+    message: 'Session operation outcome unknown.',
+  });
+  expect((unknownError as Error).cause).toBeUndefined();
+
+  const known = CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.reject({ code: 'denied', message: 'private detail' }),
+  });
+  const knownError = await known.catch((error: unknown) => error);
+  expect(knownError).toBeInstanceOf(SessionTokenError);
+  expect(knownError).toMatchObject({
+    code: 'denied',
+    message: 'Session access denied.',
+  });
+  expect((knownError as Error).message).not.toContain('private detail');
+});
+
+test('retiring a prepared Cloud connector closes its socket and prevents a stale connect', async () => {
+  const connector = await CloudConnector.prepare({
+    url: 'wss://runtime.example/connect',
+    sessionId: 'thread-1',
+    sessionToken: Promise.resolve(token()),
+  });
+  connectors.push(connector);
+  const provisional = socket();
+  connector.retireSession('thread-1');
+  await Promise.resolve();
+  await expect(connector.connect(SessionId('thread-1'))).rejects.toMatchObject({
+    message: 'Session installation retired.',
+  });
+  expect(provisional.readyState).toBe(FakeWebSocket.CLOSED);
+});
+
 test('Cloud voice uses only the admitted socket, correlates SDP, and drops stale or malformed events', async () => {
   const connector = await admit();
   const ws = socket();
