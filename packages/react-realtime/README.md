@@ -145,7 +145,7 @@ session and provider-switch controls. It does not promise a fixed event sequence
 
 Render the current `state` rather than inferring success from a fixed order. There is no universal state sequence across providers and no universal retry policy. Use the typed error code and your own deployment policy to decide whether to request microphone permission, repair token minting, inspect the connection, or offer a reconnect.
 
-`turnControl` is a capability, not a constant. Speech-native adapters leave it undefined because the provider owns turn detection. Adapters that require explicit turn boundaries expose it, and application code should render hold-to-talk only while it is present.
+`turnControl` is a runtime capability, not a provider-class constant. OpenAI Live exposes it after a connection establishes its turn mode, in both automatic and manual modes; `startTurn()` and `endTurn()` are no-ops in automatic mode, while `setTurnMode()` switches modes without reconnecting. OpenAI Realtime does not expose `turnControl`. LiveKit exposes manual control when available, but has no `setTurnMode`; once it degrades to manual or runs with `vad: false`, manual is the only mode. Render hold-to-talk only when `turnControl` is present, and offer a mode switch only when `turnControl.setTurnMode` is present. Read `turnMode` for the active mode.
 
 The React binding does not create a VAD controller. `LiveKitAdapter` drives the
 provider-neutral engine from `@maelstrom-co/realtime-vad`; applications deploy
