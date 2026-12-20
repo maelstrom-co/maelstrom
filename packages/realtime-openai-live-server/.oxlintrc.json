@@ -52,7 +52,7 @@
           },
           {
             "name": "@maelstrom-co/realtime-elevenlabs",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime-elevenlabs \u2014 it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/realtime-elevenlabs — it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           }
         ],
         "patterns": [
