@@ -23,6 +23,8 @@ import {
   clearElevenLabsApiKey,
   clearPlaygroundKey,
   playgroundKeyStore,
+  setElevenLabsConversationSetup,
+  setSpeechElevenLabsSetup,
 } from '../lib/playground-key-store';
 import {
   releaseSpeechAdmission,
@@ -53,8 +55,8 @@ vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
     receipt: {},
   })),
 }));
-vi.mock('../lib/elevenlabs-local-testing', () => ({
-  isElevenLabsLocalTestingAvailable: () => import.meta.env.VITE_HOSTED !== '1',
+vi.mock('../lib/elevenlabs-origin-availability', () => ({
+  isElevenLabsOriginAvailable: () => true,
 }));
 
 const disconnect = vi.fn(async () => {});
@@ -119,12 +121,13 @@ async function chooseAndSaveKey(
 ) {
   render(
     <StandaloneSpeech
+      embedded
       disconnectConversation={disconnect}
       createAudioContext={contextFactory}
       testTransport={transport}
     />,
   );
-  fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+  fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
   fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
     target: { value: 'visitor-key' },
   });
@@ -136,6 +139,10 @@ async function chooseAndSaveKey(
   });
   fireEvent.click(screen.getByRole('button', { name: /save/i }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  act(() => setSpeechElevenLabsSetup('visitor-key', 'visitor-voice'));
+  fireEvent.click(
+    screen.getByRole('button', { name: /elevenlabs text-to-speech/i }),
+  );
   disconnect.mockClear();
 }
 
@@ -170,21 +177,19 @@ function deferred() {
 }
 
 describe('StandaloneSpeech', () => {
-  it('does not claim local testing or offer setup in hosted mode', () => {
+  it('offers secure-origin ElevenLabs setup in hosted mode', () => {
     vi.stubEnv('VITE_HOSTED', '1');
     render(<StandaloneSpeech embedded disconnectConversation={disconnect} />);
 
     expect(
-      screen.getByText(
-        /unavailable in hosted mode.*local development loopback/i,
-      ),
+      screen.getByText(/add an OpenAI planning key, separate ElevenLabs key/i),
     ).toBeTruthy();
     expect(
-      screen.queryByRole('button', { name: /set up elevenlabs/i }),
-    ).toBeNull();
+      screen.getByRole('button', { name: /set up elevenlabs/i }),
+    ).toBeTruthy();
     expect(
-      screen.queryByRole('button', { name: /elevenlabs text-to-speech/i }),
-    ).toBeNull();
+      screen.getByRole('button', { name: /elevenlabs text-to-speech/i }),
+    ).toBeTruthy();
   });
 
   it('exposes local conversation setup and a separate speech action without selecting a provider', () => {
@@ -212,6 +217,147 @@ describe('StandaloneSpeech', () => {
     expect(disconnect).not.toHaveBeenCalled();
   });
 
+  it('saves standalone speech with only an ElevenLabs key and voice and creates no conversation agent', async () => {
+    selectVoiceProvider('live');
+    render(<StandaloneSpeech disconnectConversation={disconnect} />);
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'speech-only-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'speech-only-voice' },
+    });
+    expect(screen.queryByLabelText(/openai planning api key/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+    await waitFor(() =>
+      expect(playgroundKeyStore.state.speechElevenLabsVoiceId).toBe(
+        'speech-only-voice',
+      ),
+    );
+    expect(setupElevenLabsAgent).not.toHaveBeenCalled();
+    expect(playgroundKeyStore.state.apiKey).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsAgentId).toBeNull();
+    expect(voiceProviderStore.state.provider).toBe('live');
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/complete text/i)).toBeTruthy();
+    expect(
+      screen.getByText(/visitor-selected voice: speech-only-voice/i),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    expect(screen.getByLabelText(/elevenlabs api key/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/openai planning api key/i)).toBeNull();
+    expect(
+      screen.getByRole('button', { name: /remove speech setup/i }),
+    ).toBeTruthy();
+  });
+
+  it('uses speech-only credentials for synthesis without a conversation key', async () => {
+    const transport: SpeechTransport = async (request, emit) => {
+      expect(request.voiceId).toBe('speech-only-voice');
+      emit({ type: 'audio', audio: new Uint8Array([0, 64]) });
+      emit({ type: 'completed' });
+    };
+    selectVoiceProvider('live');
+    render(
+      <StandaloneSpeech
+        disconnectConversation={disconnect}
+        createAudioContext={createAudioContext}
+        testTransport={transport}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'speech-only-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'speech-only-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() =>
+      expect(screen.getByLabelText(/complete text/i)).toBeTruthy(),
+    );
+    fireEvent.change(screen.getByLabelText(/complete text/i), {
+      target: { value: 'speak this' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    await waitFor(() => expect(audioSources).toHaveLength(1));
+    expect(disconnect).toHaveBeenCalledOnce();
+    expect(playgroundKeyStore.state.apiKey).toBeNull();
+    expect(playgroundKeyStore.state.elevenLabsApiKey).toBeNull();
+  });
+
+  it('removes speech overrides without clearing conversation setup or its receipt', async () => {
+    const receipt = {};
+    setElevenLabsConversationSetup({
+      apiKey: 'conversation-key',
+      voiceId: 'conversation-voice',
+      agentId: 'conversation-agent',
+      receipt,
+    });
+    act(() => setSpeechElevenLabsSetup('speech-key', 'speech-voice'));
+    render(<StandaloneSpeech disconnectConversation={disconnect} />);
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'speech-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'speech-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() =>
+      expect(playgroundKeyStore.state.speechElevenLabsApiKey).toBe(
+        'speech-key',
+      ),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /remove speech setup/i }),
+    );
+
+    expect(playgroundKeyStore.state).toMatchObject({
+      elevenLabsApiKey: 'conversation-key',
+      elevenLabsVoiceId: 'conversation-voice',
+      elevenLabsAgentId: 'conversation-agent',
+      elevenLabsSetupReceipt: receipt,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
+    });
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    expect(
+      (screen.getByLabelText(/elevenlabs api key/i) as HTMLInputElement).value,
+    ).toBe('');
+    expect(
+      (screen.getByLabelText(/elevenlabs voice id/i) as HTMLInputElement).value,
+    ).toBe('');
+  });
+
+  it('does not use conversation credentials when separate speech setup is absent', () => {
+    setElevenLabsConversationSetup({
+      apiKey: 'conversation-key',
+      voiceId: 'conversation-voice',
+      agentId: 'conversation-agent',
+      receipt: {},
+    });
+    render(<StandaloneSpeech disconnectConversation={disconnect} />);
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+
+    expect(
+      (screen.getByLabelText(/elevenlabs api key/i) as HTMLInputElement).value,
+    ).toBe('');
+    expect(
+      (screen.getByLabelText(/elevenlabs voice id/i) as HTMLInputElement).value,
+    ).toBe('');
+    expect(screen.queryByLabelText(/complete text/i)).toBeNull();
+  });
+
   it('prompts for the separate key and cancellation leaves provider/session untouched', () => {
     render(<StandaloneSpeech disconnectConversation={disconnect} />);
     fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
@@ -230,8 +376,8 @@ describe('StandaloneSpeech', () => {
     vi.mocked(setupElevenLabsAgent).mockRejectedValueOnce(
       new ElevenLabsSetupError('REQUEST_FAILED', 'Safe setup failure.'),
     );
-    render(<StandaloneSpeech disconnectConversation={disconnect} />);
-    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    render(<StandaloneSpeech embedded disconnectConversation={disconnect} />);
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
       target: { value: 'visitor-key' },
     });
@@ -248,15 +394,13 @@ describe('StandaloneSpeech', () => {
       ),
     );
     fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
-    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('retires the current conversation when visitor agent or voice configuration changes', async () => {
     await chooseAndSaveKey();
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
       target: { value: 'replacement-voice' },
     });
@@ -268,9 +412,7 @@ describe('StandaloneSpeech', () => {
 
   it('retires the conversation when only the visitor ElevenLabs key changes', async () => {
     await chooseAndSaveKey();
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
       target: { value: 'replacement-visitor-key' },
     });
@@ -287,19 +429,16 @@ describe('StandaloneSpeech', () => {
       receipt: {},
     });
     disconnect.mockRejectedValueOnce(new Error('private shutdown detail'));
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
       target: { value: 'replacement-voice' },
     });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    const shutdownStatus = screen
-      .getAllByRole('status')
-      .find((status) => status.textContent?.includes('Voice shutdown failed.'));
-    expect(shutdownStatus?.textContent).toContain(
-      'Voice shutdown failed. Try ending voice again before continuing.',
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    const shutdownStatus = screen.getByRole('alert');
+    expect(shutdownStatus.textContent).toContain(
+      'Voice could not be shut down safely. End the current conversation and try again.',
     );
     expect(shutdownStatus?.textContent).not.toContain(
       'private shutdown detail',
@@ -309,9 +448,7 @@ describe('StandaloneSpeech', () => {
   it('lets visitors dismiss stale shutdown feedback after recovery', async () => {
     await chooseAndSaveKey();
     disconnect.mockRejectedValueOnce(new Error('private shutdown detail'));
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
     await waitFor(() =>
       expect(screen.getByRole('status').textContent).toContain(
@@ -354,9 +491,7 @@ describe('StandaloneSpeech', () => {
       screen.getByRole('button', { name: /elevenlabs text-to-speech/i }),
     );
     expect(details?.open).toBe(false);
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
 
     await waitFor(() =>
@@ -374,9 +509,7 @@ describe('StandaloneSpeech', () => {
   it('keeps local key removal effective and reports shutdown rejection', async () => {
     await chooseAndSaveKey();
     disconnect.mockRejectedValueOnce(new Error('private shutdown detail'));
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
 
     await waitFor(() =>
@@ -406,7 +539,9 @@ describe('StandaloneSpeech', () => {
       (screen.getByRole('button', { name: /speak/i }) as HTMLButtonElement)
         .disabled,
     ).toBe(true);
-    expect(screen.getByText(/available for local testing only/i)).toBeTruthy();
+    expect(
+      screen.getByText(/complete text is sent directly to elevenlabs/i),
+    ).toBeTruthy();
     expect(disconnect).not.toHaveBeenCalled();
   });
 
@@ -457,6 +592,11 @@ describe('StandaloneSpeech', () => {
     const signal = vi.mocked(cleanupElevenLabsAgent).mock.calls[0]?.[0].signal;
     expect(signal).toBeInstanceOf(AbortSignal);
     expect(speechAdmissionStore.state.owner).not.toBeNull();
+    const replacementReceipt = {};
+    playgroundKeyStore.setState((state) => ({
+      ...state,
+      elevenLabsSetupReceipt: replacementReceipt,
+    }));
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000);
@@ -471,7 +611,40 @@ describe('StandaloneSpeech', () => {
         ),
     ).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+    expect(playgroundKeyStore.state.elevenLabsSetupReceipt).toBe(
+      replacementReceipt,
+    );
     vi.useRealTimers();
+  });
+
+  it('reactively retires a receipt after an aborted cleanup settles across remount', async () => {
+    await chooseAndSaveKey();
+    const cleanupRequest = deferred();
+    vi.mocked(cleanupElevenLabsAgent).mockImplementationOnce(async () => {
+      await cleanupRequest.promise;
+      throw new ElevenLabsSetupError('UNKNOWN_OUTCOME', 'Deletion is unknown.');
+    });
+    cleanup();
+    const first = render(
+      <StandaloneSpeech disconnectConversation={disconnect} />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    );
+    await waitFor(() => expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce());
+    first.unmount();
+
+    render(<StandaloneSpeech disconnectConversation={disconnect} />);
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    cleanupRequest.resolve();
+    await waitFor(() =>
+      expect(playgroundKeyStore.state.elevenLabsSetupReceipt).toBeNull(),
+    );
+    expect(
+      screen.queryByRole('button', { name: /delete provisioned agent/i }),
+    ).toBeNull();
+    expect(screen.getByText(/not created by this page session/i)).toBeTruthy();
   });
 
   it('keeps the cleanup receipt retryable after a definitive predispatch failure', async () => {
@@ -503,6 +676,51 @@ describe('StandaloneSpeech', () => {
     await waitFor(() =>
       expect(cleanupElevenLabsAgent).toHaveBeenCalledTimes(2),
     );
+  });
+
+  it('stops speech-only synthesis when Manage replaces the ElevenLabs key', async () => {
+    const transport: SpeechTransport = (request, emit) =>
+      new Promise<void>((resolve) => {
+        emit({ type: 'audio', audio: new Uint8Array([0, 64]) });
+        request.signal?.addEventListener('abort', () => resolve(), {
+          once: true,
+        });
+      });
+    selectVoiceProvider('live');
+    render(
+      <StandaloneSpeech
+        disconnectConversation={disconnect}
+        createAudioContext={createAudioContext}
+        testTransport={transport}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs speech/i }));
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'speech-only-key' },
+    });
+    fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
+      target: { value: 'speech-only-voice' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() =>
+      expect(screen.getByLabelText(/complete text/i)).toBeTruthy(),
+    );
+    disconnect.mockClear();
+    fireEvent.change(screen.getByLabelText(/complete text/i), {
+      target: { value: 'complete text' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+    await waitFor(() => expect(audioSources).toHaveLength(1));
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /manage elevenlabs key/i }),
+    );
+    fireEvent.change(screen.getByLabelText(/elevenlabs api key/i), {
+      target: { value: 'replacement-speech-key' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^save$/i }));
+
+    expect(audioSources[0]?.stopped).toBe(true);
   });
 
   it('disables agent deletion while synthesis owns the admission reservation', async () => {
@@ -554,7 +772,7 @@ describe('StandaloneSpeech', () => {
     expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce();
   });
 
-  it('retains cleanup admission after unmount until the pending cleanup settles', async () => {
+  it('cancels cleanup before vendor deletion when unmounted during shutdown', async () => {
     await chooseAndSaveKey();
     const pendingDisconnect = deferred();
     disconnect.mockImplementationOnce(() => pendingDisconnect.promise);
@@ -568,7 +786,30 @@ describe('StandaloneSpeech', () => {
     expect(reserveSpeechAdmission()).toBeNull();
     pendingDisconnect.resolve();
     await waitFor(() => expect(speechAdmissionStore.state.owner).toBeNull());
-    expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce();
+    expect(cleanupElevenLabsAgent).not.toHaveBeenCalled();
+  });
+
+  it('aborts pending destructive cleanup before visitor credential removal', async () => {
+    await chooseAndSaveKey();
+    const cleanupRequest = deferred();
+    vi.mocked(cleanupElevenLabsAgent).mockImplementationOnce(
+      () => cleanupRequest.promise,
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete provisioned agent/i }),
+    );
+    await waitFor(() => expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce());
+    const signal = vi.mocked(cleanupElevenLabsAgent).mock.calls[0]?.[0].signal;
+    expect(signal?.aborted).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
+    fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
+
+    expect(signal?.aborted).toBe(true);
+    await waitFor(() =>
+      expect(playgroundKeyStore.state.elevenLabsApiKey).toBeNull(),
+    );
+    cleanupRequest.resolve();
   });
 
   it('does not let late cleanup completion clear a replacement setup', async () => {
@@ -586,10 +827,10 @@ describe('StandaloneSpeech', () => {
       screen.getByRole('button', { name: /delete provisioned agent/i }),
     );
     await waitFor(() => expect(cleanupElevenLabsAgent).toHaveBeenCalledOnce());
+    const cleanupSignal = vi.mocked(cleanupElevenLabsAgent).mock.calls[0]?.[0]
+      .signal;
 
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.change(screen.getByLabelText(/elevenlabs voice id/i), {
       target: { value: 'replacement-voice' },
     });
@@ -599,6 +840,7 @@ describe('StandaloneSpeech', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /save/i }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(cleanupSignal?.aborted).toBe(true);
 
     cleanupRequest.resolve();
     await waitFor(() =>
@@ -924,9 +1166,7 @@ describe('StandaloneSpeech', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /speak/i }));
     await waitFor(() => expect(audioSources).toHaveLength(1));
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
 
     expect(audioSources[0]?.stopped).toBe(true);
@@ -971,9 +1211,7 @@ describe('StandaloneSpeech', () => {
     fireEvent.click(screen.getByRole('button', { name: /speak/i }));
     expect(disconnect).toHaveBeenCalledOnce();
     expect(transport).not.toHaveBeenCalled();
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
     pendingDisconnect.resolve();
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -984,9 +1222,7 @@ describe('StandaloneSpeech', () => {
 
   it('clearing the ElevenLabs key closes the selected synthesis panel', async () => {
     await chooseAndSaveKey();
-    fireEvent.click(
-      screen.getByRole('button', { name: /manage elevenlabs key/i }),
-    );
+    fireEvent.click(screen.getByRole('button', { name: /set up elevenlabs/i }));
     fireEvent.click(screen.getByRole('button', { name: /remove key/i }));
 
     expect(screen.queryByLabelText(/complete text/i)).toBeNull();

@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPlaygroundKey,
   setPlaygroundKey,
+  setSpeechElevenLabsSetup,
 } from '../lib/playground-key-store';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
 import { CAPABILITY_NOTE } from './capability-note';
@@ -42,8 +43,8 @@ vi.mock('@maelstrom-co/realtime-elevenlabs', () => ({
     receipt: {},
   })),
 }));
-vi.mock('../lib/elevenlabs-local-testing', () => ({
-  isElevenLabsLocalTestingAvailable: () => localTesting.available,
+vi.mock('../lib/elevenlabs-origin-availability', () => ({
+  isElevenLabsOriginAvailable: () => localTesting.available,
 }));
 
 afterEach(() => {
@@ -94,7 +95,7 @@ describe('KeylessDemo', () => {
       onBlockedSubmit: vi.fn(),
     };
     const serverMarkup = renderToString(<KeylessDemo {...props} />);
-    expect(serverMarkup).not.toContain('ElevenLabs Agents (local testing)');
+    expect(serverMarkup).not.toContain('ElevenLabs Agents');
 
     const host = document.createElement('div');
     host.innerHTML = serverMarkup;
@@ -110,7 +111,7 @@ describe('KeylessDemo', () => {
     fireEvent.click(host.querySelector('summary')!);
     expect(
       [...host.querySelectorAll('button')].some((button) =>
-        button.textContent?.includes('ElevenLabs Agents (local testing)'),
+        button.textContent?.includes('ElevenLabs Agents'),
       ),
     ).toBe(true);
     root.unmount();
@@ -158,7 +159,7 @@ describe('KeylessDemo', () => {
     fireEvent.click(screen.getByText('Voice').closest('summary')!);
     fireEvent.click(
       screen.getByRole('button', {
-        name: /elevenlabs agents \(local testing\)/i,
+        name: /elevenlabs agents/i,
       }),
     );
     expect(voiceProviderStore.state.provider).toBe('live');
@@ -204,7 +205,7 @@ describe('KeylessDemo', () => {
     fireEvent.click(screen.getByText('Voice').closest('summary')!);
     fireEvent.click(
       screen.getByRole('button', {
-        name: /elevenlabs agents \(local testing\)/i,
+        name: /elevenlabs agents/i,
       }),
     );
     fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
@@ -218,28 +219,36 @@ describe('KeylessDemo', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByRole('button', {
-      name: /elevenlabs agents \(local testing\)/i,
+      name: /elevenlabs agents/i,
     });
 
-    expect(voiceProviderStore.state.provider).toBe('elevenlabs');
+    expect(voiceProviderStore.state.provider).toBe('live');
     expect(
       screen
         .getByRole('button', {
-          name: /elevenlabs agents \(local testing\)/i,
+          name: /elevenlabs agents/i,
         })
         .getAttribute('aria-pressed'),
-    ).toBe('true');
+    ).toBe('false');
     expect(screen.queryByLabelText('Complete text')).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getByText('Voice').closest('summary')!);
+    fireEvent.click(screen.getByRole('button', { name: /elevenlabs agents/i }));
+    await waitFor(() =>
+      expect(voiceProviderStore.state.provider).toBe('elevenlabs'),
+    );
 
     const voiceMenu = screen.getByText('Voice').closest('details')!;
     fireEvent.click(screen.getByText('Voice').closest('summary')!);
     fireEvent.click(
       screen.getByRole('button', { name: 'ElevenLabs text-to-speech' }),
     );
-    const speechPanel = screen.getByLabelText('Complete text').closest('div');
-    expect(speechPanel?.parentElement).toBe(document.body);
-    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    expect(
+      screen.getByRole('dialog', { name: /add your elevenlabs key/i }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText('Complete text')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(voiceMenu.open).toBe(false);
   });
 
@@ -249,7 +258,7 @@ describe('KeylessDemo', () => {
     fireEvent.click(screen.getByText('Voice').closest('summary')!);
     fireEvent.click(
       screen.getByRole('button', {
-        name: /elevenlabs agents \(local testing\)/i,
+        name: /elevenlabs agents/i,
       }),
     );
     fireEvent.change(screen.getByLabelText('ElevenLabs API key'), {
@@ -263,6 +272,7 @@ describe('KeylessDemo', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    act(() => setSpeechElevenLabsSetup('speech-key', 'speech-voice'));
 
     fireEvent.click(screen.getByText('Voice').closest('summary')!);
     fireEvent.click(

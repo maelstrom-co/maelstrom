@@ -1,4 +1,8 @@
+import { useEffect, useState } from 'react';
+
+import { StandaloneSpeech } from '../components/standalone-speech';
 import { KeylessVoiceProviderSelect } from '../components/voice-provider-select';
+import { availableVoiceProviders } from '../lib/voice-provider';
 import { PersonChip } from './person-chip';
 import { plural } from './plural';
 import { isFeedbackQuote } from './stores/feedback-coverage';
@@ -14,6 +18,8 @@ import { TASKLANE_VOICE_PROVIDERS } from './voice-providers';
 
 const PREVIEW_QUOTE_COUNT = 3;
 
+async function disconnectConversation() {}
+
 export function TasklaneKeylessPreview({
   intent,
   onIntentChange,
@@ -25,6 +31,9 @@ export function TasklaneKeylessPreview({
   readonly onRequireKey: () => void;
   readonly onBlockedSubmit: () => void;
 }) {
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const { text } = useFeedbackStore();
   const { tasks } = useProjectTasksStore();
   const quotes = text
@@ -35,7 +44,23 @@ export function TasklaneKeylessPreview({
   return (
     <div className="demo-shell keyless-shell relative z-[2]">
       <TasklaneHeader>
-        <KeylessVoiceProviderSelect options={TASKLANE_VOICE_PROVIDERS} />
+        <KeylessVoiceProviderSelect
+          options={TASKLANE_VOICE_PROVIDERS.filter(
+            (provider) =>
+              (mounted || provider !== 'elevenlabs') &&
+              availableVoiceProviders().includes(provider),
+          )}
+          compactMenu
+          onSetupRequired={() =>
+            setConversationSetupRequest((request) => request + 1)
+          }
+        >
+          <StandaloneSpeech
+            embedded
+            disconnectConversation={disconnectConversation}
+            requestConversationSetup={conversationSetupRequest}
+          />
+        </KeylessVoiceProviderSelect>
         <button
           type="button"
           onClick={onRequireKey}

@@ -14,14 +14,18 @@ import {
   createLocalDemoGreetingSynthesizer,
   DEMO_OPENAI_VOICE,
 } from './demo-greeting-tts';
-import { isElevenLabsLocalTestingAvailable } from './elevenlabs-local-testing';
+import { isElevenLabsOriginAvailable } from './elevenlabs-origin-availability';
 import { getElevenLabsSignedUrl } from './elevenlabs-signed-url';
 import { isHosted, usesBrowserKey } from './hosted-mode';
 import { HOSTED_VAD_MODEL } from './hosted-vad';
 import { createDemoLiveExchange } from './live-exchange';
 import { LIVE_BACKEND_MODEL, LIVE_MODEL } from './live-model';
 import { createBrowserMintToken, mintOpenAIToken } from './mint-token';
-import { playgroundKeyStore } from './playground-key-store';
+import {
+  getElevenLabsConversationSetupGeneration,
+  isCurrentElevenLabsConversationSetup,
+  playgroundKeyStore,
+} from './playground-key-store';
 import { DEFAULT_REALTIME_MODEL } from './realtime-model';
 import { type DemoVoiceProvider, voiceProviderStore } from './voice-provider';
 import { getLivekitToken } from './voice/get-livekit-token';
@@ -72,8 +76,10 @@ export function createAdapter(
 ): RealtimeProviderAdapter {
   const browserKeyMode = usesBrowserKey();
   if (provider === 'elevenlabs') {
-    if (!isElevenLabsLocalTestingAvailable()) {
-      throw new Error('ElevenLabs is available only for local testing');
+    if (!isElevenLabsOriginAvailable()) {
+      throw new Error(
+        'ElevenLabs requires HTTPS, or local development over loopback HTTP',
+      );
     }
     const setup = playgroundKeyStore.state;
     const initialVoiceId = setup.elevenLabsVoiceId ?? 'setup-required';
@@ -85,10 +91,11 @@ export function createAdapter(
         return connectionSetup.elevenLabsVoiceId ?? initialVoiceId;
       },
       getSignedUrl: async (signal) => {
+        const setupGeneration = getElevenLabsConversationSetupGeneration();
         const currentSetup = playgroundKeyStore.state;
         if (
           signal.aborted ||
-          !isElevenLabsLocalTestingAvailable() ||
+          !isElevenLabsOriginAvailable() ||
           !currentSetup.apiKey ||
           !currentSetup.elevenLabsApiKey ||
           !currentSetup.elevenLabsAgentId ||
@@ -103,7 +110,10 @@ export function createAdapter(
           signal,
           request,
         );
-        if (signal.aborted || playgroundKeyStore.state !== currentSetup) {
+        if (
+          signal.aborted ||
+          !isCurrentElevenLabsConversationSetup(setupGeneration)
+        ) {
           throw new Error('ElevenLabs connection setup failed');
         }
         return signedUrl;

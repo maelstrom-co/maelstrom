@@ -5,6 +5,7 @@ export type ShopVoiceProvider = Exclude<DemoVoiceProvider, 'livekit'>;
 export const SHOP_VOICE_PROVIDERS: readonly ShopVoiceProvider[] = [
   'live',
   'realtime',
+  'elevenlabs',
 ];
 
 // The shop does not offer the LiveKit cascade, so a LiveKit choice made for

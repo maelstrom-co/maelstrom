@@ -13,6 +13,10 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { DiagnosticCapture } from '../lib/diagnostic-capture';
 import { playgroundKeyStore } from '../lib/playground-key-store';
 import { createAdapter } from '../lib/voice-adapter';
+import {
+  availableVoiceProviders,
+  voiceProviderStore,
+} from '../lib/voice-provider';
 import { liveLayout, liveTopicDefinition } from './live-plan';
 import type { LiveTake } from './live-take';
 import {
@@ -29,10 +33,20 @@ import {
 import { createSemanticCoverage } from './semantic-coverage';
 import { outlineDefinition, topicDefinition } from './vessels';
 
-const PREPARATION_VOICE_PROVIDERS = ['realtime'] as const;
+const PREPARATION_VOICE_PROVIDERS = ['live', 'realtime', 'elevenlabs'] as const;
 export const talkingPointsDiagnosticCapture = new DiagnosticCapture(
   () => playgroundKeyStore.state.apiKey,
-  () => 'realtime',
+  () =>
+    PREPARATION_VOICE_PROVIDERS.includes(
+      voiceProviderStore.state
+        .provider as (typeof PREPARATION_VOICE_PROVIDERS)[number],
+    ) && availableVoiceProviders().includes(voiceProviderStore.state.provider)
+      ? voiceProviderStore.state.provider
+      : 'live',
+);
+export const talkingPointsLiveDiagnosticCapture = new DiagnosticCapture(
+  () => playgroundKeyStore.state.apiKey,
+  () => 'realtime-transcription',
 );
 
 export const PREPARATION_LAYOUT = preparationLayout([]);
@@ -50,7 +64,15 @@ export function createPreparationRuntime(store: OutlineStore) {
     .with(
       maelstromRealtime({
         providers: PREPARATION_VOICE_PROVIDERS,
-        initialProvider: 'realtime',
+        initialProvider: () =>
+          PREPARATION_VOICE_PROVIDERS.includes(
+            voiceProviderStore.state
+              .provider as (typeof PREPARATION_VOICE_PROVIDERS)[number],
+          ) &&
+          availableVoiceProviders().includes(voiceProviderStore.state.provider)
+            ? (voiceProviderStore.state
+                .provider as (typeof PREPARATION_VOICE_PROVIDERS)[number])
+            : 'live',
         createAdapter: ({ provider: selected, sessionId }) =>
           createAdapter(selected, sessionId),
         conversationInstructions:
@@ -352,7 +374,7 @@ export function createLiveRuntime(take: LiveTake) {
       });
       return {};
     })
-    .with(devtools({ capture: talkingPointsDiagnosticCapture }));
+    .with(devtools({ capture: talkingPointsLiveDiagnosticCapture }));
   return {
     m,
     engineReady,

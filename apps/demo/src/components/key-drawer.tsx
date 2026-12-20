@@ -11,7 +11,9 @@ export interface KeyDrawerProps {
   readonly isOpen: boolean;
   readonly onClose: () => void;
   readonly onSave: (apiKey: string) => void;
+  readonly elevenLabsPurpose?: 'conversation' | 'speech';
   readonly onSaveElevenLabsSetup?: (setup: {
+    readonly purpose: 'conversation' | 'speech';
     readonly openAIApiKey?: string;
     readonly apiKey: string;
     readonly voiceId: string;
@@ -49,17 +51,26 @@ export function KeyDrawer({
   onClose,
   onSave,
   onSaveElevenLabsSetup,
+  elevenLabsPurpose = 'conversation',
   onRemove,
   errorMessage,
 }: KeyDrawerProps) {
   const storedKeys = useStore(playgroundKeyStore, (state) => state);
   const [apiKey, setApiKey] = useState('');
   const [openAIApiKey, setOpenAIApiKey] = useState('');
-  const [voiceId, setVoiceId] = useState(
-    provider === 'elevenlabs' ? (storedKeys.elevenLabsVoiceId ?? '') : '',
-  );
+  const storedVoiceId =
+    provider === 'elevenlabs'
+      ? elevenLabsPurpose === 'speech'
+        ? storedKeys.speechElevenLabsVoiceId
+        : storedKeys.elevenLabsVoiceId
+      : null;
   const storedKey =
-    provider === 'openai' ? storedKeys.apiKey : storedKeys.elevenLabsApiKey;
+    provider === 'openai'
+      ? storedKeys.apiKey
+      : elevenLabsPurpose === 'speech'
+        ? storedKeys.speechElevenLabsApiKey
+        : storedKeys.elevenLabsApiKey;
+  const [voiceId, setVoiceId] = useState(storedVoiceId ?? '');
   const id = useId();
   const headingId = `${id}-heading`;
   const inputId = `${id}-input`;
@@ -79,16 +90,18 @@ export function KeyDrawer({
   const isTooShort =
     trimmedApiKey.length > 0 && trimmedApiKey.length < minimumLength;
   const isOpenAIKeyTooShort =
+    elevenLabsPurpose === 'conversation' &&
     provider === 'elevenlabs' &&
     trimmedOpenAIApiKey.length > 0 &&
     trimmedOpenAIApiKey.length < MIN_OPENAI_KEY_LENGTH;
   const trimmedVoiceId = voiceId.trim();
   const elevenLabsSetupIncomplete =
     provider === 'elevenlabs' &&
-    ((!storedKeys.apiKey &&
-      trimmedOpenAIApiKey.length < MIN_OPENAI_KEY_LENGTH) ||
-      (!storedKeys.elevenLabsApiKey && !trimmedApiKey) ||
-      !trimmedVoiceId);
+    ((!storedKey && !trimmedApiKey) ||
+      !trimmedVoiceId ||
+      (elevenLabsPurpose === 'conversation' &&
+        !storedKeys.apiKey &&
+        trimmedOpenAIApiKey.length < MIN_OPENAI_KEY_LENGTH));
   const providerName = provider === 'openai' ? 'OpenAI' : 'ElevenLabs';
 
   const handleSave = async () => {
@@ -107,8 +120,11 @@ export function KeyDrawer({
       setSaving(true);
       try {
         await onSaveElevenLabsSetup({
-          ...(trimmedOpenAIApiKey ? { openAIApiKey: trimmedOpenAIApiKey } : {}),
-          apiKey: trimmedApiKey || storedKeys.elevenLabsApiKey || '',
+          purpose: elevenLabsPurpose,
+          ...(elevenLabsPurpose === 'conversation' && trimmedOpenAIApiKey
+            ? { openAIApiKey: trimmedOpenAIApiKey }
+            : {}),
+          apiKey: trimmedApiKey || storedKey || '',
           voiceId: trimmedVoiceId,
           signal: controller.signal,
         });
@@ -132,6 +148,10 @@ export function KeyDrawer({
     setOpenAIApiKey('');
   };
 
+  useEffect(() => {
+    if (isOpen) setVoiceId(storedVoiceId ?? '');
+  }, [isOpen, storedVoiceId, elevenLabsPurpose]);
+
   const handleClose = () => {
     saveGenerationRef.current += 1;
     saveControllerRef.current?.abort();
@@ -139,7 +159,7 @@ export function KeyDrawer({
     setSaving(false);
     setApiKey('');
     setOpenAIApiKey('');
-    setVoiceId(storedKeys.elevenLabsVoiceId ?? '');
+    setVoiceId(storedVoiceId ?? '');
     onClose();
   };
 
@@ -267,7 +287,7 @@ export function KeyDrawer({
         )}
         {provider === 'elevenlabs' && (
           <>
-            {!storedKeys.apiKey && (
+            {elevenLabsPurpose === 'conversation' && !storedKeys.apiKey && (
               <>
                 <label
                   className="mt-4 block text-sm text-ink-2"
@@ -318,15 +338,9 @@ export function KeyDrawer({
             </>
           ) : (
             <>
-              The OpenAI key is only for Maelstrom Engine planning. The separate
-              ElevenLabs key stays in browser memory and is sent directly to
-              ElevenLabs. Saving provisions a dedicated authenticated agent and
-              three client tools in your ElevenLabs account; these vendor-side
-              resources are durable and may incur charges. Setup requires
-              ElevenLabs agent/tool read and write permissions plus access to
-              the selected voice. No agent is started and no microphone is
-              opened until you explicitly start voice. Hosted Playground
-              provisioning and conversation remain unavailable.
+              {elevenLabsPurpose === 'speech'
+                ? 'Standalone speech uses only your ElevenLabs key and voice ID, sent directly to ElevenLabs. It needs no OpenAI planning key and creates no agent or tools. Your key stays in browser memory and disappears on reload.'
+                : 'The OpenAI key is only for Maelstrom Engine planning. The separate ElevenLabs key stays in browser memory and is sent directly to ElevenLabs. Saving provisions a dedicated authenticated agent and three client tools in your ElevenLabs account; these vendor-side resources are durable and may incur charges. Setup requires ElevenLabs agent/tool read and write permissions plus access to the selected voice. Save does not start a conversation or open the microphone.'}
             </>
           )}
         </p>
@@ -343,13 +357,18 @@ export function KeyDrawer({
         <div className="mt-5 flex items-center justify-between">
           <RunLocallyLink />
           <div className="flex gap-2">
-            {storedKey && (
+            {(provider === 'elevenlabs' && elevenLabsPurpose === 'speech'
+              ? storedKeys.speechElevenLabsApiKey ||
+                storedKeys.speechElevenLabsVoiceId
+              : storedKey) && (
               <button
                 type="button"
                 onClick={handleRemove}
                 className="btn btn-ghost px-4 py-2 text-sm text-pink"
               >
-                Remove key
+                {provider === 'elevenlabs' && elevenLabsPurpose === 'speech'
+                  ? 'Remove speech setup'
+                  : 'Remove key'}
               </button>
             )}
             <button
@@ -370,7 +389,7 @@ export function KeyDrawer({
               }
               className="btn btn-primary px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {saving ? 'Setting up…' : 'Save'}
+              {saving ? 'Saving…' : 'Save'}
             </button>
           </div>
         </div>

@@ -8,11 +8,16 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { EMPTY_VOICE_OBSERVATIONS } from '../lib/__tests__/fake-realtime-session';
 import { createVoiceMuteToggleStub } from '../lib/__tests__/voice-mute-toggle-stub';
+import {
+  releaseSpeechAdmission,
+  reserveSpeechAdmission,
+} from '../lib/speech-admission';
 import type { TasklaneVoiceProvider } from './voice-providers';
 
 type TasklaneVoiceResult = UseVoiceResult<TasklaneVoiceProvider>;
 
 let voiceResult: TasklaneVoiceResult;
+const orbClick = vi.fn();
 
 vi.doMock('./maelstrom', () => ({
   tasklaneM: {
@@ -24,6 +29,7 @@ vi.doMock('./maelstrom', () => ({
         type="button"
         data-testid="voice-orb"
         className={props.className}
+        onClick={orbClick}
       />
     ),
     HoldToTalkControl: (props: { className?: string }) => (
@@ -74,6 +80,18 @@ function makeTurnControl(): AdapterTurnControl {
 afterEach(cleanup);
 
 describe('TasklaneVoiceCorner turn controls', () => {
+  it('blocks starting a conversation while standalone speech owns admission', () => {
+    const owner = reserveSpeechAdmission();
+    expect(owner).not.toBeNull();
+    voiceResult = makeVoiceResult('idle');
+    const { getByTestId } = render(
+      <TasklaneVoiceCorner needsKey={false} onRequireKey={vi.fn()} />,
+    );
+    fireEvent.click(getByTestId('voice-orb'));
+    expect(orbClick).not.toHaveBeenCalled();
+    releaseSpeechAdmission(owner!);
+  });
+
   it('mounts the SDK hold-to-talk control and the hold mode switch', () => {
     voiceResult = makeVoiceResult('connected', {
       turnMode: 'manual',

@@ -90,6 +90,10 @@ vi.mock('@maelstrom-co/realtime-openai', async (original) => ({
   ...(await original<typeof import('@maelstrom-co/realtime-openai')>()),
   OpenAIAdapter: class extends TestAdapter {},
 }));
+vi.mock('@maelstrom-co/realtime-openai-live', async (original) => ({
+  ...(await original<typeof import('@maelstrom-co/realtime-openai-live')>()),
+  OpenAILiveAdapter: class extends TestAdapter {},
+}));
 vi.mock('../lib/voice-adapter', async (original) => {
   const actual = await original<typeof import('../lib/voice-adapter')>();
   voice.prepare.mockImplementation(actual.prepareBrowserOpenAIVoice);
@@ -271,7 +275,7 @@ it.each(['text', 'voice'] as const)(
 );
 
 it.each(['live', 'livekit', 'realtime'] as const)(
-  'locks preparation across key save and remount without changing inherited %s',
+  'preserves inherited %s through preparation key save and remount',
   async (inherited) => {
     clearPlaygroundKey();
     voiceProviderStore.setState(() => ({ provider: inherited }));
@@ -287,23 +291,25 @@ it.each(['live', 'livekit', 'realtime'] as const)(
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await screen.findByRole('status', { name: 'Connection status: connected' });
-    expect(screen.queryByLabelText('Voice provider')).toBeNull();
+    const preparationProvider = inherited === 'livekit' ? 'live' : inherited;
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Start voice' }));
     });
-    expect(voice.providers).toEqual(['realtime']);
-    expect(voice.adapters[0]?.activateAudioCalls).toBeGreaterThanOrEqual(1);
-    expect(voice.prepare).toHaveBeenCalledExactlyOnceWith('realtime');
-    expect(voiceProviderStore.state.provider).toBe(inherited);
+    expect(voice.providers).toEqual([preparationProvider]);
+    if (preparationProvider === 'realtime')
+      expect(voice.adapters[0]?.activateAudioCalls).toBeGreaterThanOrEqual(1);
+    else expect(voice.adapters[0]?.activateAudioCalls).toBe(0);
+    expect(voice.prepare).toHaveBeenCalledExactlyOnceWith(preparationProvider);
+    expect(voiceProviderStore.state.provider).toBe(preparationProvider);
     page.unmount();
     render(<TalkingPointsPage />);
     await screen.findByRole('status', { name: 'Connection status: connected' });
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Start voice' }));
     });
-    expect(voice.providers).toEqual(['realtime', 'realtime']);
-    expect(screen.queryByLabelText('Voice provider')).toBeNull();
-    expect(voiceProviderStore.state.provider).toBe(inherited);
+    expect(voice.providers).toEqual([preparationProvider, preparationProvider]);
+    expect(screen.getByText('Conversation')).toBeTruthy();
+    expect(voiceProviderStore.state.provider).toBe(preparationProvider);
     cleanup();
     vi.stubEnv('VITE_HOSTED', '0');
     render(
@@ -311,13 +317,13 @@ it.each(['live', 'livekit', 'realtime'] as const)(
     );
     expect(screen.getByLabelText('Voice provider')).toHaveProperty(
       'value',
-      inherited,
+      preparationProvider,
     );
     fireEvent.change(screen.getByLabelText('Voice provider'), {
-      target: { value: inherited === 'live' ? 'livekit' : 'live' },
+      target: { value: preparationProvider === 'live' ? 'livekit' : 'live' },
     });
     expect(voiceProviderStore.state.provider).toBe(
-      inherited === 'live' ? 'livekit' : 'live',
+      preparationProvider === 'live' ? 'livekit' : 'live',
     );
   },
 );
@@ -343,8 +349,8 @@ it('rejects an unsupported provider at the runtime boundary', async () => {
   );
   try {
     // Exercise untyped callers as well as the singleton TypeScript contract.
-    await expect(changeProvider('live' as 'realtime')).rejects.toThrow(
-      'Unknown voice provider: live',
+    await expect(changeProvider('livekit' as 'realtime')).rejects.toThrow(
+      'Unknown voice provider: livekit',
     );
     expect(voice.providers).toEqual(['realtime']);
   } finally {

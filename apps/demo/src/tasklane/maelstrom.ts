@@ -41,7 +41,8 @@ if (import.meta.hot) import.meta.hot.dispose(() => tasklaneTelemetry.dispose());
  */
 export function tasklaneVoiceOpening({
   provider,
-}: RealtimeSessionInit<TasklaneVoiceProvider>): RealtimeOpening {
+}: RealtimeSessionInit<TasklaneVoiceProvider>): RealtimeOpening | undefined {
+  if (provider === 'elevenlabs') return undefined;
   return provider === 'live'
     ? { generatedOpening: { instructions: TASKLANE_OPENING_INSTRUCTIONS } }
     : { greeting: { text: TASKLANE_GREETING } };

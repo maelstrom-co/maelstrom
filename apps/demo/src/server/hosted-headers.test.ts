@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -8,6 +10,39 @@ import {
 } from './hosted-headers';
 
 describe('hosted e2e header stand-in', () => {
+  it('serves the exact ElevenLabs origins in the hosted CSP', () => {
+    const source = readFileSync(
+      new URL('../../public/_headers', import.meta.url),
+      'utf8',
+    );
+    const responseHeaders = headersForPath('/', parseHeaderRules(source));
+    const policy = responseHeaders.get('Content-Security-Policy');
+    const connectSrc = policy
+      ?.split(';')
+      .map((directive) => directive.trim())
+      .find((directive) => directive.startsWith('connect-src '));
+
+    const sources = connectSrc?.split(/\s+/).slice(1) ?? [];
+    const elevenLabs = sources.filter((source) => {
+      try {
+        const parsed = new URL(source);
+        return (
+          (parsed.protocol === 'https:' || parsed.protocol === 'wss:') &&
+          parsed.hostname === 'api.elevenlabs.io'
+        );
+      } catch {
+        return false;
+      }
+    });
+    expect(elevenLabs.sort()).toEqual([
+      'https://api.elevenlabs.io',
+      'wss://api.elevenlabs.io',
+    ]);
+    expect(sources).not.toContain('https:');
+    expect(sources).not.toContain('wss:');
+    expect(sources).not.toContain('*');
+  });
+
   it('applies the catch-all CSP and the fingerprinted asset cache policy', () => {
     const rules = parseHeaderRules(`
 /*

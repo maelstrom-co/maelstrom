@@ -3,6 +3,7 @@ import { RealtimeVoiceError } from '@maelstrom-co/realtime';
 import { useStore } from '@tanstack/react-store';
 import {
   type Dispatch,
+  type ReactNode,
   type RefObject,
   type SetStateAction,
   useCallback,
@@ -14,7 +15,12 @@ import {
 } from 'react';
 
 import { KeyDrawer } from '../components/key-drawer';
+import { StandaloneSpeech } from '../components/standalone-speech';
 import { TurnModeToggle } from '../components/turn-mode-toggle';
+import {
+  KeylessVoiceProviderSelect,
+  VoiceProviderSelect,
+} from '../components/voice-provider-select';
 import { createDemoConnector } from '../lib/connector';
 import { usesBrowserKey } from '../lib/hosted-mode';
 import {
@@ -30,19 +36,27 @@ import {
   playgroundKeyStore,
   setPlaygroundKey,
 } from '../lib/playground-key-store';
+import {
+  canStartDemoConversation,
+  speechAdmissionStore,
+} from '../lib/speech-admission';
 import { prepareBrowserOpenAIVoice } from '../lib/voice-adapter';
+import { availableVoiceProviders } from '../lib/voice-provider';
 import { createLiveTake, type LiveTake } from './live-take';
 import {
   createPreparationRuntime,
   PREPARATION_LAYOUT,
   type PreparationRuntime,
   talkingPointsDiagnosticCapture,
+  talkingPointsLiveDiagnosticCapture,
 } from './maelstrom';
 import { createLiveRuntime, type LiveRuntime } from './maelstrom';
 import { createOutlineStore, type OutlineStore } from './outline.store';
 import { preparationChartHeight } from './preparation-layout';
 
 import './talking-points.css';
+
+async function disconnectNoConversation() {}
 
 type Boundary = PreparationRuntime & {
   sessionId: SessionId;
@@ -51,12 +65,36 @@ type Boundary = PreparationRuntime & {
 
 type UnsentInstruction = { number: number; text: string };
 
+function ownTransferredCapture(ownedStop: { current: (() => void) | null }) {
+  ownedStop.current?.();
+  const unsubscribe = talkingPointsLiveDiagnosticCapture.subscribe(() => {
+    if (!talkingPointsLiveDiagnosticCapture.getSnapshot().active) {
+      unsubscribe();
+      if (ownedStop.current === unsubscribe) ownedStop.current = null;
+    }
+  });
+  ownedStop.current = unsubscribe;
+  if (!talkingPointsLiveDiagnosticCapture.getSnapshot().active) {
+    unsubscribe();
+    ownedStop.current = null;
+  }
+}
+
+function stopTransferredCapture(ownedStop: { current: (() => void) | null }) {
+  const unsubscribe = ownedStop.current;
+  ownedStop.current = null;
+  unsubscribe?.();
+  if (unsubscribe && talkingPointsLiveDiagnosticCapture.getSnapshot().active)
+    talkingPointsLiveDiagnosticCapture.stop();
+}
+
 export function TalkingPointsPage() {
   const apiKey = useStore(playgroundKeyStore, (state) => state.apiKey);
   const browserKeyMode = usesBrowserKey();
   const [store, setStore] = useState<OutlineStore | null>(null);
   const [boundary, setBoundary] = useState<Boundary | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const [keyError, setKeyError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [recovery, setRecovery] = useState<readonly UnsentInstruction[]>([]);
@@ -73,9 +111,16 @@ export function TalkingPointsPage() {
   const [sealing, setSealing] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const currentTake = useRef<LiveTake | null>(null);
+  const transferredCaptureStop = useRef<(() => void) | null>(null);
   const activeLiveRuntime = useRef<LiveRuntime | null>(null);
   const isLive = live !== null;
-  useLayoutEffect(() => () => currentTake.current?.dispose(), []);
+  useLayoutEffect(
+    () => () => {
+      currentTake.current?.dispose();
+      stopTransferredCapture(transferredCaptureStop);
+    },
+    [],
+  );
   useLayoutEffect(() => {
     activeLiveRuntime.current = live;
     return () => {
@@ -120,6 +165,7 @@ export function TalkingPointsPage() {
   const m = boundary?.m;
   const enterLive = () => {
     if (!store || !boundary?.owner.isActive()) return;
+    stopTransferredCapture(transferredCaptureStop);
     if (!store.getSnapshot().topics.length) {
       boundary.owner.retire();
       boundary.admission.retire();
@@ -128,32 +174,56 @@ export function TalkingPointsPage() {
       setGeneration((value) => value + 1);
       return;
     }
+    const preparationCapture = talkingPointsDiagnosticCapture;
+    const transferRecording =
+      preparationCapture.getSnapshot().active &&
+      (
+        JSON.parse(preparationCapture.export()) as {
+          metadata?: { scope?: unknown };
+        }
+      ).metadata?.scope === 'all-providers';
     boundary.owner.retire();
     boundary.admission.retire();
-    let runtime: LiveRuntime | undefined;
-    const sessionId = SessionId(crypto.randomUUID());
-    const take = createLiveTake({
-      topics: store.getSnapshot().topics,
-      mintToken: browserKeyMode
-        ? createBrowserMintTranscriptionToken(
-            () => playgroundKeyStore.state.apiKey,
-          )
-        : (signal) => mintOpenAITranscriptionToken(sessionId, signal),
-      retirePending: () => runtime?.retirePending(),
-    });
-    runtime = createLiveRuntime(take);
-    currentTake.current = take;
-    setLive({
-      ...runtime,
-      take,
-      sessionId,
-      connector: createDemoConnector({
-        capture: talkingPointsDiagnosticCapture,
+    if (transferRecording) preparationCapture.stop();
+    const startTransferCapture =
+      transferRecording &&
+      !talkingPointsLiveDiagnosticCapture.getSnapshot().active;
+    try {
+      if (startTransferCapture) {
+        talkingPointsLiveDiagnosticCapture.start('maelstrom');
+        if (talkingPointsLiveDiagnosticCapture.getSnapshot().active)
+          ownTransferredCapture(transferredCaptureStop);
+      }
+      let runtime: LiveRuntime | undefined;
+      const sessionId = SessionId(crypto.randomUUID());
+      const take = createLiveTake({
+        topics: store.getSnapshot().topics,
+        mintToken: browserKeyMode
+          ? createBrowserMintTranscriptionToken(
+              () => playgroundKeyStore.state.apiKey,
+            )
+          : (signal) => mintOpenAITranscriptionToken(sessionId, signal),
+        retirePending: () => runtime?.retirePending(),
+      });
+      runtime = createLiveRuntime(take);
+      const connector = createDemoConnector({
+        capture: talkingPointsLiveDiagnosticCapture,
         sessionId,
         getApiKey: () => playgroundKeyStore.state.apiKey,
-      }),
-    });
-    void take.start(runtime.engineReady);
+      });
+      currentTake.current = take;
+      setLive({ ...runtime, take, sessionId, connector });
+      void take.start(runtime.engineReady);
+    } catch (error) {
+      stopTransferredCapture(transferredCaptureStop);
+      setStartError(
+        error instanceof Error
+          ? `Could not start take: ${error.message}`
+          : 'Could not start take.',
+      );
+      setSealing(false);
+      setGeneration((value) => value + 1);
+    }
   };
   const Devtools = (live?.m ?? m)?.Devtools;
   return (
@@ -163,6 +233,7 @@ export function TalkingPointsPage() {
           runtime={live}
           onReset={() => {
             live.take.reset();
+            stopTransferredCapture(transferredCaptureStop);
             currentTake.current = null;
             setLive(null);
             setSealing(false);
@@ -214,7 +285,23 @@ export function TalkingPointsPage() {
             </m.Provider>
           ) : (
             <>
-              <TalkingPointsHeader onRequireKey={() => setDrawerOpen(true)} />
+              <TalkingPointsHeader onRequireKey={() => setDrawerOpen(true)}>
+                <KeylessVoiceProviderSelect
+                  options={availableVoiceProviders().filter(
+                    (provider) => provider !== 'livekit',
+                  )}
+                  compactMenu
+                  onSetupRequired={() =>
+                    setConversationSetupRequest((request) => request + 1)
+                  }
+                >
+                  <StandaloneSpeech
+                    embedded
+                    disconnectConversation={disconnectNoConversation}
+                    requestConversationSetup={conversationSetupRequest}
+                  />
+                </KeylessVoiceProviderSelect>
+              </TalkingPointsHeader>
               <main className="talking-points-preview">
                 <h2>Prepare your next talk</h2>
                 <PreparationInstructions />
@@ -263,8 +350,10 @@ export function TalkingPointsPage() {
 
 function TalkingPointsHeader({
   onRequireKey,
+  children,
 }: {
   readonly onRequireKey: () => void;
+  readonly children?: ReactNode;
 }) {
   return (
     <header className="talking-points-header">
@@ -281,6 +370,7 @@ function TalkingPointsHeader({
         </a>
       </div>
       <div className="talking-points-controls">
+        {children}
         {usesBrowserKey() && (
           <button
             className="btn btn-ghost"
@@ -353,6 +443,10 @@ function PreparationWorkspace({
   readonly onCancelStart: () => void;
 }) {
   const { m, owner } = runtime;
+  const speechReserved = useStore(
+    speechAdmissionStore,
+    (admission) => admission.owner !== null,
+  );
   m.usePreparationProjection();
   const { connectionStatus } = m.useMaelstrom();
   const intake = m.usePreparationIntake();
@@ -363,6 +457,7 @@ function PreparationWorkspace({
     store.getSnapshot,
   );
   const [receipt, setReceipt] = useState('');
+  const [conversationSetupRequest, setConversationSetupRequest] = useState(0);
   const revision = useRef(0);
   useEffect(() => {
     if (voice.state !== 'error') return;
@@ -441,9 +536,14 @@ function PreparationWorkspace({
             className="btn btn-primary"
             type="button"
             disabled={
-              sealing || !topics.length || connectionStatus !== 'connected'
+              sealing ||
+              !topics.length ||
+              connectionStatus !== 'connected' ||
+              speechReserved ||
+              !canStartDemoConversation()
             }
             onClick={() => {
+              if (!canStartDemoConversation()) return;
               onSeal();
               setReceipt(
                 'Starting: waiting for accepted preparation to settle…',
@@ -491,8 +591,32 @@ function PreparationWorkspace({
       {!sealing && (
         <footer className="talking-points-dock">
           <div className="talking-points-voice">
+            <VoiceProviderSelect
+              useVoice={m.useVoice}
+              options={availableVoiceProviders().filter(
+                (provider) => provider !== 'livekit',
+              )}
+              compactMenu
+              onSetupRequired={() =>
+                setConversationSetupRequest((request) => request + 1)
+              }
+            >
+              <StandaloneSpeech
+                embedded
+                disconnectConversation={voice.disconnect}
+                requestConversationSetup={conversationSetupRequest}
+              />
+            </VoiceProviderSelect>
             <div
-              onClickCapture={() => {
+              onClickCapture={(event) => {
+                if (
+                  (voice.state === 'idle' || voice.state === 'error') &&
+                  !canStartDemoConversation()
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  return;
+                }
                 if (voice.state === 'idle' || voice.state === 'error')
                   prepareBrowserOpenAIVoice(voice.provider);
               }}

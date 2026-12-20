@@ -12,7 +12,7 @@ const PROVIDER_LABELS: Record<DemoVoiceProvider, string> = {
   live: 'GPT-Live',
   realtime: 'OpenAI Realtime',
   livekit: 'LiveKit',
-  elevenlabs: 'ElevenLabs Agents (local testing)',
+  elevenlabs: 'ElevenLabs Agents',
 };
 
 interface VoiceProviderSwitch<Provider extends DemoVoiceProvider> {

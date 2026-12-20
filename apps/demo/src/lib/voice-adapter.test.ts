@@ -8,6 +8,9 @@ import { demoVoiceOpening } from './demo-voice';
 import {
   clearElevenLabsApiKey,
   playgroundKeyStore,
+  setElevenLabsApiKey,
+  setElevenLabsConversationSetup,
+  setSpeechElevenLabsSetup,
 } from './playground-key-store';
 import { selectVoiceProvider, voiceProviderStore } from './voice-provider';
 
@@ -171,6 +174,9 @@ afterEach(() => {
     elevenLabsApiKey: null,
     elevenLabsAgentId: null,
     elevenLabsVoiceId: null,
+    elevenLabsSetupReceipt: null,
+    speechElevenLabsApiKey: null,
+    speechElevenLabsVoiceId: null,
   }));
   voiceProviderStore.setState(() => ({ provider: 'live' }));
 });
@@ -189,6 +195,9 @@ describe('createAdapter', () => {
       elevenLabsApiKey: 'visitor-elevenlabs-key',
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
+      elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     const request = vi.fn(
       async () =>
@@ -254,6 +263,116 @@ describe('createAdapter', () => {
     await session.disconnect();
   });
 
+  it('allows independent speech setup edits while a signed URL is being issued', async () => {
+    vi.stubEnv('VITE_HOSTED', '0');
+    vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
+    vi.stubEnv('DEV', true);
+    vi.stubGlobal('window', {
+      location: { hostname: 'localhost', protocol: 'http:' },
+    });
+    setElevenLabsConversationSetup({
+      openAIApiKey: 'planning-key',
+      apiKey: 'conversation-key',
+      agentId: 'conversation-agent',
+      voiceId: 'conversation-voice',
+      receipt: null,
+    });
+    let resolveRequest!: (response: Response) => void;
+    const request = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRequest = resolve;
+        }),
+    );
+    const adapter = createAdapter('elevenlabs', sessionId, {
+      request: request as typeof fetch,
+      createWebSocket: () =>
+        new OfflineConversationSocket() as unknown as WebSocket,
+      getUserMedia: async () =>
+        ({
+          getTracks: () => [{ enabled: true, stop: vi.fn() }],
+          getAudioTracks: () => [{ enabled: true, stop: vi.fn() }],
+        }) as unknown as MediaStream,
+      createAudioContext: () =>
+        new OfflineAudioContext() as unknown as AudioContext,
+    });
+
+    const connecting = adapter.connect({
+      tools: [],
+      instructions: 'Use the UI tools.',
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    setSpeechElevenLabsSetup('speech-key', 'speech-voice');
+    resolveRequest(
+      new Response(
+        JSON.stringify({
+          signed_url:
+            'wss://api.elevenlabs.io/v1/convai/conversation?token=signed',
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(connecting).resolves.toBeUndefined();
+    await adapter.disconnect();
+  });
+
+  it('rejects a signed URL when conversation setup is removed and replaced during issuance', async () => {
+    vi.stubEnv('VITE_HOSTED', '0');
+    vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
+    vi.stubEnv('DEV', true);
+    vi.stubGlobal('window', {
+      location: { hostname: 'localhost', protocol: 'http:' },
+    });
+    setElevenLabsConversationSetup({
+      openAIApiKey: 'planning-key',
+      apiKey: 'conversation-key',
+      agentId: 'conversation-agent',
+      voiceId: 'conversation-voice',
+      receipt: null,
+    });
+    let resolveRequest!: (response: Response) => void;
+    const request = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRequest = resolve;
+        }),
+    );
+    const adapter = createAdapter('elevenlabs', sessionId, {
+      request: request as typeof fetch,
+      createWebSocket: () =>
+        new OfflineConversationSocket() as unknown as WebSocket,
+      getUserMedia: async () =>
+        ({
+          getTracks: () => [{ enabled: true, stop: vi.fn() }],
+        }) as unknown as MediaStream,
+      createAudioContext: () =>
+        new OfflineAudioContext() as unknown as AudioContext,
+    });
+
+    const connecting = adapter.connect({
+      tools: [],
+      instructions: 'Use the UI tools.',
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    setElevenLabsApiKey('replacement-key');
+    setElevenLabsConversationSetup({
+      apiKey: 'conversation-key',
+      agentId: 'conversation-agent',
+      voiceId: 'conversation-voice',
+      receipt: null,
+    });
+    resolveRequest(
+      new Response(
+        JSON.stringify({
+          signed_url:
+            'wss://api.elevenlabs.io/v1/convai/conversation?token=signed',
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(connecting).rejects.toThrow(/elevenlabs connection failed/i);
+  });
+
   it('builds a direct ElevenLabs adapter from the separate visitor setup', () => {
     vi.stubEnv('VITE_HOSTED', '0');
     vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
@@ -266,6 +385,9 @@ describe('createAdapter', () => {
       elevenLabsApiKey: 'visitor-elevenlabs-key',
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
+      elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
 
     const adapter = createAdapter('elevenlabs', sessionId);
@@ -286,6 +408,9 @@ describe('createAdapter', () => {
       elevenLabsApiKey: apiKey,
       elevenLabsAgentId: agentId,
       elevenLabsVoiceId: voiceId,
+      elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     });
     playgroundKeyStore.setState(() =>
       setup('old-elevenlabs-key', 'old-agent', 'old-voice'),
@@ -366,6 +491,9 @@ describe('createAdapter', () => {
       elevenLabsApiKey: 'old-elevenlabs-key',
       elevenLabsAgentId: 'old-agent',
       elevenLabsVoiceId: 'old-voice',
+      elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     voiceProviderStore.setState(() => ({ provider: 'elevenlabs' }));
     clearElevenLabsApiKey();
@@ -415,6 +543,9 @@ describe('createAdapter', () => {
       elevenLabsApiKey: 'new-elevenlabs-key',
       elevenLabsAgentId: 'new-agent',
       elevenLabsVoiceId: 'new-voice',
+      elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     expect(request).not.toHaveBeenCalled();
     expect(sockets).toHaveLength(0);
@@ -448,6 +579,9 @@ describe('createAdapter', () => {
       elevenLabsApiKey: 'visitor-elevenlabs-key',
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
+      elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
 
     expect(createAdapter('elevenlabs', sessionId).constructor.name).toBe(
@@ -456,23 +590,26 @@ describe('createAdapter', () => {
   });
 
   it.each([
-    ['hosted build', '1', 'localhost'],
-    ['non-loopback origin', '0', 'demo.example.com'],
+    ['insecure non-loopback origin', '1', 'demo.example.com', 'http:'],
+    ['insecure loopback production build', '0', 'localhost', 'http:'],
   ])(
     'refuses ElevenLabs bootstrap in %s without requesting a signed URL',
-    (_reason, hosted, hostname) => {
+    (_reason, hosted, hostname, protocol) => {
       vi.stubEnv('VITE_HOSTED', hosted);
       vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
-      vi.stubEnv('DEV', true);
-      vi.stubGlobal('window', { location: { hostname, protocol: 'https:' } });
+      vi.stubEnv('DEV', false);
+      vi.stubGlobal('window', { location: { hostname, protocol } });
       playgroundKeyStore.setState(() => ({
         apiKey: 'openai-planning-key',
         elevenLabsApiKey: 'visitor-elevenlabs-key',
         elevenLabsAgentId: 'private-agent',
         elevenLabsVoiceId: 'shared-voice',
+        elevenLabsSetupReceipt: null,
+        speechElevenLabsApiKey: null,
+        speechElevenLabsVoiceId: null,
       }));
       expect(() => createAdapter('elevenlabs', sessionId)).toThrow(
-        /local testing/i,
+        /loopback HTTP/i,
       );
     },
   );
@@ -489,6 +626,9 @@ describe('createAdapter', () => {
       elevenLabsApiKey: 'visitor-elevenlabs-key',
       elevenLabsAgentId: 'private-agent',
       elevenLabsVoiceId: 'shared-voice',
+      elevenLabsSetupReceipt: null,
+      speechElevenLabsApiKey: null,
+      speechElevenLabsVoiceId: null,
     }));
     const request = vi.fn();
     const createWebSocket = vi.fn();
