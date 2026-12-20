@@ -23,9 +23,17 @@ describe('hosted e2e header stand-in', () => {
       .find((directive) => directive.startsWith('connect-src '));
 
     const sources = connectSrc?.split(/\s+/).slice(1) ?? [];
-    const elevenLabs = sources.filter((source) =>
-      source.includes('elevenlabs.io'),
-    );
+    const elevenLabs = sources.filter((source) => {
+      try {
+        const parsed = new URL(source);
+        return (
+          (parsed.protocol === 'https:' || parsed.protocol === 'wss:') &&
+          parsed.hostname === 'api.elevenlabs.io'
+        );
+      } catch {
+        return false;
+      }
+    });
     expect(elevenLabs.sort()).toEqual([
       'https://api.elevenlabs.io',
       'wss://api.elevenlabs.io',
