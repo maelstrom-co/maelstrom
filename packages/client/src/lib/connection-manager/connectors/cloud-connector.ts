@@ -200,6 +200,15 @@ type Renewal = {
   candidate: RenewalCandidate | null;
 };
 
+type ProvisionalSocket = {
+  socket: WebSocket;
+  startedAt: number;
+  unusable: boolean;
+  cancelled: boolean;
+  signal: AbortSignal | undefined;
+  abort: (() => void) | null;
+  timer: ReturnType<typeof setTimeout>;
+};
 type Attempt = {
   nextExchangeId: number | null;
   retirement: ConnectorEvent | null;
@@ -245,6 +254,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   #renewalDenied = false;
   #renewalInstalled = false;
   #attempt: Attempt | null = null;
+  #provisional: ProvisionalSocket | null = null;
   #ready: Readonly<CloudReady> | null = null;
   #binding: Readonly<CloudReady> | null = null;
   #authorization: Readonly<CloudAuthorization> | null = null;
@@ -307,6 +317,143 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       this.#token = token;
       this.#timeout = timeout ?? 30_000;
     } catch {
+      throw new CloudAdmissionError('invalid_request');
+    }
+  }
+  /**
+   * Opens an unauthenticated Cloud WebSocket before awaiting already-started token
+   * issuance, then retains the validated token for one explicit connect attempt.
+   * @throws If configuration, token validation, or the supplied signal fails.
+   */
+  static async prepare(
+    options: Omit<CloudConnectorOptions, 'sessionToken'> & {
+      sessionToken: Promise<SessionTokenResult>;
+      signal?: AbortSignal;
+    },
+  ): Promise<CloudConnector> {
+    let socket: WebSocket;
+    let startedAt: number;
+    let url: string;
+    let projectId: string | undefined;
+    let sessionId: string;
+    let timeout: number | undefined;
+    let sessionToken: Promise<SessionTokenResult>;
+    let signal: AbortSignal | undefined;
+    let tokenAcquisition: Promise<
+      { value: SessionTokenResult } | { error: SessionTokenError }
+    >;
+    try {
+      sessionToken = options?.sessionToken;
+      tokenAcquisition = Promise.resolve(sessionToken).then(
+        (value) => ({ value }),
+        (error: unknown) => ({
+          error: sanitizeSessionTokenError(error, 'create'),
+        }),
+      );
+      if (!options) throw new Error();
+      ({ url, projectId, sessionId, timeout, signal } = options);
+      if (
+        Object.keys(options).some(
+          (key) =>
+            ![
+              'url',
+              'projectId',
+              'sessionId',
+              'timeout',
+              'sessionToken',
+              'signal',
+            ].includes(key),
+        ) ||
+        typeof sessionId !== 'string' ||
+        sessionId.trim().length === 0 ||
+        !sessionToken ||
+        typeof sessionToken.then !== 'function' ||
+        (signal !== undefined &&
+          (typeof signal.addEventListener !== 'function' ||
+            typeof signal.removeEventListener !== 'function'))
+      )
+        throw new Error();
+      const baseUrl = validateUrl(url);
+      if (
+        timeout !== undefined &&
+        (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2_147_483_647)
+      )
+        throw new Error();
+      const socketUrl =
+        projectId === undefined
+          ? baseUrl
+          : routingUrl(baseUrl, projectId, sessionId);
+      if (signal?.aborted) throw new Error();
+      startedAt = performance.now();
+      socket = new WebSocket(socketUrl);
+    } catch {
+      throw new CloudAdmissionError('invalid_request');
+    }
+
+    let preparedConnector: CloudConnector | null = null;
+    const provisional: ProvisionalSocket = {
+      socket,
+      startedAt,
+      unusable: false,
+      cancelled: false,
+      signal,
+      abort: null,
+      timer: setTimeout(() => {
+        provisional.unusable = true;
+        closeSocket(socket);
+      }, AUTHENTICATION_SEND_TIMEOUT_MS),
+    };
+    socket.addEventListener('error', () => {
+      provisional.unusable = true;
+    });
+    socket.addEventListener('close', () => {
+      provisional.unusable = true;
+    });
+
+    let rejectAborted!: (error: ConnectorError) => void;
+    const aborted = new Promise<never>((_, reject) => {
+      rejectAborted = reject;
+    });
+    provisional.abort = () => {
+      provisional.unusable = true;
+      provisional.cancelled = true;
+      if (preparedConnector)
+        preparedConnector.#terminal ??= new ConnectorError(
+          'cancelled',
+          'Cloud preparation cancelled.',
+        );
+      clearTimeout(provisional.timer);
+      closeSocket(socket);
+      rejectAborted(
+        new ConnectorError('cancelled', 'Cloud preparation cancelled.'),
+      );
+    };
+    signal?.addEventListener('abort', provisional.abort, { once: true });
+    try {
+      const acquisition = await Promise.race([tokenAcquisition, aborted]);
+      if ('error' in acquisition) throw acquisition.error;
+      const validated = readSessionTokenResult(acquisition.value, sessionId, 0);
+      if (!validated || validated.expiresAt <= Date.now())
+        throw new CloudAdmissionError('invalid_request');
+      const token = validated;
+      if (signal?.aborted) {
+        provisional.abort?.();
+        throw new ConnectorError('cancelled', 'Cloud preparation cancelled.');
+      }
+      const connector = new CloudConnector({
+        url,
+        projectId,
+        sessionId,
+        sessionToken: token,
+        timeout,
+      });
+      preparedConnector = connector;
+      connector.#provisional = provisional;
+      return connector;
+    } catch (error) {
+      releaseProvisional(provisional);
+      if (error instanceof ConnectorError || error instanceof SessionTokenError)
+        throw error;
       throw new CloudAdmissionError('invalid_request');
     }
   }
@@ -694,6 +841,19 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         : (this.#authorityError() ?? this.#terminal);
     if (invalid)
       return { ready: Promise.reject(invalid), subscribe: () => () => {} };
+    const pendingProvisional = this.#provisional;
+    if (pendingProvisional?.cancelled) {
+      this.#terminal ??= new ConnectorError(
+        'cancelled',
+        'Cloud preparation cancelled.',
+      );
+      this.#provisional = null;
+      releaseProvisional(pendingProvisional);
+      return {
+        ready: Promise.reject(this.#terminal),
+        subscribe: () => () => {},
+      };
+    }
     if (this.#attempt) return this.#attemptHandle(this.#attempt);
     let resolve!: () => void;
     let reject!: (error: Error) => void;
@@ -701,7 +861,21 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       resolve = done;
       reject = fail;
     });
-    const dialStartedAt = performance.now();
+    const provisional = this.#provisional;
+    this.#provisional = null;
+    const canAdopt =
+      provisional !== null &&
+      !provisional.unusable &&
+      provisional.socket.readyState !== WebSocket.CLOSED &&
+      provisional.socket.readyState !== WebSocket.CLOSING &&
+      performance.now() <
+        provisional.startedAt + AUTHENTICATION_SEND_TIMEOUT_MS;
+    if (provisional) detachProvisional(provisional);
+    if (provisional && !canAdopt) {
+      provisional.unusable = true;
+      closeSocket(provisional.socket);
+    }
+    const dialStartedAt = canAdopt ? provisional.startedAt : performance.now();
     const attempt: Attempt = {
       nextExchangeId: 1,
       retirement: null,
@@ -723,7 +897,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     this.#armBootstrapTimer(attempt, attempt.authenticationDeadline);
     this.#scheduleExpiry(attempt);
     try {
-      const socket = new WebSocket(this.#url);
+      const socket = canAdopt ? provisional.socket : new WebSocket(this.#url);
       attempt.socket = socket;
       socket.addEventListener('open', () => this.#open(attempt));
       socket.onmessage = (event) => this.#receive(attempt, event.data);
@@ -745,6 +919,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
             }),
         );
       };
+      if (socket.readyState === WebSocket.OPEN) this.#open(attempt);
     } catch {
       if (this.#current(attempt))
         this.#fail(
@@ -786,6 +961,16 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   }
   /** Retires local ownership and pending admission; this is not remote termination/vacancy evidence. */
   async disconnect(): Promise<void> {
+    const provisional = this.#provisional;
+    this.#provisional = null;
+    if (provisional) {
+      if (provisional.cancelled)
+        this.#terminal ??= new ConnectorError(
+          'cancelled',
+          'Cloud preparation cancelled.',
+        );
+      releaseProvisional(provisional);
+    }
     const attempt = this.#attempt;
     if (attempt)
       this.#fail(
@@ -1822,6 +2007,31 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     }
     this.#retiring--;
     notifyRenewal?.();
+  }
+}
+
+function detachProvisional(provisional: ProvisionalSocket): void {
+  clearTimeout(provisional.timer);
+  if (provisional.abort)
+    provisional.signal?.removeEventListener('abort', provisional.abort);
+  provisional.abort = null;
+}
+
+function releaseProvisional(provisional: ProvisionalSocket): void {
+  detachProvisional(provisional);
+  provisional.unusable = true;
+  closeSocket(provisional.socket);
+}
+
+function closeSocket(socket: WebSocket): void {
+  try {
+    if (
+      socket.readyState !== WebSocket.CLOSED &&
+      socket.readyState !== WebSocket.CLOSING
+    )
+      socket.close(1000);
+  } catch {
+    // Native socket cleanup cannot authorize or install a connection.
   }
 }
 
