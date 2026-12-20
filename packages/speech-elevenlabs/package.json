@@ -1,6 +1,6 @@
 {
   "name": "@maelstrom-co/speech-elevenlabs",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Host-transport streaming speech generation contract for ElevenLabs v4 models.",
   "keywords": [
     "maelstrom",

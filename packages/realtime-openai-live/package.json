@@ -1,6 +1,6 @@
 {
   "name": "@maelstrom-co/realtime-openai-live",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Browser WebRTC transport and continuous observations for OpenAI Live.",
   "keywords": [
     "maelstrom",
