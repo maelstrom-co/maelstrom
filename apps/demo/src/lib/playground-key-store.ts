@@ -49,6 +49,10 @@ export function beginElevenLabsConversationSetup(): number {
   return conversationSetupGeneration;
 }
 
+export function getElevenLabsConversationSetupGeneration(): number {
+  return conversationSetupGeneration;
+}
+
 export function isCurrentElevenLabsConversationSetup(
   generation: number,
 ): boolean {

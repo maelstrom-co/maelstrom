@@ -65,6 +65,29 @@ type Boundary = PreparationRuntime & {
 
 type UnsentInstruction = { number: number; text: string };
 
+function ownTransferredCapture(ownedStop: { current: (() => void) | null }) {
+  ownedStop.current?.();
+  const unsubscribe = talkingPointsLiveDiagnosticCapture.subscribe(() => {
+    if (!talkingPointsLiveDiagnosticCapture.getSnapshot().active) {
+      unsubscribe();
+      if (ownedStop.current === unsubscribe) ownedStop.current = null;
+    }
+  });
+  ownedStop.current = unsubscribe;
+  if (!talkingPointsLiveDiagnosticCapture.getSnapshot().active) {
+    unsubscribe();
+    ownedStop.current = null;
+  }
+}
+
+function stopTransferredCapture(ownedStop: { current: (() => void) | null }) {
+  const unsubscribe = ownedStop.current;
+  ownedStop.current = null;
+  unsubscribe?.();
+  if (unsubscribe && talkingPointsLiveDiagnosticCapture.getSnapshot().active)
+    talkingPointsLiveDiagnosticCapture.stop();
+}
+
 export function TalkingPointsPage() {
   const apiKey = useStore(playgroundKeyStore, (state) => state.apiKey);
   const browserKeyMode = usesBrowserKey();
@@ -88,9 +111,16 @@ export function TalkingPointsPage() {
   const [sealing, setSealing] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const currentTake = useRef<LiveTake | null>(null);
+  const transferredCaptureStop = useRef<(() => void) | null>(null);
   const activeLiveRuntime = useRef<LiveRuntime | null>(null);
   const isLive = live !== null;
-  useLayoutEffect(() => () => currentTake.current?.dispose(), []);
+  useLayoutEffect(
+    () => () => {
+      currentTake.current?.dispose();
+      stopTransferredCapture(transferredCaptureStop);
+    },
+    [],
+  );
   useLayoutEffect(() => {
     activeLiveRuntime.current = live;
     return () => {
@@ -135,6 +165,7 @@ export function TalkingPointsPage() {
   const m = boundary?.m;
   const enterLive = () => {
     if (!store || !boundary?.owner.isActive()) return;
+    stopTransferredCapture(transferredCaptureStop);
     if (!store.getSnapshot().topics.length) {
       boundary.owner.retire();
       boundary.admission.retire();
@@ -143,32 +174,56 @@ export function TalkingPointsPage() {
       setGeneration((value) => value + 1);
       return;
     }
+    const preparationCapture = talkingPointsDiagnosticCapture;
+    const transferRecording =
+      preparationCapture.getSnapshot().active &&
+      (
+        JSON.parse(preparationCapture.export()) as {
+          metadata?: { scope?: unknown };
+        }
+      ).metadata?.scope === 'all-providers';
     boundary.owner.retire();
     boundary.admission.retire();
-    let runtime: LiveRuntime | undefined;
-    const sessionId = SessionId(crypto.randomUUID());
-    const take = createLiveTake({
-      topics: store.getSnapshot().topics,
-      mintToken: browserKeyMode
-        ? createBrowserMintTranscriptionToken(
-            () => playgroundKeyStore.state.apiKey,
-          )
-        : (signal) => mintOpenAITranscriptionToken(sessionId, signal),
-      retirePending: () => runtime?.retirePending(),
-    });
-    runtime = createLiveRuntime(take);
-    currentTake.current = take;
-    setLive({
-      ...runtime,
-      take,
-      sessionId,
-      connector: createDemoConnector({
+    if (transferRecording) preparationCapture.stop();
+    const startTransferCapture =
+      transferRecording &&
+      !talkingPointsLiveDiagnosticCapture.getSnapshot().active;
+    try {
+      if (startTransferCapture) {
+        talkingPointsLiveDiagnosticCapture.start('maelstrom');
+        if (talkingPointsLiveDiagnosticCapture.getSnapshot().active)
+          ownTransferredCapture(transferredCaptureStop);
+      }
+      let runtime: LiveRuntime | undefined;
+      const sessionId = SessionId(crypto.randomUUID());
+      const take = createLiveTake({
+        topics: store.getSnapshot().topics,
+        mintToken: browserKeyMode
+          ? createBrowserMintTranscriptionToken(
+              () => playgroundKeyStore.state.apiKey,
+            )
+          : (signal) => mintOpenAITranscriptionToken(sessionId, signal),
+        retirePending: () => runtime?.retirePending(),
+      });
+      runtime = createLiveRuntime(take);
+      const connector = createDemoConnector({
         capture: talkingPointsLiveDiagnosticCapture,
         sessionId,
         getApiKey: () => playgroundKeyStore.state.apiKey,
-      }),
-    });
-    void take.start(runtime.engineReady);
+      });
+      currentTake.current = take;
+      setLive({ ...runtime, take, sessionId, connector });
+      void take.start(runtime.engineReady);
+    } catch (error) {
+      stopTransferredCapture(transferredCaptureStop);
+      setStartError(
+        error instanceof Error
+          ? `Could not start take: ${error.message}`
+          : 'Could not start take.',
+      );
+      setSealing(false);
+      setGeneration((value) => value + 1);
+    }
   };
   const Devtools = (live?.m ?? m)?.Devtools;
   return (
@@ -178,6 +233,7 @@ export function TalkingPointsPage() {
           runtime={live}
           onReset={() => {
             live.take.reset();
+            stopTransferredCapture(transferredCaptureStop);
             currentTake.current = null;
             setLive(null);
             setSealing(false);

@@ -61,14 +61,14 @@ export function KeyDrawer({
   const storedVoiceId =
     provider === 'elevenlabs'
       ? elevenLabsPurpose === 'speech'
-        ? (storedKeys.speechElevenLabsVoiceId ?? storedKeys.elevenLabsVoiceId)
+        ? storedKeys.speechElevenLabsVoiceId
         : storedKeys.elevenLabsVoiceId
       : null;
   const storedKey =
     provider === 'openai'
       ? storedKeys.apiKey
       : elevenLabsPurpose === 'speech'
-        ? (storedKeys.speechElevenLabsApiKey ?? storedKeys.elevenLabsApiKey)
+        ? storedKeys.speechElevenLabsApiKey
         : storedKeys.elevenLabsApiKey;
   const [voiceId, setVoiceId] = useState(storedVoiceId ?? '');
   const id = useId();

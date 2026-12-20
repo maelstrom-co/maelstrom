@@ -21,7 +21,11 @@ import { HOSTED_VAD_MODEL } from './hosted-vad';
 import { createDemoLiveExchange } from './live-exchange';
 import { LIVE_BACKEND_MODEL, LIVE_MODEL } from './live-model';
 import { createBrowserMintToken, mintOpenAIToken } from './mint-token';
-import { playgroundKeyStore } from './playground-key-store';
+import {
+  getElevenLabsConversationSetupGeneration,
+  isCurrentElevenLabsConversationSetup,
+  playgroundKeyStore,
+} from './playground-key-store';
 import { DEFAULT_REALTIME_MODEL } from './realtime-model';
 import { type DemoVoiceProvider, voiceProviderStore } from './voice-provider';
 import { getLivekitToken } from './voice/get-livekit-token';
@@ -87,6 +91,7 @@ export function createAdapter(
         return connectionSetup.elevenLabsVoiceId ?? initialVoiceId;
       },
       getSignedUrl: async (signal) => {
+        const setupGeneration = getElevenLabsConversationSetupGeneration();
         const currentSetup = playgroundKeyStore.state;
         if (
           signal.aborted ||
@@ -105,7 +110,10 @@ export function createAdapter(
           signal,
           request,
         );
-        if (signal.aborted || playgroundKeyStore.state !== currentSetup) {
+        if (
+          signal.aborted ||
+          !isCurrentElevenLabsConversationSetup(setupGeneration)
+        ) {
           throw new Error('ElevenLabs connection setup failed');
         }
         return signedUrl;

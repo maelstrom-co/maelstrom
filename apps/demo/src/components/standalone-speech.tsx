@@ -98,11 +98,11 @@ export function StandaloneSpeech({
   );
   const speechApiKey = useStore(
     playgroundKeyStore,
-    (state) => state.speechElevenLabsApiKey ?? state.elevenLabsApiKey,
+    (state) => state.speechElevenLabsApiKey,
   );
   const speechVoiceId = useStore(
     playgroundKeyStore,
-    (state) => state.speechElevenLabsVoiceId ?? state.elevenLabsVoiceId,
+    (state) => state.speechElevenLabsVoiceId,
   );
   const setup: ElevenLabsSetup = { openAIApiKey, apiKey, agentId, voiceId };
   const speechSetup: ElevenLabsSetup = {
@@ -128,10 +128,10 @@ export function StandaloneSpeech({
   const [localCleanupMessage, setLocalCleanupMessage] = useState('');
   const cleanupMessage = sharedCleanupMessage ?? localCleanupMessage;
   const setCleanupMessage = setSharedCleanupMessage ?? setLocalCleanupMessage;
-  const localCleanupReceiptRef = useRef<object | null>(
-    playgroundKeyStore.state.elevenLabsSetupReceipt,
+  const cleanupReceipt = useStore(
+    playgroundKeyStore,
+    (state) => state.elevenLabsSetupReceipt,
   );
-  const cleanupReceiptRef = localCleanupReceiptRef;
   const activeSetupGenerationRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const cleanupControllerRef = useRef<AbortController | null>(null);
@@ -177,7 +177,7 @@ export function StandaloneSpeech({
   };
 
   const cleanupAgent = async () => {
-    const receipt = cleanupReceiptRef.current;
+    const receipt = playgroundKeyStore.state.elevenLabsSetupReceipt;
     if (
       !isElevenLabsOriginAvailable() ||
       !apiKey ||
@@ -211,7 +211,7 @@ export function StandaloneSpeech({
         afterDisconnect.elevenLabsApiKey !== operationApiKey ||
         afterDisconnect.elevenLabsAgentId !== operationAgentId ||
         afterDisconnect.elevenLabsVoiceId !== operationVoiceId ||
-        cleanupReceiptRef.current !== receipt
+        afterDisconnect.elevenLabsSetupReceipt !== receipt
       )
         throw new Error('Setup changed; agent deletion was not attempted.');
       if (cleanupController.signal.aborted)
@@ -228,11 +228,8 @@ export function StandaloneSpeech({
         current.elevenLabsApiKey === operationApiKey &&
         current.elevenLabsAgentId === operationAgentId &&
         current.elevenLabsVoiceId === operationVoiceId &&
-        cleanupReceiptRef.current === receipt;
-      if (sameSetup) {
-        cleanupReceiptRef.current = null;
-        clearElevenLabsAgentId();
-      }
+        current.elevenLabsSetupReceipt === receipt;
+      if (sameSetup) clearElevenLabsAgentId();
       setCleanupMessage(
         'The provisioned agent was deleted. Its three client tools remain in your ElevenLabs account.',
       );
@@ -240,9 +237,8 @@ export function StandaloneSpeech({
       if (
         error instanceof ElevenLabsSetupError &&
         error.code === 'UNKNOWN_OUTCOME' &&
-        cleanupReceiptRef.current === receipt
+        playgroundKeyStore.state.elevenLabsSetupReceipt === receipt
       ) {
-        cleanupReceiptRef.current = null;
         playgroundKeyStore.setState((state) =>
           state.elevenLabsSetupReceipt === receipt
             ? { ...state, elevenLabsSetupReceipt: null }
@@ -327,10 +323,8 @@ export function StandaloneSpeech({
           getSetup: () => {
             const current = playgroundKeyStore.state;
             const currentSetup = {
-              apiKey:
-                current.speechElevenLabsApiKey ?? current.elevenLabsApiKey,
-              voiceId:
-                current.speechElevenLabsVoiceId ?? current.elevenLabsVoiceId,
+              apiKey: current.speechElevenLabsApiKey,
+              voiceId: current.speechElevenLabsVoiceId,
             };
             return sameSpeechSetup(requestSetup, {
               ...currentSetup,
@@ -670,7 +664,7 @@ export function StandaloneSpeech({
                   after a page reload have no in-memory cleanup receipt and must
                   be managed in ElevenLabs.
                 </p>
-                {cleanupReceiptRef.current ? (
+                {cleanupReceipt ? (
                   <button
                     type="button"
                     className="btn btn-ghost text-xs text-pink"
@@ -833,7 +827,6 @@ export function StandaloneSpeech({
               setupStateAtStart.elevenLabsVoiceId
           )
             return;
-          cleanupReceiptRef.current = result.receipt ?? null;
           if (
             !conversationSetupChanging &&
             apiKey === newApiKey &&
@@ -873,7 +866,10 @@ export function StandaloneSpeech({
           }
           activeSetupGenerationRef.current += 1;
           cleanupControllerRef.current?.abort();
-          cleanupReceiptRef.current = null;
+          playgroundKeyStore.setState((state) => ({
+            ...state,
+            elevenLabsSetupReceipt: null,
+          }));
           stop();
           void disconnectConversation().catch(() => {
             setShutdownError(

@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearPlaygroundKey,
   setPlaygroundKey,
+  setSpeechElevenLabsSetup,
 } from '../lib/playground-key-store';
 import { selectVoiceProvider, voiceProviderStore } from '../lib/voice-provider';
 import { CAPABILITY_NOTE } from './capability-note';
@@ -243,9 +244,11 @@ describe('KeylessDemo', () => {
     fireEvent.click(
       screen.getByRole('button', { name: 'ElevenLabs text-to-speech' }),
     );
-    const speechPanel = screen.getByLabelText('Complete text').closest('div');
-    expect(speechPanel?.parentElement).toBe(document.body);
-    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    expect(
+      screen.getByRole('dialog', { name: /add your elevenlabs key/i }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText('Complete text')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(voiceMenu.open).toBe(false);
   });
 
@@ -269,6 +272,7 @@ describe('KeylessDemo', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    act(() => setSpeechElevenLabsSetup('speech-key', 'speech-voice'));
 
     fireEvent.click(screen.getByText('Voice').closest('summary')!);
     fireEvent.click(

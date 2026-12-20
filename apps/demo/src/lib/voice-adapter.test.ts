@@ -8,6 +8,9 @@ import { demoVoiceOpening } from './demo-voice';
 import {
   clearElevenLabsApiKey,
   playgroundKeyStore,
+  setElevenLabsApiKey,
+  setElevenLabsConversationSetup,
+  setSpeechElevenLabsSetup,
 } from './playground-key-store';
 import { selectVoiceProvider, voiceProviderStore } from './voice-provider';
 
@@ -258,6 +261,116 @@ describe('createAdapter', () => {
       expect.objectContaining({ type: 'user_audio_chunk' }),
     );
     await session.disconnect();
+  });
+
+  it('allows independent speech setup edits while a signed URL is being issued', async () => {
+    vi.stubEnv('VITE_HOSTED', '0');
+    vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
+    vi.stubEnv('DEV', true);
+    vi.stubGlobal('window', {
+      location: { hostname: 'localhost', protocol: 'http:' },
+    });
+    setElevenLabsConversationSetup({
+      openAIApiKey: 'planning-key',
+      apiKey: 'conversation-key',
+      agentId: 'conversation-agent',
+      voiceId: 'conversation-voice',
+      receipt: null,
+    });
+    let resolveRequest!: (response: Response) => void;
+    const request = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRequest = resolve;
+        }),
+    );
+    const adapter = createAdapter('elevenlabs', sessionId, {
+      request: request as typeof fetch,
+      createWebSocket: () =>
+        new OfflineConversationSocket() as unknown as WebSocket,
+      getUserMedia: async () =>
+        ({
+          getTracks: () => [{ enabled: true, stop: vi.fn() }],
+          getAudioTracks: () => [{ enabled: true, stop: vi.fn() }],
+        }) as unknown as MediaStream,
+      createAudioContext: () =>
+        new OfflineAudioContext() as unknown as AudioContext,
+    });
+
+    const connecting = adapter.connect({
+      tools: [],
+      instructions: 'Use the UI tools.',
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    setSpeechElevenLabsSetup('speech-key', 'speech-voice');
+    resolveRequest(
+      new Response(
+        JSON.stringify({
+          signed_url:
+            'wss://api.elevenlabs.io/v1/convai/conversation?token=signed',
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(connecting).resolves.toBeUndefined();
+    await adapter.disconnect();
+  });
+
+  it('rejects a signed URL when conversation setup is removed and replaced during issuance', async () => {
+    vi.stubEnv('VITE_HOSTED', '0');
+    vi.stubEnv('VITE_BROWSER_KEY_MODE', '0');
+    vi.stubEnv('DEV', true);
+    vi.stubGlobal('window', {
+      location: { hostname: 'localhost', protocol: 'http:' },
+    });
+    setElevenLabsConversationSetup({
+      openAIApiKey: 'planning-key',
+      apiKey: 'conversation-key',
+      agentId: 'conversation-agent',
+      voiceId: 'conversation-voice',
+      receipt: null,
+    });
+    let resolveRequest!: (response: Response) => void;
+    const request = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveRequest = resolve;
+        }),
+    );
+    const adapter = createAdapter('elevenlabs', sessionId, {
+      request: request as typeof fetch,
+      createWebSocket: () =>
+        new OfflineConversationSocket() as unknown as WebSocket,
+      getUserMedia: async () =>
+        ({
+          getTracks: () => [{ enabled: true, stop: vi.fn() }],
+        }) as unknown as MediaStream,
+      createAudioContext: () =>
+        new OfflineAudioContext() as unknown as AudioContext,
+    });
+
+    const connecting = adapter.connect({
+      tools: [],
+      instructions: 'Use the UI tools.',
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    setElevenLabsApiKey('replacement-key');
+    setElevenLabsConversationSetup({
+      apiKey: 'conversation-key',
+      agentId: 'conversation-agent',
+      voiceId: 'conversation-voice',
+      receipt: null,
+    });
+    resolveRequest(
+      new Response(
+        JSON.stringify({
+          signed_url:
+            'wss://api.elevenlabs.io/v1/convai/conversation?token=signed',
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(connecting).rejects.toThrow(/elevenlabs connection failed/i);
   });
 
   it('builds a direct ElevenLabs adapter from the separate visitor setup', () => {

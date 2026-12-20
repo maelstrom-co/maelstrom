@@ -454,6 +454,219 @@ it('shows only the active runtime DevTools through preparation, Start, Reset and
   expect(document.querySelector('[data-maelstrom-devtools]')).toBeNull();
 });
 
+it('transfers only active all-provider preparation recording to live transcription with separate metadata', async () => {
+  localStorage.setItem(
+    OUTLINE_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      topics: [
+        { id: 'tp-00000000-0000-4000-8000-000000000001', content: 'Opening' },
+      ],
+    }),
+  );
+  const {
+    talkingPointsDiagnosticCapture: preparationCapture,
+    talkingPointsLiveDiagnosticCapture: liveCaptureStore,
+  } = await import('./maelstrom');
+  preparationCapture.clear();
+  liveCaptureStore.clear();
+  preparationCapture.start('preparation-test');
+  preparationCapture.record('preparation.test', { retained: true });
+
+  const { TalkingPointsPage } = await import('./talking-points-page');
+  render(<TalkingPointsPage />);
+  await screen.findByRole('button', { name: 'Start take' });
+  fireEvent.click(screen.getByRole('button', { name: 'Start take' }));
+
+  await waitFor(() => expect(liveCaptureStore.getSnapshot().active).toBe(true));
+  expect(preparationCapture.getSnapshot().active).toBe(false);
+  const preparation = JSON.parse(preparationCapture.export()) as {
+    metadata: Record<string, unknown>;
+    events: { kind: string }[];
+  };
+  const live = JSON.parse(liveCaptureStore.export()) as {
+    metadata: Record<string, unknown>;
+    events: { kind: string }[];
+  };
+  expect(
+    preparation.events.some(({ kind }) => kind === 'preparation.test'),
+  ).toBe(true);
+  expect(
+    preparation.events.some(({ kind }) => kind === 'capture_stopped'),
+  ).toBe(true);
+  expect(live.metadata).toMatchObject({
+    mode: 'realtime-transcription',
+    scope: 'all-providers',
+    voiceModel: 'gpt-4o-transcribe',
+    voiceModelSource: 'configured',
+  });
+  expect(live.events[0]?.kind).toBe('capture_started');
+  expect(live.events.some(({ kind }) => kind === 'preparation.test')).toBe(
+    false,
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+  await screen.findByRole('button', { name: 'Start take' });
+  expect(liveCaptureStore.getSnapshot().active).toBe(false);
+  expect(JSON.parse(liveCaptureStore.export()).events.at(-1)?.kind).toBe(
+    'capture_stopped',
+  );
+  preparationCapture.start('preparation-test-again');
+  fireEvent.click(screen.getByRole('button', { name: 'Start take' }));
+  await waitFor(() => expect(liveCaptureStore.getSnapshot().active).toBe(true));
+  fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+  await screen.findByRole('button', { name: 'Start take' });
+  expect(liveCaptureStore.getSnapshot().active).toBe(false);
+});
+
+it('does not stop an independent live capture restarted after an explicit Stop', async () => {
+  localStorage.setItem(
+    OUTLINE_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      topics: [
+        { id: 'tp-00000000-0000-4000-8000-000000000001', content: 'Opening' },
+      ],
+    }),
+  );
+  const {
+    talkingPointsDiagnosticCapture: preparationCapture,
+    talkingPointsLiveDiagnosticCapture: liveCaptureStore,
+  } = await import('./maelstrom');
+  preparationCapture.clear();
+  liveCaptureStore.clear();
+  preparationCapture.start('preparation-test');
+
+  const { TalkingPointsPage } = await import('./talking-points-page');
+  render(<TalkingPointsPage />);
+  await screen.findByRole('button', { name: 'Start take' });
+  const fixedTime = '2025-01-02T03:04:05.000Z';
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(new Date(fixedTime));
+    fireEvent.click(screen.getByRole('button', { name: 'Start take' }));
+    await waitFor(() =>
+      expect(liveCaptureStore.getSnapshot().active).toBe(true),
+    );
+    const startedAt = JSON.parse(liveCaptureStore.export()).metadata.startedAt;
+    expect(startedAt).toBe(fixedTime);
+    liveCaptureStore.stop();
+    liveCaptureStore.start('maelstrom');
+    expect(JSON.parse(liveCaptureStore.export()).metadata.startedAt).toBe(
+      startedAt,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+  } finally {
+    vi.useRealTimers();
+  }
+  await screen.findByRole('button', { name: 'Start take' });
+  expect(liveCaptureStore.getSnapshot().active).toBe(true);
+  expect(
+    (JSON.parse(liveCaptureStore.export()) as { metadata: { mode: string } })
+      .metadata.mode,
+  ).toBe('realtime-transcription');
+  liveCaptureStore.stop();
+});
+
+it('stops transfer-owned recording when the Talking Points page exits', async () => {
+  localStorage.setItem(
+    OUTLINE_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      topics: [
+        { id: 'tp-00000000-0000-4000-8000-000000000001', content: 'Opening' },
+      ],
+    }),
+  );
+  const {
+    talkingPointsDiagnosticCapture: preparationCapture,
+    talkingPointsLiveDiagnosticCapture: liveCaptureStore,
+  } = await import('./maelstrom');
+  preparationCapture.clear();
+  liveCaptureStore.clear();
+  preparationCapture.start('preparation-test');
+
+  const { TalkingPointsPage } = await import('./talking-points-page');
+  const mounted = render(<TalkingPointsPage />);
+  await screen.findByRole('button', { name: 'Start take' });
+  fireEvent.click(screen.getByRole('button', { name: 'Start take' }));
+  await waitFor(() => expect(liveCaptureStore.getSnapshot().active).toBe(true));
+
+  mounted.unmount();
+  expect(liveCaptureStore.getSnapshot().active).toBe(false);
+});
+
+it('preserves an independently active live capture across Reset', async () => {
+  localStorage.setItem(
+    OUTLINE_STORAGE_KEY,
+    JSON.stringify({
+      version: 1,
+      topics: [
+        { id: 'tp-00000000-0000-4000-8000-000000000001', content: 'Opening' },
+      ],
+    }),
+  );
+  const {
+    talkingPointsDiagnosticCapture: preparationCapture,
+    talkingPointsLiveDiagnosticCapture: liveCaptureStore,
+  } = await import('./maelstrom');
+  preparationCapture.clear();
+  liveCaptureStore.clear();
+  preparationCapture.start('preparation-test');
+  liveCaptureStore.start('independent-capture');
+
+  const { TalkingPointsPage } = await import('./talking-points-page');
+  render(<TalkingPointsPage />);
+  await screen.findByRole('button', { name: 'Start take' });
+  fireEvent.click(screen.getByRole('button', { name: 'Start take' }));
+  await waitFor(() => expect(liveCapture.callbacks).toBeDefined());
+  fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+  await screen.findByRole('button', { name: 'Start take' });
+
+  expect(liveCaptureStore.getSnapshot().active).toBe(true);
+  expect(
+    (JSON.parse(liveCaptureStore.export()) as { metadata: { mode: string } })
+      .metadata.mode,
+  ).toBe('independent-capture');
+  liveCaptureStore.stop();
+});
+
+it.each(['provider-scoped', 'stopped'] as const)(
+  'does not transfer %s preparation recording to live transcription',
+  async (scope) => {
+    localStorage.setItem(
+      OUTLINE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        topics: [
+          { id: 'tp-00000000-0000-4000-8000-000000000001', content: 'Opening' },
+        ],
+      }),
+    );
+    const {
+      talkingPointsDiagnosticCapture: preparationCapture,
+      talkingPointsLiveDiagnosticCapture: liveCaptureStore,
+    } = await import('./maelstrom');
+    preparationCapture.clear();
+    liveCaptureStore.clear();
+    preparationCapture.start(
+      'preparation-test',
+      ...(scope === 'provider-scoped' ? ['prep-session', 'prep-provider'] : []),
+    );
+    if (scope === 'stopped') preparationCapture.stop();
+
+    const { TalkingPointsPage } = await import('./talking-points-page');
+    render(<TalkingPointsPage />);
+    await screen.findByRole('button', { name: 'Start take' });
+    fireEvent.click(screen.getByRole('button', { name: 'Start take' }));
+
+    await waitFor(() => expect(liveCapture.callbacks).toBeDefined());
+    expect(liveCaptureStore.getSnapshot().active).toBe(false);
+    expect(preparationCapture.getSnapshot().active).toBe(
+      scope === 'provider-scoped',
+    );
+  },
+);
+
 it.each([false, true])(
   'releases runtime capture subscriptions across repeated Start/Reset and unmount without interrupting a shared recording (StrictMode=%s)',
   async (strict) => {
