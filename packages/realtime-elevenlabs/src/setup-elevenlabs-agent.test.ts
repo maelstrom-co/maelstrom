@@ -166,7 +166,7 @@ describe('setupElevenLabsAgent', () => {
     expect(storage.size).toBe(0);
   });
 
-  it('verifies a vendor-expanded agent response and independently fetched tools', async () => {
+  it('verifies the exact large-result default on expanded and independently fetched tools', async () => {
     const calls: { method: string; url: string }[] = [];
     const ids = ['expanded-1', 'expanded-2', 'expanded-3'];
     let attemptId = FIXTURE_ATTEMPT_ID;
@@ -192,17 +192,28 @@ describe('setupElevenLabsAgent', () => {
         );
         return Response.json({ agent_id: 'expanded-agent' });
       }
-      if (url.endsWith('/agents/expanded-agent'))
-        return Response.json(
-          vendorExpandedAgentDetail(
-            'expanded-agent',
-            'expanded-voice',
-            ids,
-            attemptId,
-          ),
+      if (url.endsWith('/agents/expanded-agent')) {
+        const detail = vendorExpandedAgentDetail(
+          'expanded-agent',
+          'expanded-voice',
+          ids,
+          attemptId,
         );
+        const prompt = detail.conversation_config.agent
+          .prompt as unknown as Record<string, unknown>;
+        prompt.tools = (prompt.tools as Record<string, unknown>[]).map(
+          withLargeResultHandling,
+        );
+        return Response.json(detail);
+      }
       const index = ids.findIndex((id) => url.endsWith(`/tools/${id}`));
-      if (index >= 0) return Response.json(toolDetail(ids[index]!, index));
+      if (index >= 0) {
+        const detail = toolDetail(ids[index]!, index);
+        return Response.json({
+          ...detail,
+          tool_config: withLargeResultHandling(detail.tool_config),
+        });
+      }
       throw new Error('Unexpected request');
     }) as typeof fetch;
 
@@ -216,6 +227,150 @@ describe('setupElevenLabsAgent', () => {
       calls.filter(({ url }) => url.includes('/tools/expanded-')),
     ).toHaveLength(3);
     expect(storage.size).toBe(0);
+  });
+
+  it('rejects raw overflowing large-result limits before any mutation', async () => {
+    const ids = ['overflow-1', 'overflow-2', 'overflow-3'];
+    const calls: { method: string; url: string }[] = [];
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      calls.push({ method, url });
+      if (method === 'GET' && url.includes('/agents?'))
+        return Response.json({
+          agents: [
+            {
+              agent_id: 'overflow-agent',
+              tags: setupTags('overflow-voice'),
+            },
+          ],
+          has_more: false,
+          next_cursor: null,
+        });
+      if (method === 'GET' && url.endsWith('/agents/overflow-agent')) {
+        const detail = vendorExpandedAgentDetail(
+          'overflow-agent',
+          'overflow-voice',
+          ids,
+          FIXTURE_ATTEMPT_ID,
+        );
+        const prompt = detail.conversation_config.agent
+          .prompt as unknown as Record<string, unknown>;
+        const expandedTools = prompt.tools as Record<string, unknown>[];
+        expandedTools[0] = withLargeResultHandling(expandedTools[0]!);
+        const raw = JSON.stringify(detail).replace(
+          '"max_text_result_length":null',
+          '"max_text_result_length":1e400',
+        );
+        return new Response(raw, {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (method === 'GET') {
+        const index = ids.findIndex((id) => url.endsWith(`/tools/${id}`));
+        if (index >= 0) return Response.json(toolDetail(ids[index]!, index));
+      }
+      throw new Error('Unexpected request');
+    }) as typeof fetch;
+
+    await expect(
+      setupElevenLabsAgent({
+        apiKey: 'key-overflow',
+        voiceId: 'overflow-voice',
+      }),
+    ).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONFIGURATION' });
+    expect(
+      calls.map(({ method }) => method).filter((method) => method !== 'GET'),
+    ).toEqual([]);
+    expect(calls.some(({ method }) => method === 'DELETE')).toBe(false);
+  });
+
+  it('fails closed on changed large-result flags, limits, and unknown fields', async () => {
+    const variants = [
+      {
+        enabled: false,
+        max_text_result_length: null,
+        max_voice_result_length: null,
+      },
+      {
+        enabled: true,
+        max_text_result_length: 100,
+        max_voice_result_length: null,
+      },
+      { ...LARGE_RESULT_HANDLING, unsupported: true },
+    ];
+    for (const [index, largeResultHandling] of variants.entries()) {
+      const ids = [
+        `strict-${index}-1`,
+        `strict-${index}-2`,
+        `strict-${index}-3`,
+      ];
+      let attemptId = FIXTURE_ATTEMPT_ID;
+      let toolIndex = 0;
+      globalThis.fetch = (async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
+        const url = String(input);
+        if (init?.method === 'GET' && url.includes('/agents?'))
+          return Response.json({
+            agents: [],
+            has_more: false,
+            next_cursor: null,
+          });
+        if (init?.method === 'POST' && url.endsWith('/tools'))
+          return Response.json({ id: ids[toolIndex++] });
+        if (init?.method === 'POST' && url.endsWith('/agents/create')) {
+          const body = JSON.parse(String(init.body));
+          attemptId = String(body.tags.at(-1)).slice(
+            'maelstrom:attempt:v1:'.length,
+          );
+          return Response.json({ agent_id: `strict-agent-${index}` });
+        }
+        if (url.endsWith(`/agents/strict-agent-${index}`)) {
+          const detail = vendorExpandedAgentDetail(
+            `strict-agent-${index}`,
+            `strict-voice-${index}`,
+            ids,
+            attemptId,
+          );
+          const prompt = detail.conversation_config.agent
+            .prompt as unknown as Record<string, unknown>;
+          const expandedTools = prompt.tools as Record<string, unknown>[];
+          if (index !== 1)
+            expandedTools[0] = {
+              ...expandedTools[0],
+              large_result_handling: largeResultHandling,
+            };
+          return Response.json(detail);
+        }
+        const fetchedToolIndex = ids.findIndex((id) =>
+          url.endsWith(`/tools/${id}`),
+        );
+        if (fetchedToolIndex >= 0) {
+          const detail = toolDetail(ids[fetchedToolIndex]!, fetchedToolIndex);
+          return Response.json({
+            ...detail,
+            tool_config: {
+              ...detail.tool_config,
+              ...(index === 1
+                ? { large_result_handling: largeResultHandling }
+                : {}),
+            },
+          });
+        }
+        throw new Error('Unexpected request');
+      }) as typeof fetch;
+      await expect(
+        setupElevenLabsAgent({
+          apiKey: `strict-key-${index}`,
+          voiceId: `strict-voice-${index}`,
+        }),
+      ).rejects.toMatchObject({ code: 'INCOMPATIBLE_CONFIGURATION' });
+    }
   });
 
   it('recovers a matching marked agent by readback only, without returning a cleanup receipt', async () => {
@@ -2470,7 +2625,7 @@ describe('cleanupElevenLabsAgent', () => {
     }
   });
 
-  it('refuses cleanup after fetched tool behavior drifts and retains the receipt', async () => {
+  it('refuses cleanup after fetched large-result limits drift and retains the receipt', async () => {
     const apiKey = 'key-cleanup-expanded-tool-drift';
     const voiceId = 'voice-cleanup-expanded-tool-drift';
     const agentId = 'agent-cleanup-expanded-tool-drift';
@@ -2493,7 +2648,12 @@ describe('cleanupElevenLabsAgent', () => {
         url.endsWith(`/tools/${toolIds[0]}`)
       ) {
         const detail = toolDetail(toolIds[0]!, 0);
-        detail.tool_config.expects_response = false;
+        Object.assign(detail.tool_config, {
+          large_result_handling: {
+            ...LARGE_RESULT_HANDLING,
+            max_text_result_length: 100,
+          },
+        });
         return Response.json(detail);
       }
       return lifecycle.fetch(input, init);
@@ -2827,6 +2987,18 @@ function vendorSchema(value: unknown): unknown {
       .map(([key, child]) => [key, vendorSchema(child)]),
   );
 }
+
+function withLargeResultHandling<T extends Record<string, unknown>>(
+  config: T,
+): T & { large_result_handling: typeof LARGE_RESULT_HANDLING } {
+  return { ...config, large_result_handling: LARGE_RESULT_HANDLING };
+}
+
+const LARGE_RESULT_HANDLING = {
+  enabled: true,
+  max_text_result_length: null,
+  max_voice_result_length: null,
+} as const;
 
 function expandedToolConfig(index: number) {
   return {

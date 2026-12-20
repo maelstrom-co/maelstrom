@@ -1227,7 +1227,19 @@ function sameExpandedTool(
   };
   for (const [key, defaultValue] of Object.entries(defaults))
     if (sameJson(normalized[key], defaultValue)) delete normalized[key];
+  if (isDefaultLargeResultHandling(normalized.large_result_handling))
+    delete normalized.large_result_handling;
   return sameJson(normalized, expected);
+}
+
+function isDefaultLargeResultHandling(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    Object.keys(value).length === 3 &&
+    value.enabled === true &&
+    value.max_text_result_length === null &&
+    value.max_voice_result_length === null
+  );
 }
 
 function normalizeToolParameters(
