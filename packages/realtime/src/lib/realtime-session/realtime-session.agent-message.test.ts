@@ -48,6 +48,8 @@ describe('RealtimeSession agent message submission', () => {
     options: {
       sendAgentMessage?: (text: string) => Promise<SettledAgentRun>;
       useIntentScope?: boolean;
+      useAgentQueue?: boolean;
+      enqueueAgentMessage?: RealtimeInstance['enqueueAgentMessage'];
     } = {},
   ) {
     const agentMessages: string[] = [];
@@ -66,6 +68,7 @@ describe('RealtimeSession agent message submission', () => {
       retire: () => {},
     } as unknown as IntentScope;
     const bridge: RealtimeInstance = {
+      enqueueAgentMessage: options.enqueueAgentMessage,
       sendAgentMessage: (text) => {
         agentMessages.push(text);
         if (options.sendAgentMessage) return options.sendAgentMessage(text);
@@ -100,9 +103,10 @@ describe('RealtimeSession agent message submission', () => {
       },
     };
     const provider = adapter();
-    (
-      provider.instance as unknown as { useIntentScope?: boolean }
-    ).useIntentScope = options.useIntentScope;
+    Object.assign(provider.instance, {
+      useIntentScope: options.useIntentScope,
+      useAgentQueue: options.useAgentQueue,
+    });
     const session = new RealtimeSession({
       sessionId,
       instance: bridge,
@@ -131,6 +135,69 @@ describe('RealtimeSession agent message submission', () => {
       },
     };
   }
+
+  it('requires an agent queue for Cloud instead of falling back to scoped chart requests', async () => {
+    await expect(setup({ useAgentQueue: true })).rejects.toThrow(
+      'enqueueAgentMessage',
+    );
+  });
+
+  it('delivers Cloud results only after the agent application ticket settles', async () => {
+    const applied = deferred<{ status: 'applied'; run: SettledAgentRun }>();
+    const inputs: string[] = [];
+    const state = await setup({
+      useAgentQueue: true,
+      enqueueAgentMessage: (text, options) => {
+        inputs.push(`${options?.source}:${text}`);
+        return {
+          inputId: BASE.inputId,
+          result: applied.promise,
+          admission: 'active',
+          dispatched: Promise.resolve(true),
+        };
+      },
+    });
+    state.provider.call('voice-1', 'show orders');
+    await clock.tickAsync(0);
+    expect(inputs).toEqual(['voice:show orders']);
+    expect(state.agentMessages).toHaveLength(0);
+    expect(state.legacyCalls.createIntentScope).toBe(0);
+    expect(state.provider.results).toHaveLength(0);
+    applied.resolve({ status: 'applied', run: finishedRun('Done') });
+    await clock.tickAsync(0);
+    expect(state.provider.results[0]?.result).toMatchObject({ ok: true });
+  });
+
+  it('records queued cancellation without a submission or stale delivery', async () => {
+    const state = await setup({
+      useAgentQueue: true,
+      enqueueAgentMessage: (_text, options) => {
+        const dispatched = new Promise<boolean>((resolve) =>
+          options?.signal?.addEventListener('abort', () => resolve(false)),
+        );
+        return {
+          inputId: BASE.inputId,
+          admission: 'queued',
+          dispatched,
+          result: dispatched.then(() => ({ status: 'not_submitted' as const })),
+        };
+      },
+    });
+    state.provider.call('voice-pending', 'show orders');
+    await clock.tickAsync(0);
+    expect(state.events.some((event) => event.type === 'tool.queued')).toBe(
+      true,
+    );
+    await state.session.disconnect();
+    await clock.tickAsync(0);
+    expect(state.events.some((event) => event.type === 'tool.submitted')).toBe(
+      false,
+    );
+    expect(
+      state.events.some((event) => event.type === 'tool.not_submitted'),
+    ).toBe(true);
+    expect(state.provider.results).toHaveLength(0);
+  });
 
   function updateEvents(events: SessionEvent[]) {
     return events.flatMap((event): Array<Record<string, unknown>> => {

@@ -65,8 +65,8 @@ export interface CloudVoiceAdapterOptions {
 export class CloudVoiceAdapter implements RealtimeProviderAdapter {
   /** Cloud history is canonical and supplied before microphone publication. */
   readonly observations = new TranscriptObservationFeed();
-  /** Cloud tools must enter the connection's ordinary scoped FIFO. */
-  readonly useIntentScope = true;
+  /** Cloud accepts agent utterances, not legacy chart requests. */
+  readonly useAgentQueue = true;
   readonly inputControl: AdapterInputControl = {
     setInputEnabled: (enabled) => this.#setInputEnabled(enabled),
   };

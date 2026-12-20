@@ -87,6 +87,99 @@ const orphanBoard = InstanceId('board-orphan');
 const shortReadyTimeoutMs = 30;
 
 describe('Orchestrator agent path', () => {
+  it('does not confirm agent-loop changes when more can arrive after finished', async () => {
+    const agent = createMockAgentConnector();
+    const app = await connectedOrchestrator(agent.connector);
+    try {
+      const ticket = app.agent.enqueueMessage('change');
+      agent.emit(agentAcceptedEvent(ticket.inputId, RunId('run-1')));
+      const applied = agent.nextInput('ui_applied');
+      agent.emit(uiChange('first', boardLayout([]), []));
+      await applied;
+      agent.emit(finishedEvent());
+      expect((await ticket.result).status).toBe('unknown');
+      agent.emit(uiChange('late', boardLayout([]), []));
+    } finally {
+      await app.dispose();
+    }
+  });
+  it('queues text behind voice until the matching action settles, even after finished', async () => {
+    const agent = createMockAgentConnector();
+    const layout = boardLayout([
+      { instanceId: mainBoard, variant: 'collapsed' },
+    ]);
+    const app = await connectedOrchestrator(agent.connector, {
+      initialLayout: layout,
+    });
+    const held = holdNextAction(app, mainBoard, 'step');
+    try {
+      const voice = app.agent.enqueueMessage('step', { source: 'voice' });
+      const text = app.agent.enqueueMessage('next');
+      const spoken = () =>
+        agent.inputs.filter((input) => input.type === 'utterance');
+      expect(spoken().map((input) => input.source)).toEqual(['voice']);
+      expect(voice.admission).toBe('active');
+      expect(text.admission).toBe('queued');
+      expect(await voice.dispatched).toBe(true);
+      agent.emit(agentAcceptedEvent(voice.inputId, RunId('run-1'), 'ui_only'));
+      agent.emit(uiChange('change', layout, [step(mainBoard, 'step')]));
+      await held.started;
+      agent.emit({ ...finishedEvent(), runId: RunId('other') });
+      agent.emit(finishedEvent());
+      await drainMicrotasks();
+      expect(spoken()).toHaveLength(1);
+      held.release();
+      expect((await voice.result).status).toBe('applied');
+      expect(agent.inputs.map((i) => i.type)).toEqual([
+        'utterance',
+        'ui_applied',
+        'utterance',
+      ]);
+      expect(spoken()[1]?.inputId).toBe(text.inputId);
+      await app.disconnect();
+      expect((await text.result).status).toBe('unknown');
+    } finally {
+      held.release();
+      await app.dispose();
+    }
+  });
+
+  it('does not confirm a failed action or replay a retired queued voice message', async () => {
+    const agent = createMockAgentConnector();
+    const layout = boardLayout([
+      { instanceId: mainBoard, variant: 'collapsed' },
+    ]);
+    const app = await connectedOrchestrator(agent.connector, {
+      initialLayout: layout,
+    });
+    try {
+      app.commandProcessor.registerRunner(mainBoard, {
+        step: async () => err(new Error('refused')),
+      });
+      const first = app.agent.enqueueMessage('one');
+      const stop = new AbortController();
+      const second = app.agent.enqueueMessage('two', {
+        source: 'voice',
+        signal: stop.signal,
+      });
+      stop.abort();
+      expect((await second.result).status).toBe('not_submitted');
+      expect(await second.dispatched).toBe(false);
+      agent.emit(agentAcceptedEvent(first.inputId, RunId('run-1')));
+      agent.emit(uiChange('one', layout, []));
+      agent.emit(uiChange('two', layout, [step(mainBoard, 'step')]));
+      agent.emit(finishedEvent());
+      expect((await first.result).status).toBe('unknown');
+      expect(
+        uiAppliedInputs(agent).map((change) => change.batchStatus),
+      ).toEqual(['applied', 'unknown']);
+      expect(agent.inputs.filter((i) => i.type === 'utterance')).toHaveLength(
+        1,
+      );
+    } finally {
+      await app.dispose();
+    }
+  });
   it('never reports busy: back to back utterances and one during an in flight intent all reach the agent', async () => {
     const agent = createMockAgentConnector();
     const intentResponse = Promise.withResolvers<MaelstromResponse>();

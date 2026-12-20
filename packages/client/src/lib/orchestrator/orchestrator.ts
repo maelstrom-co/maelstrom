@@ -59,6 +59,7 @@ import {
   type SettledAgentChange,
 } from './agent-conversation.js';
 import { AgentHistoryTracker } from './agent-history-tracker.js';
+import { AgentMessageQueue } from './agent-message-queue.js';
 import { AgentRunTracker } from './agent-run-tracker.js';
 import { buildChartRequest } from './build-chart-request.js';
 import { ConnectorSupersededError } from './connector-superseded-error.js';
@@ -166,6 +167,7 @@ export class Orchestrator {
   readonly #chartManager: ChartManager;
   readonly #requestCoordinator: RequestCoordinator;
   readonly #agentConversation: AgentConversation;
+  readonly #agentQueue: AgentMessageQueue;
   readonly #agentRuns: AgentRunTracker;
   readonly #agentHistory: AgentHistoryTracker;
   readonly #agent: OrchestratorAgent;
@@ -352,7 +354,18 @@ export class Orchestrator {
       this.#commandProcessor.setLayout(initialLayout);
     }
 
+    this.#agentQueue = new AgentMessageQueue(
+      options.intentQueue ?? {},
+      () =>
+        !this.#isDisposed &&
+        !this.#pendingDisconnects &&
+        this.#connectionManager.store.state.connectionStatus === 'connected',
+      (id, text, opts, onSending) =>
+        this.#sendMessage(id, text, opts, onSending),
+    );
     this.#agentConversation = new AgentConversation({
+      observeChange: (phase, event, result) =>
+        this.#agentQueue.observe(phase, event, result),
       currentConnector: () => this.#connector,
       buildChart: () => this.#buildChart([]),
       dispatchChange: (response) => this.#dispatchAgentChange(response),
@@ -371,7 +384,14 @@ export class Orchestrator {
       () => this.#connector.getHistory(this.#config.sessionId),
       this.#logger,
     );
+    this.#agentConversation.events.on('accepted', (event) =>
+      this.#agentQueue.accepted(event),
+    );
+    this.#agentConversation.events.on('conversation_lost', () =>
+      this.#agentQueue.reset(),
+    );
     this.#agent = Object.freeze({
+      enqueueMessage: this.#agentQueue.enqueue.bind(this.#agentQueue),
       events: this.#agentConversation.events,
       runs: this.#agentRuns.store,
       history: this.#agentHistory.store,
@@ -722,7 +742,15 @@ export class Orchestrator {
     text: string,
     options?: SendMessageOptions,
   ): AgentMessageSubmission {
-    const inputId = MessageId();
+    return this.#sendMessage(MessageId(), text, options);
+  }
+
+  #sendMessage(
+    inputId: MessageId,
+    text: string,
+    options?: SendMessageOptions,
+    onSending?: () => void,
+  ): AgentMessageSubmission {
     const result = this.#agentRuns.track(inputId);
     const notSubmitted = (message: string): AgentMessageSubmission => {
       this.#agentRuns.notSubmitted(inputId, { message });
@@ -736,9 +764,10 @@ export class Orchestrator {
       return notSubmitted('Orchestrator is not connected');
     }
     void this.#agentConversation
-      .sendMessage(inputId, text, options, () =>
-        this.#agentRuns.sending(inputId),
-      )
+      .sendMessage(inputId, text, options, () => {
+        this.#agentRuns.sending(inputId);
+        onSending?.();
+      })
       .then((outcome) => {
         if (outcome.status === 'not_sent')
           this.#agentRuns.notSubmitted(inputId, {
@@ -1240,6 +1269,7 @@ export class Orchestrator {
     if (!current()) return;
     this.#attachPushSubscription();
     if (!current()) return;
+    this.#agentQueue.reset();
     this.#agentConversation.replaceConnector();
     if (!current()) return;
     this.#agentHistory.reset();
@@ -1306,6 +1336,7 @@ export class Orchestrator {
     this.#unsubscribers = [];
     this.#unsubPush?.();
     this.#unsubPush = null;
+    this.#agentQueue.reset();
     this.#agentConversation.dispose();
     this.#agentHistory.dispose();
 
@@ -1346,7 +1377,10 @@ export class Orchestrator {
         connectionStatus = status;
         this.#intentScheduler.setConnected(status === 'connected');
         if (status === 'connected') this.#agentHistory.connected();
-        else this.#agentHistory.disconnected();
+        else {
+          this.#agentQueue.reset();
+          this.#agentHistory.disconnected();
+        }
       },
     );
     this.#unsubscribers.push(() => connectionSubscription.unsubscribe());

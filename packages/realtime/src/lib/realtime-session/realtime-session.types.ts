@@ -1,6 +1,7 @@
 import type {
   AssistantMessageOutcome,
   CapabilitySnapshot,
+  OrchestratorAgent,
   IntentScope,
   Result,
   SettledAgentRun,
@@ -73,6 +74,8 @@ export interface RealtimeInstance {
    * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
    */
   sendAgentMessage?(text: string): Promise<SettledAgentRun>;
+  /** Cloud voice and text share the same Orchestrator's agent queue. */
+  enqueueAgentMessage?: OrchestratorAgent['enqueueMessage'];
   /** Legacy immediate admission; called once, with no busy retry or FIFO guarantee. */
   submitIntent(intent: string): Promise<SubmitIntentResult>;
   /** Legacy global settle wait, unused for scoped ticket results. */

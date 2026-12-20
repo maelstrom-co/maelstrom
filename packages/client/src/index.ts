@@ -38,6 +38,10 @@ export {
 export type { Result, TilingSplit } from '@maelstrom-co/protocol';
 // Identity primitives re-exported from protocol for convenience.
 // Each name exports both the branded type and the factory function.
+export type {
+  AgentApplicationResult,
+  QueuedAgentMessage,
+} from './lib/orchestrator/agent-message-queue.js';
 export { MessageId, SessionId } from '@maelstrom-co/protocol';
 // Chart Manager
 export type { ChartManagerEvents } from './lib/chart-manager/chart-manager.js';

@@ -132,6 +132,10 @@ const realtime = maelstromRealtime({
 await voice.connect();
 ```
 
+Use `orchestrator.agent.enqueueMessage(text)` for typed turns on the same Orchestrator as voice. The React bridge supplies `enqueueAgentMessage` automatically; a vanilla `RealtimeInstance` must set `enqueueAgentMessage: orchestrator.agent.enqueueMessage`. Both paths send agent utterances. Direct `sendMessage` remains immediate and does not participate in this queue.
+
+The returned ticket has `inputId` and `result`. Await `result` for the terminal run and its own UI batches, not `finished` alone. Only `applied` confirms a change. This requires a `ui_only` run; agent-loop runs can deliver additional changes after `finished`, so their screen outcome remains `unknown`. `no_change` is not proof of an action. Do not retry unknown or partially applied work. Aborting a queued ticket only cancels it before dispatch.
+
 Cloud owns durable, shared, finalized text/voice history and must project its
 updates using stable item IDs on the admitted socket. The SDK's bounded local metrics report activation-to-ready,
 server-semantic-speech-end-to-correlated-output-boundary, first inbound RTP

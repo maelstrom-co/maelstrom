@@ -265,6 +265,8 @@ export interface RealtimeProviderAdapter extends RealtimeTransportAdapter {
   readonly observations: AdapterVoiceObservations;
   /** Route voice tools through the connection's scoped FIFO instead of an Agent override. */
   readonly useIntentScope?: boolean;
+  /** Requires per-run application settlement on the shared agent lane. */
+  readonly useAgentQueue?: boolean;
   /** Optional natural-opening request; it does not satisfy the fixed-text greeting contract. */
   readonly generatedOpening?: AdapterGeneratedOpening;
   /** Optional quiet recovery update for application outcomes that settle after reconnect. Never replays tools. */

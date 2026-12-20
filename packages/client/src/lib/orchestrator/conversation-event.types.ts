@@ -190,6 +190,11 @@ export type SendMessageOptions = {
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
 export type OrchestratorAgent = {
+  /** Shared text/voice FIFO. Aborting retires only a not-yet-dispatched input. */
+  readonly enqueueMessage: (
+    text: string,
+    options?: SendMessageOptions & { signal?: AbortSignal },
+  ) => import('./agent-message-queue.js').QueuedAgentMessage;
   /** Raw agent events, subscribed through `events.on(type, handler)`. */
   readonly events: EventSubscriber<AgentConversationEvents>;
   /**

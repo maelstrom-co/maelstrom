@@ -289,6 +289,7 @@ export class RealtimeSession implements VoiceSession {
   readonly #inputMutedHandlers = new Set<(muted: boolean) => void>();
   readonly #playbackBlockedHandlers = new Set<(blocked: boolean) => void>();
   #intentScope: IntentScope | undefined;
+  #agentQueueController?: AbortController;
   #groundingClampWarned = false;
   #lastError: unknown;
   // Bumped by disconnect() and at the start of every connect() attempt so a
@@ -321,6 +322,10 @@ export class RealtimeSession implements VoiceSession {
   };
 
   constructor(options: RealtimeSessionOptions) {
+    if (options.adapter.useAgentQueue && !options.instance.enqueueAgentMessage)
+      throw new Error(
+        'This adapter requires an instance with enqueueAgentMessage',
+      );
     if (options.adapter.useIntentScope && !options.instance.createIntentScope)
       throw new Error(
         'This adapter requires an instance with createIntentScope',
@@ -613,9 +618,13 @@ export class RealtimeSession implements VoiceSession {
       // A bare adapter `error` state keeps the previous connection's scope.
       // Retire its pending work before this connection takes ownership.
       this.#intentScope?.retire();
+      this.#agentQueueController?.abort();
       if (epoch !== this.#connectEpoch) return;
+      if (this.#adapter.useAgentQueue)
+        this.#agentQueueController = new AbortController();
       const intentScope =
-        this.#instance.sendAgentMessage && !this.#adapter.useIntentScope
+        this.#adapter.useAgentQueue ||
+        (this.#instance.sendAgentMessage && !this.#adapter.useIntentScope)
           ? undefined
           : this.#instance.createIntentScope?.();
       if (this.#adapter.useIntentScope && !intentScope)
@@ -861,6 +870,9 @@ export class RealtimeSession implements VoiceSession {
     const scope = this.#intentScope;
     this.#subscriptions = undefined;
     this.#intentScope = undefined;
+    const controller = this.#agentQueueController;
+    this.#agentQueueController = undefined;
+    controller?.abort();
     const errors: unknown[] = [];
     try {
       scope?.retire();
@@ -1378,6 +1390,59 @@ export class RealtimeSession implements VoiceSession {
     this.#logger.debug('submit_intent: submitting intent');
     this.#outcomeIntents.set(callId, intent);
     const instance = this.#instance;
+    if (this.#adapter.useAgentQueue) {
+      const signal = this.#agentQueueController?.signal;
+      if (
+        !signal ||
+        signal.aborted ||
+        epoch !== this.#connectEpoch ||
+        !instance.enqueueAgentMessage
+      )
+        return false;
+      try {
+        const ticket = instance.enqueueAgentMessage(intent, {
+          source: 'voice',
+          signal,
+        });
+        if (ticket.admission === 'queued')
+          this.#recordOutcome(callId, 'queued');
+        if (await ticket.dispatched)
+          this.#events.publish({
+            type: 'tool.submitted',
+            callId,
+            intent,
+            retry: false,
+          });
+        const { status, run } = await ticket.result;
+        if (status === 'applied' && run?.status === 'finished') {
+          await this.#sendSubmitIntentResult(
+            epoch,
+            callId,
+            this.#settledUpdateResult(run.reply),
+            'applied',
+          );
+          return true;
+        }
+        if (status === 'not_submitted' || status === 'failed') {
+          await this.#sendSubmitIntentResult(
+            epoch,
+            callId,
+            {
+              ok: false,
+              summary:
+                status === 'failed'
+                  ? 'The requested change did not fully complete.'
+                  : 'The request was not submitted.',
+            },
+            status,
+          );
+          return false;
+        }
+      } catch {
+        // Missing application evidence is never permission to replay the input.
+      }
+      return this.#answerUnconfirmed(epoch, callId, invocation);
+    }
     if (instance.sendAgentMessage && !this.#adapter.useIntentScope)
       return this.#handleAgentMessageUpdate(
         epoch,
