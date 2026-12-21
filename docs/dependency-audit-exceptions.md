@@ -1,8 +1,6 @@
 # Dependency audit exceptions
 
-CI and release builds audit the complete lockfile with `bun audit`.
-The daily dependency audit runs without exceptions, so it keeps reporting every
-active exception below until it is retired.
+Dependency-changing pull requests compare the base and proposed audit reports, and block only on new moderate-or-higher advisories. Pushes to `main` and release builds audit the full lockfile with `bun audit --audit-level=moderate --ignore=GHSA-rfgr-cjwv-66j6` for the reviewed semver exception. The daily audit runs plain `bun audit` with no severity threshold or ignore, then reports failures to the configured dependency-audit owners.
 
 ## Workspace exceptions
 
@@ -31,7 +29,7 @@ The [deepmerge exception](https://github.com/advisories/GHSA-gcqx-w48m-w2h4) was
 Any future exception needs a documented reachability assessment, an owner, and a review date.
 
 Historical tags also face current advisories when rebuilt for manual release recovery.
-See [partial release recovery](../CONTRIBUTING.md#recovering-a-partial-release) before rebuilding a blocked tag.
+See [partial release recovery](../CONTRIBUTING.md#recovering-a-partial-release) before rebuilding.
 
 ## SDK consumer dependencies
 
