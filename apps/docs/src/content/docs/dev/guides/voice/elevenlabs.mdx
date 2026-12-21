@@ -42,13 +42,13 @@ const adapter = new ElevenLabsAdapter({
 
 `getFreshSignedUrl` is application code, not a Maelstrom API. Do not cache signed URLs. Keep an application-owned ElevenLabs API key on your server; the browser adapter needs only the signed URL callback and voice ID. If you use a visitor-owned key, keep it in memory and send it directly to ElevenLabs rather than bundling an application credential. See the [React voice API reference](/reference/react-realtime/readme/) for attaching the adapter to a voice session.
 
-## Try it in the local demo
+## Try it in the demo
 
-Open **Voice → ElevenLabs Agents (local testing)**. Enter your OpenAI planning key, ElevenLabs API key, and voice ID. Choose **Save** to set up the agent, then click the orb to start talking. Saving alone doesn't activate the microphone.
+On an HTTPS preview or hosted Playground, open **Voice → ElevenLabs Agents**. Local development also supports this flow over loopback HTTP. Enter your OpenAI planning key, ElevenLabs API key, and voice ID, then choose **Save** to set up the agent. After setup, explicitly select **ElevenLabs Agents** in the Voice menu and start voice with the orb. Saving alone does not select the provider, start a conversation, or request microphone access.
 
-The local demo sends the ElevenLabs key directly to ElevenLabs. In browser-key mode, it sends the OpenAI key to Maelstrom's Engine for planning. Neither key is saved to browser storage. This setup flow is disabled in the hosted Playground.
+The visitor-owned ElevenLabs key goes directly to ElevenLabs. In browser-key mode, the OpenAI key goes to Maelstrom's Engine for planning. Both keys stay in page memory and are not saved to browser storage. ElevenLabs is available on HTTPS origins; plain HTTP is limited to local loopback development. This availability check is not an authentication boundary.
 
-The demo also offers ElevenLabs standalone text-to-speech, which is separate from conversations: speaking text does not use Maelstrom's tools or send intent to the Engine. However, the demo still requires an agent for this feature. If you do not already have one, saving the setup runs `setupElevenLabsAgent` to create or reuse an agent and configure its tools. Those provider resources can persist in your account and may incur charges.
+The demo also offers standalone ElevenLabs text-to-speech, separate from conversations: speaking text does not use Maelstrom's tools or send intent to the Engine. Speech-only setup needs just a visitor-owned ElevenLabs key and voice ID. It does not require an OpenAI planning key, an agent, or client tools, and it does not provision persistent agent resources. Save the speech credentials, open ElevenLabs text-to-speech, and choose **Speak**. Conversation setup is separate and may create durable agent and tool resources in the visitor's account, which can incur provider charges.
 
 ## Cleanup
 
