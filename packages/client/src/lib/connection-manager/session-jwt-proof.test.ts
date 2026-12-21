@@ -16,6 +16,19 @@ const publicJwk: SessionProofPublicJwk = {
   y: 'A'.repeat(43),
 };
 
+function exactFrameId(
+  serialize: (sessionId: string) => string,
+  targetBytes: number,
+): string {
+  const prefix = '雪/"\\\\\ud800';
+  const prefixFrameBytes = new TextEncoder().encode(
+    serialize(prefix),
+  ).byteLength;
+  const padding = targetBytes - prefixFrameBytes;
+  if (padding < 0) throw new Error('Frame prefix exceeds target budget.');
+  return `${prefix}${'x'.repeat(padding)}`;
+}
+
 describe('session JWT frame serialization', () => {
   test('serializes the exact first authentication frame and preserves session identity', () => {
     expect(serializeSessionJwtAuthentication('é/1', token, 'a.b.c')).toBe(
@@ -98,6 +111,60 @@ describe('session JWT frame serialization', () => {
     expect(() =>
       serializeSessionJwtAuthentication('é'.repeat(8_200), token, 'a.b.c'),
     ).toThrow('Session JWT authentication frame is too large.');
+  });
+
+  test('accepts an exact 16KiB UTF-8 authentication frame and rejects 16KiB plus one byte', () => {
+    const serialize = (sessionId: string) =>
+      serializeSessionJwtAuthentication(sessionId, token, 'a.b.c');
+    const atLimit = exactFrameId(serialize, 16_384);
+    const raw = serialize(atLimit);
+    expect(new TextEncoder().encode(raw).byteLength).toBe(16_384);
+    expect(JSON.parse(raw).sessionId).toBe(atLimit);
+
+    const overLimit = `${atLimit}x`;
+    const overRaw = JSON.stringify({
+      type: 'runtime.authenticate',
+      protocol: 'session-jwt-v2',
+      sessionId: overLimit,
+      token,
+      proof: 'a.b.c',
+    });
+    expect(new TextEncoder().encode(overRaw).byteLength).toBe(16_385);
+    expect(() => serialize(overLimit)).toThrow(
+      'Session JWT authentication frame is too large.',
+    );
+  });
+
+  test('accepts an exact 16KiB UTF-8 replacement frame and rejects 16KiB plus one byte', () => {
+    const serialize = (sessionId: string) =>
+      serializeSessionTokenReplacement({
+        sessionId,
+        connectionId: 'connection',
+        token,
+        replacementId: 'A'.repeat(43),
+        exchangeId: '12',
+        proof: 'a.b.c',
+      });
+    const atLimit = exactFrameId(serialize, 16_384);
+    const raw = serialize(atLimit);
+    expect(new TextEncoder().encode(raw).byteLength).toBe(16_384);
+    expect(JSON.parse(raw).sessionId).toBe(atLimit);
+
+    const overLimit = `${atLimit}x`;
+    const overRaw = JSON.stringify({
+      type: 'runtime.token.replace',
+      protocol: 'session-jwt-v2',
+      sessionId: overLimit,
+      connectionId: 'connection',
+      token,
+      replacementId: 'A'.repeat(43),
+      exchangeId: '12',
+      proof: 'a.b.c',
+    });
+    expect(new TextEncoder().encode(overRaw).byteLength).toBe(16_385);
+    expect(() => serialize(overLimit)).toThrow(
+      'Session JWT authentication frame is too large.',
+    );
   });
 });
 

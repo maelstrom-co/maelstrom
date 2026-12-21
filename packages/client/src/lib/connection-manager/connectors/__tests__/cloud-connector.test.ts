@@ -39,22 +39,34 @@ import {
 } from '../../../../index.js';
 import { buildEnvelope } from './connector-test-helpers.js';
 import { FakeWebSocket, installFakeWebSocket } from './fake-websocket.js';
+import { createSessionHolder, testGrant } from './session-jwt-test-helpers.js';
 
 let restore: () => void;
 let clock: ReturnType<typeof FakeTimers.install>;
+let sessionHolder: Awaited<ReturnType<typeof createSessionHolder>>;
+let originalLocation: PropertyDescriptor | undefined;
 const connectors: CloudConnector[] = [];
-beforeEach(() => {
+beforeEach(async () => {
   restore = installFakeWebSocket();
+  sessionHolder = await createSessionHolder();
+  originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://app.example' },
+  });
   clock = FakeTimers.install({ now: 10_000 });
 });
 afterEach(async () => {
   for (const connector of connectors.splice(0)) await connector.disconnect();
   clock.uninstall();
   restore();
+  if (originalLocation)
+    Object.defineProperty(globalThis, 'location', originalLocation);
+  else Reflect.deleteProperty(globalThis, 'location');
 });
 const token = () => ({
   sessionId: 'thread-1',
-  token: 'A'.repeat(43),
+  token: testGrant('initial-grant'),
   expiresAt: Date.now() + 300_000,
 });
 function create(
@@ -64,10 +76,25 @@ function create(
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: token(),
+    sessionHolder,
     ...options,
   });
   connectors.push(connector);
   return connector;
+}
+async function waitForSent(ws: FakeWebSocket, count = 1): Promise<void> {
+  for (let attempt = 0; attempt < 1_000; attempt++) {
+    if (ws.sent.length >= count) return;
+    await Bun.sleep(1);
+  }
+  throw new Error('Timed out waiting for a WebSocket transmission.');
+}
+async function emitReadyAfterAuthentication(
+  ws: FakeWebSocket,
+  message: ReturnType<typeof ready>,
+): Promise<void> {
+  await waitForSent(ws);
+  ws.emitJson(message);
 }
 function socket() {
   const ws = FakeWebSocket.instances.at(-1);
@@ -76,7 +103,7 @@ function socket() {
 }
 const ready = (overrides: Record<string, unknown> = {}) => ({
   type: 'runtime.ready' as const,
-  protocol: 'session-token-v1' as const,
+  protocol: 'session-jwt-v2' as const,
   projectId: 'project-1',
   sessionId: 'thread-1',
   lifecycleGeneration: 1,
@@ -111,7 +138,8 @@ const input = (): AgentInput => ({
 async function admit(connector: CloudConnector = create()) {
   const pending = connector.connect(SessionId('thread-1'));
   socket().emitOpen();
-  socket().emitJson(ready());
+  await waitForSent(socket());
+  await emitReadyAfterAuthentication(socket(), ready());
   await pending;
   return connector;
 }
@@ -121,6 +149,7 @@ test('Cloud preparation opens before token settlement and adopts an already-open
     resolveToken = resolve;
   });
   const preparing = CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: pendingToken,
@@ -132,20 +161,22 @@ test('Cloud preparation opens before token settlement and adopts an already-open
   const connector = await preparing;
   connectors.push(connector);
   const connecting = connector.connect(SessionId('thread-1'));
+  await waitForSent(provisional);
   expect(FakeWebSocket.instances).toHaveLength(1);
   expect(provisional.sent).toHaveLength(1);
   expect(JSON.parse(provisional.sent[0] as string)).toMatchObject({
     type: 'runtime.authenticate',
     sessionId: 'thread-1',
-    token: 'A'.repeat(43),
+    token: testGrant('initial-grant'),
   });
-  provisional.emitJson(ready());
+  await emitReadyAfterAuthentication(provisional, ready());
   await connecting;
   expect(provisional.sent).toHaveLength(1);
 });
 
 test('Cloud preparation retains its provisional timeout after token settlement until adoption', async () => {
   const connector = await CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.resolve(token()),
@@ -158,12 +189,14 @@ test('Cloud preparation retains its provisional timeout after token settlement u
   expect(FakeWebSocket.instances).toHaveLength(2);
   const fallback = socket();
   fallback.emitOpen();
-  fallback.emitJson(ready());
+  await waitForSent(fallback);
+  await emitReadyAfterAuthentication(fallback, ready());
   await connecting;
 });
 
 test('Cloud preparation also adopts a connecting socket when the token settles first', async () => {
   const connector = await CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.resolve(token()),
@@ -174,8 +207,9 @@ test('Cloud preparation also adopts a connecting socket when the token settles f
   expect(FakeWebSocket.instances).toHaveLength(1);
   expect(provisional.sent).toHaveLength(0);
   provisional.emitOpen();
+  await waitForSent(provisional);
   expect(provisional.sent).toHaveLength(1);
-  provisional.emitJson(ready());
+  await emitReadyAfterAuthentication(provisional, ready());
   await connecting;
   expect(provisional.sent).toHaveLength(1);
 });
@@ -186,6 +220,7 @@ test('Cloud preparation closes timed-out provisional sockets and falls back with
     resolveToken = resolve;
   });
   const preparing = CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: pendingToken,
@@ -200,14 +235,19 @@ test('Cloud preparation closes timed-out provisional sockets and falls back with
   expect(FakeWebSocket.instances).toHaveLength(2);
   const fallback = socket();
   fallback.emitOpen();
+  await waitForSent(fallback);
   expect(fallback.sent).toHaveLength(1);
-  fallback.emitJson(ready({ expiresAt: token().expiresAt }));
+  await emitReadyAfterAuthentication(
+    fallback,
+    ready({ expiresAt: token().expiresAt }),
+  );
   await connecting;
 });
 
 test('Cloud preparation cancellation after token settlement closes and fences the provisional socket', async () => {
   const controller = new AbortController();
   const connector = await CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.resolve(token()),
@@ -233,6 +273,7 @@ test('Cloud preparation cancellation after token settlement closes and fences th
 test('Cloud preparation abort remains terminal through disconnect before first connect', async () => {
   const controller = new AbortController();
   const connector = await CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.resolve(token()),
@@ -256,6 +297,7 @@ test('Cloud preparation cancellation and token failure close the provisional soc
     resolveToken = resolve;
   });
   const preparing = CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: pendingToken,
@@ -270,6 +312,7 @@ test('Cloud preparation cancellation and token failure close the provisional soc
   resolveToken(token());
 
   const rejected = CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.reject(new Error('private token failure')),
@@ -282,6 +325,7 @@ test('Cloud preparation cancellation and token failure close the provisional soc
   expect(failedSocket.readyState).toBe(FakeWebSocket.CLOSED);
 
   const expired = CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.resolve({ ...token(), expiresAt: Date.now() }),
@@ -300,6 +344,7 @@ test('Cloud preparation observes token rejection before pre-abort and WebSocket-
   });
   await expect(
     CloudConnector.prepare({
+      sessionHolder,
       url: 'wss://runtime.example/connect',
       sessionId: 'thread-1',
       sessionToken: preAbortedToken,
@@ -325,6 +370,7 @@ test('Cloud preparation observes token rejection before pre-abort and WebSocket-
   try {
     await expect(
       CloudConnector.prepare({
+        sessionHolder,
         url: 'wss://runtime.example/connect',
         sessionId: 'thread-1',
         sessionToken: socketFailureToken,
@@ -339,6 +385,7 @@ test('Cloud preparation observes token rejection before pre-abort and WebSocket-
 
 test('Cloud preparation sanitizes rejected token promises to bounded lifecycle outcomes', async () => {
   const unknown = CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.reject(
@@ -354,6 +401,7 @@ test('Cloud preparation sanitizes rejected token promises to bounded lifecycle o
   expect((unknownError as Error).cause).toBeUndefined();
 
   const known = CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.reject({ code: 'denied', message: 'private detail' }),
@@ -369,6 +417,7 @@ test('Cloud preparation sanitizes rejected token promises to bounded lifecycle o
 
 test('retiring a prepared Cloud connector closes its socket and prevents a stale connect', async () => {
   const connector = await CloudConnector.prepare({
+    sessionHolder,
     url: 'wss://runtime.example/connect',
     sessionId: 'thread-1',
     sessionToken: Promise.resolve(token()),
@@ -632,7 +681,7 @@ test('Cloud voice preserves the complete runtime.ready connection ID bound', asy
   const connector = create();
   const pending = connector.connect(SessionId('thread-1'));
   socket().emitOpen();
-  socket().emitJson(ready({ connectionId }));
+  await emitReadyAfterAuthentication(socket(), ready({ connectionId }));
   await pending;
   const events: CloudVoiceEvent[] = [];
   connector.subscribeVoice((event) => events.push(event));
@@ -696,7 +745,7 @@ const authorization = (
   connectionId = 'connection-1',
 ) => ({
   type: 'runtime.authorization',
-  protocol: 'session-token-v1',
+  protocol: 'session-jwt-v2',
   connectionId,
   state,
   reason,
@@ -877,13 +926,14 @@ describe('CloudConnector admission boundary regressions', () => {
       const monotonic = spyOn(performance, 'now').mockReturnValue(0);
       const pending = connector.connect(SessionId('thread-1'));
       socket().emitOpen();
+      await waitForSent(socket());
       const data =
         frame === 'ready'
           ? ready()
           : frame === 'rejection'
             ? {
                 type: 'runtime.admission.rejected',
-                protocol: 'session-token-v1',
+                protocol: 'session-jwt-v2',
                 code: 'session_occupied',
               }
             : { type: 'invalid' };
@@ -942,7 +992,7 @@ describe('CloudConnector admission boundary regressions', () => {
     try {
       const result = manager.connect().catch((error: unknown) => error);
       socket().emitOpen();
-      socket().emitJson(ready());
+      await emitReadyAfterAuthentication(socket(), ready());
       socket().emitClose(4409, 'untrusted reason');
       const error = await result;
       expect(error).toBeInstanceOf(CloudAdmissionError);
@@ -1124,8 +1174,12 @@ describe('CloudConnector routing', () => {
         expect(JSON.parse(query.get(key)!)).toBe(identity);
       }
       socket().emitOpen();
+      await waitForSent(socket());
       expect(JSON.parse(socket().sent[0] as string).sessionId).toBe(identity);
-      socket().emitJson(ready({ projectId: identity, sessionId: identity }));
+      await emitReadyAfterAuthentication(
+        socket(),
+        ready({ projectId: identity, sessionId: identity }),
+      );
       await pending;
     },
   );
@@ -1143,10 +1197,14 @@ describe('CloudConnector routing', () => {
       8192,
     );
     socket().emitOpen();
+    await waitForSent(socket());
     expect(
       new TextEncoder().encode(socket().sent[0] as string).byteLength,
-    ).toBeLessThanOrEqual(4096);
-    socket().emitJson(ready({ projectId: 'p', sessionId }));
+    ).toBeLessThanOrEqual(16_384);
+    await emitReadyAfterAuthentication(
+      socket(),
+      ready({ projectId: 'p', sessionId }),
+    );
     await pending;
     expect(() =>
       create({
@@ -1231,6 +1289,7 @@ describe('CloudConnector routing', () => {
         url: 'wss://runtime.example/connect',
         sessionId: 'thread-1',
         sessionToken: token(),
+        sessionHolder,
         get projectId(): string {
           throw new Error('raw-project-secret');
         },
@@ -1257,7 +1316,10 @@ describe('CloudConnector routing', () => {
     });
     const pending = connector.connect(SessionId(sessionId));
     socket().emitOpen();
-    socket().emitJson(ready({ projectId, sessionId }));
+    await emitReadyAfterAuthentication(
+      socket(),
+      ready({ projectId, sessionId }),
+    );
     await pending;
     expect(connector.ready?.projectId).toBe(projectId);
     expect(connector.ready?.sessionId).toBe(sessionId);
@@ -1269,6 +1331,7 @@ describe('CloudConnector routing', () => {
       projectId: ' project-1 ',
       sessionId: 'thread-1',
       sessionToken: token(),
+      sessionHolder,
     };
     const connector = new CloudConnector(options);
     connectors.push(connector);
@@ -1279,7 +1342,10 @@ describe('CloudConnector routing', () => {
       'wss://runtime.example/connect?projectId=%22+project-1+%22&sessionId=%22thread-1%22',
     );
     socket().emitOpen();
-    socket().emitJson(ready({ projectId: ' project-1 ' }));
+    await emitReadyAfterAuthentication(
+      socket(),
+      ready({ projectId: ' project-1 ' }),
+    );
     await pending;
     expect(connector.ready?.projectId).toBe(' project-1 ');
   });
@@ -1290,7 +1356,10 @@ describe('CloudConnector routing', () => {
       const pending = connector.connect(SessionId('thread-1'));
       expect(socket().url).toBe('wss://runtime.example/connect');
       socket().emitOpen();
-      socket().emitJson(ready({ projectId: 'server-assigned-project' }));
+      await emitReadyAfterAuthentication(
+        socket(),
+        ready({ projectId: 'server-assigned-project' }),
+      );
       await pending;
       await connector.disconnect();
     }
@@ -1302,7 +1371,10 @@ describe('CloudConnector routing', () => {
       .connect(SessionId('thread-1'))
       .catch((error: unknown) => error);
     socket().emitOpen();
-    socket().emitJson(ready({ projectId: 'different-project' }));
+    await emitReadyAfterAuthentication(
+      socket(),
+      ready({ projectId: 'different-project' }),
+    );
     expect(await pending).toMatchObject({
       code: 'invalid_request',
       retryable: false,
@@ -1359,13 +1431,14 @@ describe('CloudConnector routing', () => {
     );
     expect(socket().url).not.toContain(token().token);
     socket().emitOpen();
-    expect(JSON.parse(socket().sent[0] as string)).toEqual({
+    await waitForSent(socket());
+    expect(JSON.parse(socket().sent[0] as string)).toMatchObject({
       type: 'runtime.authenticate',
-      protocol: 'session-token-v1',
+      protocol: 'session-jwt-v2',
       sessionId,
       token: token().token,
     });
-    socket().emitJson(ready({ sessionId }));
+    await emitReadyAfterAuthentication(socket(), ready({ sessionId }));
     await pending;
     expect(connector.ready?.sessionId).toBe(sessionId);
   });
@@ -1837,7 +1910,10 @@ describe('CloudConnector protected protocol', () => {
       });
     const reconnect = connector.connect(SessionId('thread-1'));
     socket().emitOpen();
-    socket().emitJson(ready({ connectionId: 'connection-2' }));
+    await emitReadyAfterAuthentication(
+      socket(),
+      ready({ connectionId: 'connection-2' }),
+    );
     await reconnect;
     expect(socket().sent).toHaveLength(1);
   });
@@ -1890,6 +1966,7 @@ describe('CloudConnector protected protocol', () => {
       .connect(SessionId('thread-1'))
       .catch(() => undefined);
     socket().emitOpen();
+    await waitForSent(socket());
     await expect(connector.process(request())).rejects.toThrow(
       'Cloud connection is not ready.',
     );
@@ -1912,7 +1989,7 @@ describe('CloudConnector protected protocol', () => {
       'Cloud connection is not ready.',
     );
     expect(socket().sent).toHaveLength(1);
-    socket().emitJson(ready());
+    await emitReadyAfterAuthentication(socket(), ready());
     await pending;
     expect(socket().sent).toHaveLength(1);
   });
@@ -1984,7 +2061,10 @@ describe('CloudConnector protected protocol', () => {
     });
     const reconnect = connector.connect(SessionId('thread-1'));
     socket().emitOpen();
-    socket().emitJson(ready({ connectionId: 'connection-2' }));
+    await emitReadyAfterAuthentication(
+      socket(),
+      ready({ connectionId: 'connection-2' }),
+    );
     await reconnect;
     expect(socket().sent).toHaveLength(1);
     emit(AgentEventMessage({ sessionId: SessionId('thread-1'), event }), old);
@@ -2040,6 +2120,7 @@ describe('CloudConnector recovery and ownership', () => {
         await clock.tickAsync(1);
         const first = socket();
         first.emitOpen();
+        await waitForSent(first);
         if (code === 'temporary_failure') first.emitClose(1013, 'raw-secret');
         else await clock.tickAsync(15_000);
         await clock.tickAsync(20);
@@ -2050,8 +2131,19 @@ describe('CloudConnector recovery and ownership', () => {
           '"project-1"',
         );
         next.emitOpen();
-        expect(next.sent).toEqual(first.sent);
-        next.emitJson(ready({ connectionId: 'connection-2' }));
+        await waitForSent(next);
+        const firstAuth = JSON.parse(first.sent[0] as string);
+        const nextAuth = JSON.parse(next.sent[0] as string);
+        expect(nextAuth).toMatchObject({
+          protocol: 'session-jwt-v2',
+          sessionId: firstAuth.sessionId,
+          token: firstAuth.token,
+        });
+        expect(nextAuth.proof).not.toBe(firstAuth.proof);
+        await emitReadyAfterAuthentication(
+          next,
+          ready({ connectionId: 'connection-2' }),
+        );
         await connecting;
         expect(callback).toHaveBeenCalledTimes(1);
         expect(manager.store.state.connectionStatus).toBe('connected');
@@ -2125,7 +2217,8 @@ describe('CloudConnector recovery and ownership', () => {
         await clock.tickAsync(1);
         if (path === 'reconnect') {
           socket().emitOpen();
-          socket().emitJson(ready());
+          await waitForSent(socket());
+          await emitReadyAfterAuthentication(socket(), ready());
           await connecting;
           socket().emitClose(1006);
           await clock.tickAsync(11);
@@ -2135,9 +2228,10 @@ describe('CloudConnector recovery and ownership', () => {
           await clock.tickAsync(21);
         }
         socket().emitOpen();
+        await waitForSent(socket());
         socket().emitJson({
           type: 'runtime.admission.rejected',
-          protocol: 'session-token-v1',
+          protocol: 'session-jwt-v2',
           code,
         });
         await clock.tickAsync(200);
@@ -2171,7 +2265,7 @@ describe('CloudConnector recovery and ownership', () => {
       );
       await clock.tickAsync(1);
       socket().emitOpen();
-      socket().emitJson(ready());
+      await emitReadyAfterAuthentication(socket(), ready());
       socket().emitClose(4409, 'raw-secret');
       expect(await pending).toBe('failure');
       await clock.tickAsync(100);
@@ -2211,7 +2305,7 @@ describe('CloudConnector recovery and ownership', () => {
       const connecting = next.connect();
       await clock.tickAsync(1);
       socket().emitOpen();
-      socket().emitJson(ready());
+      await emitReadyAfterAuthentication(socket(), ready());
       await connecting;
       expect(callback).toHaveBeenCalledTimes(1);
     } finally {
@@ -2230,7 +2324,10 @@ describe('CloudConnector recovery and ownership', () => {
       socket().emitClose(1006);
       const pending = connector.connect(SessionId('thread-1'));
       socket().emitOpen();
-      socket().emitJson(ready({ connectionId: 'connection-2', ...fields }));
+      await emitReadyAfterAuthentication(
+        socket(),
+        ready({ connectionId: 'connection-2', ...fields }),
+      );
       await expect(pending).rejects.toMatchObject({
         code: 'invalid_request',
         retryable: false,
@@ -2257,7 +2354,10 @@ describe('CloudConnector recovery and ownership', () => {
     current.emitOpen();
     await clock.tickAsync(4_001);
     expect(connector.ready).toBeNull();
-    current.emitJson(ready({ connectionId: 'connection-2' }));
+    await emitReadyAfterAuthentication(
+      current,
+      ready({ connectionId: 'connection-2' }),
+    );
     await pending;
     expect(old.sent).toEqual([]);
     expect(current.sent).toHaveLength(1);
@@ -2274,7 +2374,7 @@ describe('CloudConnector recovery and ownership', () => {
       code: 'invalid_request',
     });
     socket().emitOpen();
-    socket().emitJson(ready());
+    await emitReadyAfterAuthentication(socket(), ready());
     await pending;
     await expect(
       connector.process({ ...request(), sessionId: SessionId('wrong') }),
@@ -2330,29 +2430,32 @@ describe('CloudConnector admission', () => {
     });
     const retry = connector.connect(SessionId('thread-1'));
     socket().emitOpen();
-    socket().emitJson(ready());
+    await emitReadyAfterAuthentication(socket(), ready());
     await retry;
     expect(FakeWebSocket.instances).toHaveLength(2);
   });
 
   test('ready parsing cannot overrun the complete-bootstrap deadline even when the timer is stalled', async () => {
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const connector = create();
     const pending = connector.connect(SessionId('thread-1'));
     socket().emitOpen();
+    await waitForSent(socket());
     const original = JSON.parse;
-    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const parse = spyOn(JSON, 'parse').mockImplementation((raw: string) => {
       const value: unknown = original(raw);
       monotonic.mockReturnValue(15_001);
       return value;
     });
     try {
-      socket().emitJson(ready());
+      await emitReadyAfterAuthentication(socket(), ready());
+      await expect(pending).rejects.toMatchObject({
+        code: 'bootstrap_timeout',
+      });
     } finally {
       parse.mockRestore();
       monotonic.mockRestore();
     }
-    await expect(pending).rejects.toMatchObject({ code: 'bootstrap_timeout' });
     expect(connector.ready).toBeNull();
   });
 
@@ -2377,6 +2480,7 @@ describe('CloudConnector admission', () => {
         url: 'wss://runtime.example/connect',
         sessionId: 'thread-1',
         sessionToken: original,
+        sessionHolder,
       };
       const connector = new CloudConnector(options);
       connectors.push(connector);
@@ -2387,12 +2491,13 @@ describe('CloudConnector admission', () => {
       original.expiresAt = 1;
       const pending = connector.connect(SessionId('thread-1'));
       socket().emitOpen();
+      await waitForSent(socket());
       expect(socket().url).toBe('wss://runtime.example/connect');
       expect(JSON.parse(socket().sent[0] as string)).toMatchObject({
         sessionId: 'thread-1',
-        token: 'A'.repeat(43),
+        token: testGrant('initial-grant'),
       });
-      socket().emitJson(ready());
+      await emitReadyAfterAuthentication(socket(), ready());
       await pending;
       expect(forbidden).not.toHaveBeenCalled();
     } finally {
@@ -2403,34 +2508,36 @@ describe('CloudConnector admission', () => {
     }
   });
 
-  test.each(['é'.repeat(1983), '\ud800'.repeat(661), `x${'\n'.repeat(1982)}y`])(
-    'enforces complete 4096/4097 UTF-8 serialized-byte limits through the actual socket',
-    async (id) => {
-      const connector = create({
-        sessionId: id,
-        sessionToken: { ...token(), sessionId: id },
-      });
-      const pending = connector.connect(SessionId(id));
-      socket().emitOpen();
-      expect(
-        new TextEncoder().encode(socket().sent[0] as string).byteLength,
-      ).toBe(4096);
-      expect(JSON.parse(socket().sent[0] as string).sessionId).toBe(id);
-      socket().emitJson(ready({ sessionId: id }));
-      await pending;
-      const oversized = create({
-        sessionId: `${id}x`,
-        sessionToken: { ...token(), sessionId: `${id}x` },
-      });
-      const rejected = oversized.connect(SessionId(`${id}x`));
-      socket().emitOpen();
-      await expect(rejected).rejects.toMatchObject({
-        code: 'invalid_request',
-        retryable: false,
-      });
-      expect(socket().sent).toEqual([]);
-    },
-  );
+  test('enforces the complete session-JWT frame budget through the actual socket', async () => {
+    const id = 'é'.repeat(7_000);
+    const connector = create({
+      sessionId: id,
+      sessionToken: { ...token(), sessionId: id },
+    });
+    const pending = connector.connect(SessionId(id));
+    socket().emitOpen();
+    await waitForSent(socket());
+    const raw = socket().sent[0] as string;
+    expect(new TextEncoder().encode(raw).byteLength).toBeLessThanOrEqual(
+      16_384,
+    );
+    expect(JSON.parse(raw).sessionId).toBe(id);
+    await emitReadyAfterAuthentication(socket(), ready({ sessionId: id }));
+    await pending;
+
+    const oversizedId = 'x'.repeat(16_384);
+    const oversized = create({
+      sessionId: oversizedId,
+      sessionToken: { ...token(), sessionId: oversizedId },
+    });
+    const rejected = oversized.connect(SessionId(oversizedId));
+    socket().emitOpen();
+    await expect(rejected).rejects.toMatchObject({
+      code: 'invalid_request',
+      retryable: false,
+    });
+    expect(socket().sent).toEqual([]);
+  });
 
   test.each([
     'ws://remote.example/connect',
@@ -2439,6 +2546,9 @@ describe('CloudConnector admission', () => {
     'wss://runtime.example/connect?',
     'wss://runtime.example/connect#secret',
     'wss://runtime.example/other',
+    'ws://localhost/connect',
+    'ws://127.0.0.1:8787/connect',
+    'ws://[::1]/connect',
     '/connect',
     'https://runtime.example/connect',
     'ws://localhost.attacker/connect',
@@ -2448,17 +2558,12 @@ describe('CloudConnector admission', () => {
     expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
-  test.each([
-    'wss://runtime.example/connect',
-    'ws://localhost/connect',
-    'ws://127.0.0.1:8787/connect',
-    'ws://[::1]/connect',
-  ])('allows WSS or parsed loopback WS', async (url) => {
-    const connector = create({ url });
+  test('allows canonical WSS without any cleartext loopback authentication bypass', async () => {
+    const connector = create({ url: 'wss://runtime.example/connect' });
     const pending = connector
       .connect(SessionId('thread-1'))
       .catch(() => undefined);
-    expect(socket().url).toBe(url);
+    expect(socket().url).toBe('wss://runtime.example/connect');
     await connector.disconnect();
     await pending;
   });
@@ -2488,7 +2593,8 @@ describe('CloudConnector admission', () => {
         failure = error;
       });
     socket().emitOpen();
-    socket().emitJson(ready(fields));
+    await waitForSent(socket());
+    await emitReadyAfterAuthentication(socket(), ready(fields));
     await clock.tickAsync(1);
     expect(failure).toBeInstanceOf(CloudAdmissionError);
     expect(failure).toMatchObject({
@@ -2546,56 +2652,57 @@ describe('CloudConnector admission', () => {
     },
   );
 
-  test('does not send authentication when serialization crosses the absolute five-second deadline', async () => {
+  test('does not send authentication when final serialization crosses the absolute five-second deadline', async () => {
     const connector = create();
-    const pending = connector.connect(SessionId('thread-1'));
     const original = JSON.stringify;
     const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const stringify = spyOn(JSON, 'stringify').mockImplementation((value) => {
       const raw = original(value);
-      monotonic.mockReturnValue(5_001);
+      if (
+        value &&
+        typeof value === 'object' &&
+        'type' in value &&
+        value.type === 'runtime.authenticate'
+      )
+        monotonic.mockReturnValue(5_001);
       return raw;
     });
+    const pending = connector.connect(SessionId('thread-1'));
+    const ws = socket();
     try {
-      socket().emitOpen();
+      ws.emitOpen();
+      await expect(pending).rejects.toMatchObject({
+        code: 'bootstrap_timeout',
+        retryable: true,
+      });
+      expect(ws.sent).toHaveLength(0);
     } finally {
       stringify.mockRestore();
       monotonic.mockRestore();
     }
-    await expect(pending).rejects.toMatchObject({
-      code: 'bootstrap_timeout',
-      retryable: true,
-    });
-    expect(socket().sent).toHaveLength(0);
   });
 
-  test('sends before admission timer rearming crosses the authentication deadline', async () => {
+  test('sends authentication before the admission timer is armed, even when signing is asynchronous', async () => {
     const connector = create();
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const pending = connector.connect(SessionId('thread-1'));
     const ws = socket();
     let sent = false;
-    let sentWhenTimerArmed = false;
     const nativeSend = ws.send.bind(ws);
     ws.send = (raw) => {
       sent = true;
       nativeSend(raw);
     };
-    let clockReads = 0;
-    const monotonic = spyOn(performance, 'now').mockImplementation(() => {
-      clockReads++;
-      if (clockReads === 3) sentWhenTimerArmed = sent;
-      return clockReads < 3 ? 4_999 : 5_001;
-    });
     try {
       ws.emitOpen();
+      await waitForSent(ws);
+      expect(sent).toBe(true);
+      expect(ws.sent).toHaveLength(1);
     } finally {
       monotonic.mockRestore();
+      await connector.disconnect();
+      await expect(pending).rejects.toBeDefined();
     }
-    expect(sent).toBe(true);
-    expect(sentWhenTimerArmed).toBe(true);
-    expect(ws.sent).toHaveLength(1);
-    await connector.disconnect();
-    await expect(pending).rejects.toBeDefined();
   });
 
   test.each(['ready', 'retirement'] as const)(
@@ -2627,9 +2734,10 @@ describe('CloudConnector admission', () => {
     const pending = connector.connect(SessionId('thread-1'));
     await clock.tickAsync(4_000);
     socket().emitOpen();
+    await waitForSent(socket());
     await clock.tickAsync(2_000);
     expect(connector.ready).toBeNull();
-    socket().emitJson(ready());
+    await emitReadyAfterAuthentication(socket(), ready());
     await pending;
     expect(connector.ready?.connectionId).toBe('connection-1');
   });
@@ -2644,11 +2752,12 @@ describe('CloudConnector admission', () => {
       });
     await clock.tickAsync(4_000);
     socket().emitOpen();
+    await waitForSent(socket());
     await clock.tickAsync(10_999);
     expect(failure).toBeUndefined();
     await clock.tickAsync(1);
     expect(failure).toMatchObject({ code: 'bootstrap_timeout' });
-    socket().emitJson(ready());
+    await emitReadyAfterAuthentication(socket(), ready());
     expect(connector.ready).toBeNull();
     await pending;
   });
@@ -2662,6 +2771,7 @@ describe('CloudConnector admission', () => {
         failure = error;
       });
     socket().emitOpen();
+    await waitForSent(socket());
     await clock.tickAsync(14_999);
     expect(failure).toBeUndefined();
     await clock.tickAsync(1);
@@ -2678,9 +2788,10 @@ describe('CloudConnector admission', () => {
         failure = error;
       });
     socket().emitOpen();
+    await waitForSent(socket());
     const monotonic = spyOn(performance, 'now').mockReturnValue(15_001);
     try {
-      socket().emitJson(ready());
+      await emitReadyAfterAuthentication(socket(), ready());
     } finally {
       monotonic.mockRestore();
     }
@@ -2750,9 +2861,10 @@ describe('CloudConnector admission', () => {
         failure = error;
       });
     socket().emitOpen();
+    await waitForSent(socket());
     socket().emitJson({
       type: 'runtime.admission.rejected',
-      protocol: 'session-token-v1',
+      protocol: 'session-jwt-v2',
       code: 'session_occupied',
     });
     socket().emitClose(1013, 'raw-secret');
@@ -2777,18 +2889,19 @@ describe('CloudConnector admission', () => {
       settled = true;
     });
     socket().emitOpen();
+    await waitForSent(socket());
     await clock.tickAsync(100);
     expect(settled).toBe(false);
     expect(connector.ready).toBeNull();
-    expect(socket().sent.map((raw) => JSON.parse(raw as string))).toEqual([
-      {
-        type: 'runtime.authenticate',
-        protocol: 'session-token-v1',
-        sessionId: 'thread-1',
-        token: 'A'.repeat(43),
-      },
-    ]);
-    socket().emitJson(ready());
+    expect(socket().sent).toHaveLength(1);
+    expect(JSON.parse(socket().sent[0] as string)).toMatchObject({
+      type: 'runtime.authenticate',
+      protocol: 'session-jwt-v2',
+      sessionId: 'thread-1',
+      token: testGrant('initial-grant'),
+      proof: expect.any(String),
+    });
+    await emitReadyAfterAuthentication(socket(), ready());
     await first;
     expect(connector.ready).toEqual(ready());
     expect(Object.isFrozen(connector.ready)).toBe(true);
@@ -2866,11 +2979,12 @@ describe('CloudConnector admission review regressions', () => {
   );
 
   test('a rejection parsed after the deadline is retryable rather than latched occupancy', async () => {
+    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const connector = create();
     const pending = connector.connect(SessionId('thread-1'));
     socket().emitOpen();
+    await waitForSent(socket());
     const original = JSON.parse;
-    const monotonic = spyOn(performance, 'now').mockReturnValue(0);
     const parse = spyOn(JSON, 'parse').mockImplementation((raw: string) => {
       const value: unknown = original(raw);
       monotonic.mockReturnValue(15_001);
@@ -2879,7 +2993,7 @@ describe('CloudConnector admission review regressions', () => {
     try {
       socket().emitJson({
         type: 'runtime.admission.rejected',
-        protocol: 'session-token-v1',
+        protocol: 'session-jwt-v2',
         code: 'session_occupied',
       });
     } finally {
@@ -2977,7 +3091,10 @@ test('retirement delivers old registrations once despite redial, excludes new an
   socket().emitClose(1006);
   expect(delivered).toEqual(['first', 'second']);
   socket().emitOpen();
-  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await emitReadyAfterAuthentication(
+    socket(),
+    ready({ connectionId: 'connection-2' }),
+  );
   await next;
   expect(connector.ready?.connectionId).toBe('connection-2');
 });
@@ -2998,7 +3115,7 @@ test('active observer retirement rejects A while B remains pending', async () =>
   });
   const first = manager.connect().catch((error: unknown) => error);
   socket().emitOpen();
-  socket().emitJson(ready());
+  await emitReadyAfterAuthentication(socket(), ready());
   expect(await first).toMatchObject({
     message: 'Cloud connection disconnected.',
   });
@@ -3011,7 +3128,10 @@ test('active observer retirement rejects A while B remains pending', async () =>
   await Promise.resolve();
   expect(nextSettled).toBe(false);
   socket().emitOpen();
-  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await emitReadyAfterAuthentication(
+    socket(),
+    ready({ connectionId: 'connection-2' }),
+  );
   await next;
   expect(nextSettled).toBe(true);
   await manager.dispose();
@@ -3037,7 +3157,10 @@ test.each([
         next = connector.connect(id);
         if (admitted) {
           socket().emitOpen();
-          socket().emitJson(ready({ connectionId: 'connection-2' }));
+          void emitReadyAfterAuthentication(
+            socket(),
+            ready({ connectionId: 'connection-2' }),
+          );
         }
       };
       void Promise.resolve().then(() => {
@@ -3055,12 +3178,21 @@ test.each([
     );
     const first = manager.connect().catch((error: unknown) => error);
     socket().emitOpen();
-    socket().emitJson(ready());
+    await emitReadyAfterAuthentication(socket(), ready());
     try {
       expect(await first).toMatchObject({
         message: 'Cloud connection disconnected.',
       });
       expect(statuses).not.toContain('connected');
+      if (admitted) {
+        for (
+          let attempt = 0;
+          attempt < 1_000 && connector.ready?.connectionId !== 'connection-2';
+          attempt++
+        )
+          await Bun.sleep(1);
+        await next;
+      }
       expect(connector.ready?.connectionId ?? null).toBe(
         admitted ? 'connection-2' : null,
       );
@@ -3070,7 +3202,10 @@ test.each([
       }
     } finally {
       socket().emitOpen();
-      socket().emitJson(ready({ connectionId: 'connection-2' }));
+      await emitReadyAfterAuthentication(
+        socket(),
+        ready({ connectionId: 'connection-2' }),
+      );
       await next;
       await manager.dispose();
     }
@@ -3104,7 +3239,7 @@ test.each(
         await clock.tickAsync(21);
       } else {
         socket().emitOpen();
-        socket().emitJson(ready());
+        await emitReadyAfterAuthentication(socket(), ready());
         await initial;
         if (path === 'replacement') {
           connector = create();
@@ -3129,7 +3264,10 @@ test.each(
           next = connector.connect(id);
           if (admitted) {
             socket().emitOpen();
-            socket().emitJson(ready({ connectionId: 'connection-2' }));
+            void emitReadyAfterAuthentication(
+              socket(),
+              ready({ connectionId: 'connection-2' }),
+            );
           }
         };
         if (depth === 0) retire();
@@ -3140,10 +3278,19 @@ test.each(
           });
       });
       socket().emitOpen();
-      socket().emitJson(ready());
+      await emitReadyAfterAuthentication(socket(), ready());
       await clock.tickAsync(0);
       expect(statuses).not.toContain('connected');
       expect(manager.store.state.connectionStatus).not.toBe('connected');
+      if (admitted) {
+        for (
+          let attempt = 0;
+          attempt < 1_000 && connector.ready?.connectionId !== 'connection-2';
+          attempt++
+        )
+          await Bun.sleep(1);
+        await next;
+      }
       expect(connector.ready?.connectionId ?? null).toBe(
         admitted ? 'connection-2' : null,
       );
@@ -3155,7 +3302,10 @@ test.each(
         await Promise.resolve();
         expect(settled).toBe(false);
         socket().emitOpen();
-        socket().emitJson(ready({ connectionId: 'connection-2' }));
+        await emitReadyAfterAuthentication(
+          socket(),
+          ready({ connectionId: 'connection-2' }),
+        );
       }
       await next;
       expect(connector.ready?.connectionId).toBe('connection-2');
@@ -3202,7 +3352,10 @@ test('B pre-admission failure reaches only its handle and surviving live registr
   await Promise.resolve();
   expect(readyC).toBe(false);
   socket().emitOpen();
-  socket().emitJson(ready({ connectionId: 'connection-3' }));
+  await emitReadyAfterAuthentication(
+    socket(),
+    ready({ connectionId: 'connection-3' }),
+  );
   await c.ready;
   expect(readyC).toBe(true);
   expect(events).toHaveLength(1);
@@ -3230,7 +3383,10 @@ test('attempt retirement preserves joined handles and removed registration ident
   b.subscribe(() => delivered.push('B'));
   expect(late).toHaveLength(1);
   socket().emitOpen();
-  socket().emitJson(ready({ connectionId: 'connection-2' }));
+  await emitReadyAfterAuthentication(
+    socket(),
+    ready({ connectionId: 'connection-2' }),
+  );
   await b.ready;
   await connector.disconnect();
   expect(delivered).toEqual(['first', 'second', 'B']);

@@ -7,6 +7,10 @@ import {
   Orchestrator,
   createSessionCloseOwner,
 } from '../../index.js';
+import {
+  testGrant,
+  testHolderShape,
+} from './connectors/__tests__/session-jwt-test-helpers.js';
 
 const binding = {
   projectId: 'project',
@@ -27,12 +31,17 @@ const closed = {
   },
 };
 function local() {
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://app.example' },
+  });
   const connector = new CloudConnector({
     url: 'wss://runtime.example/connect',
     sessionId: 'session',
+    sessionHolder: testHolderShape(),
     sessionToken: {
       sessionId: 'session',
-      token: 'A'.repeat(43),
+      token: testGrant('session-grant'),
       expiresAt: Date.now() + 300000,
     },
   });

@@ -33,6 +33,12 @@ import {
   type ConnectorEvent,
   WireEngineError,
 } from '../connector.types.js';
+import {
+  buildSessionTokenProof,
+  serializeSessionJwtAuthentication,
+  serializeSessionTokenReplacement,
+  type SessionHolder,
+} from '../session-jwt-proof.js';
 import { prepareSessionToken } from '../session-token-preparation.js';
 import {
   type GetSessionToken,
@@ -41,7 +47,6 @@ import {
   type SessionTokenErrorCode,
   type SessionTokenResult,
   sanitizeSessionTokenError,
-  serializeSessionAuthentication,
 } from '../session-token.js';
 import {
   decodeCloudVoiceEvent,
@@ -68,6 +73,12 @@ export interface CloudConnectorOptions {
   sessionId: string;
   /** Retained in-memory authority; never sent through URL, subprotocol or cookie options. */
   sessionToken: Readonly<SessionTokenResult>;
+  /** Browser-owned P-256 holder key used to prove each authentication transmission. */
+  sessionHolder: Readonly<SessionHolder>;
+  /** Promotes an application token cache after the matching durable Runtime replacement acknowledgment. */
+  onSessionTokenReplaced?: (
+    token: Readonly<SessionTokenResult>,
+  ) => void | Promise<void>;
   /** Positive response-correlation timeout in milliseconds, at most 2_147_483_647; not the fixed admission deadline. */
   timeout?: number;
 }
@@ -77,7 +88,7 @@ export interface CloudReady {
   /** Admission receipt discriminator. */
   readonly type: 'runtime.ready';
   /** Frozen admission protocol. */
-  readonly protocol: 'session-token-v1';
+  readonly protocol: 'session-jwt-v2';
   /** Server-assigned project scope, not independently verified by the browser. */
   readonly projectId: string;
   /** Exact admitted caller identity. */
@@ -120,6 +131,7 @@ const admissionMessages = {
   not_found: 'Session not found.',
   invalid_request: 'Invalid session admission.',
   temporary_failure: 'Session admission temporarily unavailable.',
+  superseded: 'Session connection was superseded.',
   bootstrap_timeout: 'Session admission timed out.',
 } as const;
 /** Transport admission outcomes, distinct from the five callback error codes. */
@@ -183,7 +195,7 @@ export interface CloudRenewal {
 type RenewalCandidate = Readonly<{
   exchangeId: string;
   token: Readonly<SessionTokenResult>;
-  exchange: Readonly<{ replacementId: string; raw: string }> | null;
+  exchange: Readonly<{ replacementId: string }> | null;
 }>;
 type Renewal = {
   handle: CloudRenewal;
@@ -219,6 +231,7 @@ type Attempt = {
   reject: (error: Error) => void;
   admitted: boolean;
   sent: boolean;
+  authenticating: boolean;
   authenticationDeadline: number;
   admissionDeadline: number;
   deadline: number;
@@ -249,6 +262,12 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
   readonly #agentHandlers = new Set<(event: AgentEvent) => void>();
   readonly #url: string;
   readonly #projectId: string | undefined;
+  readonly #sessionHolder: Readonly<SessionHolder>;
+  readonly #origin: string;
+  readonly #audience: string;
+  readonly #onSessionTokenReplaced:
+    | ((token: Readonly<SessionTokenResult>) => void | Promise<void>)
+    | undefined;
   #token: Readonly<SessionTokenResult>;
   #renewal: Renewal | null = null;
   #renewalDenied = false;
@@ -295,13 +314,34 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
               'projectId',
               'sessionId',
               'sessionToken',
+              'sessionHolder',
+              'onSessionTokenReplaced',
               'timeout',
             ].includes(key),
         )
       )
         throw new Error();
-      const { url, projectId, sessionId, sessionToken, timeout } = options;
+      const {
+        url,
+        projectId,
+        sessionId,
+        sessionToken,
+        sessionHolder,
+        onSessionTokenReplaced,
+        timeout,
+      } = options;
       const baseUrl = validateUrl(url);
+      const origin = globalThis.location?.origin;
+      const audience = canonicalRuntimeAudience(baseUrl);
+      if (
+        !origin ||
+        !isCanonicalBrowserOrigin(origin) ||
+        !audience ||
+        !validSessionHolder(sessionHolder) ||
+        (onSessionTokenReplaced !== undefined &&
+          typeof onSessionTokenReplaced !== 'function')
+      )
+        throw new Error();
       if (
         timeout !== undefined &&
         (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2_147_483_647)
@@ -314,6 +354,13 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
           ? baseUrl
           : routingUrl(baseUrl, projectId, sessionId);
       this.#projectId = projectId;
+      this.#sessionHolder = Object.freeze({
+        privateKey: sessionHolder.privateKey,
+        publicJwk: Object.freeze({ ...sessionHolder.publicJwk }),
+      });
+      this.#origin = origin;
+      this.#audience = audience;
+      this.#onSessionTokenReplaced = onSessionTokenReplaced;
       this.#token = token;
       this.#timeout = timeout ?? 30_000;
     } catch {
@@ -337,6 +384,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     let projectId: string | undefined;
     let sessionId: string;
     let timeout: number | undefined;
+    let sessionHolder: Readonly<SessionHolder>;
+    let onSessionTokenReplaced:
+      | ((token: Readonly<SessionTokenResult>) => void | Promise<void>)
+      | undefined;
     let sessionToken: Promise<SessionTokenResult>;
     let signal: AbortSignal | undefined;
     let tokenAcquisition: Promise<
@@ -347,11 +398,19 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       tokenAcquisition = Promise.resolve(sessionToken).then(
         (value) => ({ value }),
         (error: unknown) => ({
-          error: sanitizeSessionTokenError(error, 'create'),
+          error: sanitizeSessionTokenError(error),
         }),
       );
       if (!options) throw new Error();
-      ({ url, projectId, sessionId, timeout, signal } = options);
+      ({
+        url,
+        projectId,
+        sessionId,
+        timeout,
+        sessionHolder,
+        onSessionTokenReplaced,
+        signal,
+      } = options);
       if (
         Object.keys(options).some(
           (key) =>
@@ -361,9 +420,14 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
               'sessionId',
               'timeout',
               'sessionToken',
+              'sessionHolder',
+              'onSessionTokenReplaced',
               'signal',
             ].includes(key),
         ) ||
+        !validSessionHolder(sessionHolder) ||
+        (onSessionTokenReplaced !== undefined &&
+          typeof onSessionTokenReplaced !== 'function') ||
         typeof sessionId !== 'string' ||
         sessionId.trim().length === 0 ||
         !sessionToken ||
@@ -374,6 +438,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       )
         throw new Error();
       const baseUrl = validateUrl(url);
+      const origin = globalThis.location?.origin;
+      if (
+        !origin ||
+        !isCanonicalBrowserOrigin(origin) ||
+        !canonicalRuntimeAudience(baseUrl) ||
+        (onSessionTokenReplaced !== undefined &&
+          typeof onSessionTokenReplaced !== 'function')
+      )
+        throw new Error();
       if (
         timeout !== undefined &&
         (!Number.isFinite(timeout) || timeout <= 0 || timeout > 2_147_483_647)
@@ -445,6 +518,8 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         projectId,
         sessionId,
         sessionToken: token,
+        sessionHolder,
+        onSessionTokenReplaced,
         timeout,
       });
       preparedConnector = connector;
@@ -653,7 +728,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     if (owner.due <= Date.now()) this.#renewalTick(owner);
     else this.#armRenewal(owner, owner.due);
   }
-  #sendReplacement(owner: Renewal): void {
+  async #sendReplacement(owner: Renewal): Promise<void> {
     const candidate = owner.candidate;
     const exchange = candidate?.exchange;
     if (
@@ -669,37 +744,80 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       this.#renewalTick(owner);
       return;
     }
-    owner.busy = true;
-    this.#renewalStatus(owner, { state: 'pending' });
-    owner.busy = false;
-    if (
-      !this.#renewalCurrent(owner) ||
-      owner.candidate !== candidate ||
-      this.#denied ||
-      this.#terminal ||
-      this.#renewalDenied
-    )
-      return;
-    if (candidate.token.expiresAt <= Date.now()) {
-      this.#renewalTick(owner);
-      return;
-    }
+    if (owner.busy || owner.deadline !== null) return;
     if (Date.now() < owner.due) {
       this.#armRenewal(owner, owner.due);
       return;
     }
-    owner.deadline = Date.now() + 5_000;
+    owner.busy = true;
+    this.#renewalStatus(owner, { state: 'pending' });
     try {
-      if (owner.attempt?.socket?.readyState !== WebSocket.OPEN)
+      const binding = owner.binding;
+      const attempt = owner.attempt;
+      if (!binding || !attempt || attempt.socket?.readyState !== WebSocket.OPEN)
         throw new Error();
-      owner.attempt.socket.send(exchange.raw);
-    } catch {
+      let raw: string;
+      while (true) {
+        const proofStartedAt = Date.now();
+        const proof = await buildSessionTokenProof({
+          ...this.#sessionHolder,
+          token: candidate.token.token,
+          audience: this.#audience,
+          origin: this.#origin,
+          nowMs: proofStartedAt,
+          grantExpiresAt: candidate.token.expiresAt,
+          replacement: {
+            connectionId: binding.connectionId,
+            previousGrantId: grantId(this.#token.token),
+            bindingRevision: binding.bindingRevision,
+            replacementId: exchange.replacementId,
+            exchangeId: candidate.exchangeId,
+          },
+        });
+        if (
+          !this.#renewalCurrent(owner) ||
+          owner.candidate !== candidate ||
+          this.#denied ||
+          this.#terminal
+        )
+          return;
+        if (candidate.token.expiresAt <= Date.now()) {
+          owner.busy = false;
+          this.#renewalTick(owner);
+          return;
+        }
+        const proofExpiresAtSeconds = Math.min(
+          Math.floor(proofStartedAt / 1_000) + 30,
+          Math.floor(candidate.token.expiresAt / 1_000),
+        );
+        if (Math.floor(Date.now() / 1_000) >= proofExpiresAtSeconds) continue;
+        raw = serializeSessionTokenReplacement({
+          sessionId: candidate.token.sessionId,
+          connectionId: binding.connectionId,
+          token: candidate.token.token,
+          replacementId: exchange.replacementId,
+          exchangeId: candidate.exchangeId,
+          proof,
+        });
+        if (Math.floor(Date.now() / 1_000) < proofExpiresAtSeconds) break;
+      }
+      if (!this.#renewalCurrent(owner) || owner.candidate !== candidate) return;
+      if (Date.now() < owner.due) {
+        owner.busy = false;
+        this.#armRenewal(owner, owner.due);
+        return;
+      }
+      owner.deadline = Date.now() + 5_000;
+      owner.busy = false;
+      attempt.socket.send(raw);
       if (this.#renewalCurrent(owner) && owner.candidate === candidate)
+        this.#armRenewal(owner, owner.deadline);
+    } catch {
+      if (this.#renewalCurrent(owner) && owner.candidate === candidate) {
+        owner.busy = false;
         this.#renewalBackoff(owner);
-      return;
+      }
     }
-    if (this.#renewalCurrent(owner) && owner.candidate === candidate)
-      this.#armRenewal(owner, owner.deadline ?? owner.due);
   }
   async #acquireRenewal(owner: Renewal): Promise<void> {
     if (typeof globalThis.crypto?.subtle?.digest !== 'function') {
@@ -762,19 +880,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         .replace(/\+/g, '-')
         .replace(/\//g, '_')
         .replace(/=+$/, '');
-      const raw = JSON.stringify({
-        type: 'runtime.token.replace',
-        protocol: 'session-token-v1',
-        sessionId: token.sessionId,
-        connectionId: binding.connectionId,
-        exchangeId,
-        replacementId,
-        token: token.token,
-      });
       owner.candidate = Object.freeze({
         token,
         exchangeId,
-        exchange: Object.freeze({ replacementId, raw }),
+        exchange: Object.freeze({ replacementId }),
       });
       owner.busy = false;
       this.#sendReplacement(owner);
@@ -788,15 +897,12 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
         return;
       if (preparing) owner.candidate = null;
       owner.busy = false;
-      const sanitized = sanitizeSessionTokenError(error, 'renew');
+      const sanitized = sanitizeSessionTokenError(error);
       if (!this.#renewalCurrent(owner) || this.#denied || this.#terminal)
         return;
-      if (
-        sanitized.code === 'temporary_failure' ||
-        sanitized.code === 'outcome_unknown'
-      )
+      if (sanitized.code === 'temporary_failure') {
         this.#renewalBackoff(owner);
-      else {
+      } else {
         this.#renewalDenied = true;
         this.#renewalStatus(owner, { state: 'denied', error: sanitized.code });
       }
@@ -886,6 +992,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       reject,
       admitted: false,
       sent: false,
+      authenticating: false,
       authenticationDeadline: dialStartedAt + AUTHENTICATION_SEND_TIMEOUT_MS,
       admissionDeadline: dialStartedAt + ADMISSION_READY_TIMEOUT_MS,
       deadline: dialStartedAt + AUTHENTICATION_SEND_TIMEOUT_MS,
@@ -1507,12 +1614,15 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     }
     return null;
   }
-  #setAuthorization(value: CloudAuthorization): void {
+  #setAuthorization(
+    value: CloudAuthorization,
+    publishObservers = true,
+  ): Readonly<CloudAuthorization> | null {
     if (
       this.#authorization?.state === value.state &&
       this.#authorization.reason === value.reason
     )
-      return;
+      return null;
     this.#authorization = Object.freeze(value);
     if (value.state !== 'active') {
       const error =
@@ -1542,6 +1652,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       );
     }
     const snapshot = this.#authorization;
+    if (publishObservers) this.#notifyAuthorization(snapshot);
+    return snapshot;
+  }
+  #notifyAuthorization(snapshot: Readonly<CloudAuthorization>): void {
     notify(this.#authorizationHandlers, snapshot, () => {
       if (snapshot.state === 'active') this.#authorityError();
       return this.#authorization === snapshot;
@@ -1582,8 +1696,9 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       Math.max(0, deadline - performance.now()),
     );
   }
-  #open(attempt: Attempt): void {
-    if (!this.#current(attempt) || attempt.sent) return;
+  async #open(attempt: Attempt): Promise<void> {
+    if (!this.#current(attempt) || attempt.sent || attempt.authenticating)
+      return;
     const error =
       this.#authorityError() ??
       (performance.now() >= attempt.authenticationDeadline
@@ -1594,31 +1709,73 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       this.#fail(attempt, error);
       return;
     }
+    attempt.authenticating = true;
     let raw: string;
     try {
-      raw = serializeSessionAuthentication(
-        this.#token.sessionId,
-        this.#token,
-        Date.now(),
-      );
+      while (true) {
+        if (performance.now() >= attempt.authenticationDeadline) {
+          this.#fail(attempt, new CloudAdmissionError('bootstrap_timeout'));
+          return;
+        }
+        const proofStartedAt = Date.now();
+        if (proofStartedAt >= this.#token.expiresAt) {
+          this.#fail(
+            attempt,
+            this.#authorityError() ??
+              new CloudAdmissionError('invalid_request'),
+          );
+          return;
+        }
+        const proof = await buildSessionTokenProof({
+          ...this.#sessionHolder,
+          token: this.#token.token,
+          audience: this.#audience,
+          origin: this.#origin,
+          nowMs: proofStartedAt,
+          grantExpiresAt: this.#token.expiresAt,
+        });
+        if (!this.#current(attempt)) return;
+        const expired = this.#authorityError();
+        if (expired) {
+          this.#fail(attempt, expired);
+          return;
+        }
+        if (performance.now() >= attempt.authenticationDeadline) {
+          this.#fail(attempt, new CloudAdmissionError('bootstrap_timeout'));
+          return;
+        }
+        const proofExpiresAtSeconds = Math.min(
+          Math.floor(proofStartedAt / 1_000) + 30,
+          Math.floor(this.#token.expiresAt / 1_000),
+        );
+        if (Math.floor(Date.now() / 1_000) >= proofExpiresAtSeconds) continue;
+        raw = serializeSessionJwtAuthentication(
+          this.#token.sessionId,
+          this.#token.token,
+          proof,
+        );
+        const finalAuthorityError = this.#authorityError();
+        if (finalAuthorityError) {
+          this.#fail(attempt, finalAuthorityError);
+          return;
+        }
+        if (performance.now() >= attempt.authenticationDeadline) {
+          this.#fail(attempt, new CloudAdmissionError('bootstrap_timeout'));
+          return;
+        }
+        if (Math.floor(Date.now() / 1_000) >= proofExpiresAtSeconds) continue;
+        break;
+      }
     } catch {
+      if (!this.#current(attempt)) return;
       this.#fail(
         attempt,
         this.#authorityError() ?? new CloudAdmissionError('invalid_request'),
       );
       return;
     }
-    const expired = this.#authorityError();
     if (!this.#current(attempt)) return;
-    if (expired) {
-      this.#fail(attempt, expired);
-      return;
-    }
     attempt.sent = true;
-    if (performance.now() >= attempt.authenticationDeadline) {
-      this.#fail(attempt, new CloudAdmissionError('bootstrap_timeout'));
-      return;
-    }
     try {
       attempt.socket?.send(raw);
     } catch {
@@ -1791,6 +1948,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     }
     if (value.code === 'denied') {
       owner.candidate = null;
+      owner.busy = false;
       owner.deadline = null;
       if (owner.timer !== null) clearTimeout(owner.timer);
       owner.timer = null;
@@ -1799,7 +1957,10 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       return;
     }
     if (value.code === 'temporary_failure' && owner.deadline === null) return;
-    if (value.code !== 'temporary_failure') owner.candidate = null;
+    if (value.code !== 'temporary_failure') {
+      owner.candidate = null;
+      owner.busy = false;
+    }
     this.#renewalBackoff(owner);
   }
   #replacementAck(attempt: Attempt, value: ReplacementAck): void {
@@ -1836,6 +1997,7 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
     owner.timer = null;
     owner.candidate = null;
     owner.deadline = null;
+    owner.busy = false;
     owner.retries = 0;
     this.#token = candidate.token;
     this.#ready = Object.freeze({
@@ -1845,14 +2007,40 @@ export class CloudConnector implements AcknowledgedAssistantConnector {
       expiresAt: value.expiresAt,
     });
     this.#binding = this.#ready;
-    this.#expired = false;
-    if (attempt.expiryTimer !== null) clearTimeout(attempt.expiryTimer);
-    this.#scheduleExpiry(attempt);
+    owner.binding = this.#ready;
     owner.due = value.expiresAt - 60_000;
+    owner.status = Object.freeze({ state: 'scheduled' });
+    const renewalStatus = owner.status;
+    this.#expired = false;
+    let authorizationSnapshot: Readonly<CloudAuthorization> | null = null;
     if (this.#remotePause)
-      this.#setAuthorization({ state: 'paused', reason: this.#remotePause });
+      authorizationSnapshot = this.#setAuthorization(
+        { state: 'paused', reason: this.#remotePause },
+        false,
+      );
     else if (this.#authorization?.reason === 'expired')
-      this.#setAuthorization({ state: 'active', reason: 'valid' });
+      authorizationSnapshot = this.#setAuthorization(
+        { state: 'active', reason: 'valid' },
+        false,
+      );
+    if (this.#current(attempt)) {
+      if (attempt.expiryTimer !== null) clearTimeout(attempt.expiryTimer);
+      this.#scheduleExpiry(attempt);
+    }
+    try {
+      const notification = this.#onSessionTokenReplaced?.(candidate.token);
+      if (notification) void Promise.resolve(notification).catch(() => {});
+    } catch {
+      // Cache observers cannot undo a durable Runtime replacement.
+    }
+    if (!this.#current(attempt)) return;
+    if (authorizationSnapshot) this.#notifyAuthorization(authorizationSnapshot);
+    if (!this.#current(attempt)) return;
+    notify(
+      owner.observers,
+      renewalStatus,
+      () => this.#renewal === owner && owner.status === renewalStatus,
+    );
     if (this.#renewalCurrent(owner)) this.#renewalTick(owner);
   }
   #receive(attempt: Attempt, raw: unknown): void {
@@ -2112,7 +2300,7 @@ function isReady(value: unknown): value is CloudReady {
       'resume',
     ]) &&
     value.type === 'runtime.ready' &&
-    value.protocol === 'session-token-v1' &&
+    value.protocol === 'session-jwt-v2' &&
     identifier(value.projectId) &&
     typeof value.sessionId === 'string' &&
     value.sessionId.trim().length > 0 &&
@@ -2145,7 +2333,7 @@ function isReplacementAck(value: unknown): value is ReplacementAck {
       'expiresAt',
     ]) &&
     value.type === 'runtime.token.replaced' &&
-    value.protocol === 'session-token-v1' &&
+    value.protocol === 'session-jwt-v2' &&
     identifier(value.projectId) &&
     typeof value.sessionId === 'string' &&
     value.sessionId.trim().length > 0 &&
@@ -2183,7 +2371,7 @@ function isReplacementRejection(value: unknown): value is ReplacementRejection {
       'code',
     ]) &&
     value.type === 'runtime.token.replacement-rejected' &&
-    value.protocol === 'session-token-v1' &&
+    value.protocol === 'session-jwt-v2' &&
     typeof value.sessionId === 'string' &&
     value.sessionId.trim().length > 0 &&
     identifier(value.connectionId) &&
@@ -2206,7 +2394,7 @@ function isRejection(
   return (
     strictKeys(value, ['type', 'protocol', 'code']) &&
     value.type === 'runtime.admission.rejected' &&
-    value.protocol === 'session-token-v1' &&
+    value.protocol === 'session-jwt-v2' &&
     typeof value.code === 'string' &&
     [
       'session_occupied',
@@ -2229,7 +2417,7 @@ function isAuthorization(
       'reason',
     ]) &&
     value.type === 'runtime.authorization' &&
-    value.protocol === 'session-token-v1' &&
+    value.protocol === 'session-jwt-v2' &&
     identifier(value.connectionId) &&
     (value.state === 'active'
       ? value.reason === 'valid'
@@ -2241,6 +2429,85 @@ function isAuthorization(
           ))
   );
 }
+function isCanonicalBrowserOrigin(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.origin === value &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+function canonicalRuntimeAudience(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol !== 'wss:' ||
+      parsed.pathname !== '/connect' ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.username ||
+      parsed.password
+    )
+      return null;
+    return `${parsed.origin}/connect`;
+  } catch {
+    return null;
+  }
+}
+function validSessionHolder(value: unknown): value is Readonly<SessionHolder> {
+  try {
+    if (
+      !value ||
+      typeof value !== 'object' ||
+      Object.keys(value).length !== 2 ||
+      !Object.hasOwn(value, 'privateKey') ||
+      !Object.hasOwn(value, 'publicJwk')
+    )
+      return false;
+    const holder = value as SessionHolder;
+    const key = holder.privateKey;
+    const jwk = holder.publicJwk;
+    return (
+      !!key &&
+      key.type === 'private' &&
+      key.algorithm.name === 'ECDSA' &&
+      (key.algorithm as EcKeyAlgorithm).namedCurve === 'P-256' &&
+      !key.extractable &&
+      key.usages.includes('sign') &&
+      !!jwk &&
+      typeof jwk === 'object' &&
+      jwk.crv === 'P-256' &&
+      jwk.kty === 'EC' &&
+      Object.keys(jwk).length === 4
+    );
+  } catch {
+    return false;
+  }
+}
+function grantId(token: string): string {
+  try {
+    const payload = JSON.parse(
+      new TextDecoder().decode(decodeBase64Url(token.split('.')[1])),
+    ) as { jti?: unknown };
+    if (typeof payload.jti === 'string' && payload.jti.length > 0)
+      return payload.jti;
+  } catch {
+    // Invalid prior grants cannot be used to construct a replacement proof.
+  }
+  throw new TypeError('Invalid prior session grant.');
+}
+function decodeBase64Url(value: string): Uint8Array {
+  const decoded = atob(
+    value.replace(/-/g, '+').replace(/_/g, '/') +
+      '='.repeat((4 - (value.length % 4)) % 4),
+  );
+  return Uint8Array.from(decoded, (char) => char.charCodeAt(0));
+}
 function closeError(code: number): ConnectorError {
   const codes: Record<number, CloudAdmissionErrorCode> = {
     4409: 'session_occupied',
@@ -2249,6 +2516,7 @@ function closeError(code: number): ConnectorError {
     4400: 'invalid_request',
     1013: 'temporary_failure',
     4408: 'bootstrap_timeout',
+    4410: 'superseded',
   };
   const known = codes[code];
   return known

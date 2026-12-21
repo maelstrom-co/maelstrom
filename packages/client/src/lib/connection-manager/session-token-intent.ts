@@ -24,12 +24,12 @@ export function createSessionTokenIntent(
       .then((value) => {
         const result = readSessionTokenResult(value, captured.sessionId, 0);
         if (!result || result.expiresAt <= Date.now())
-          throw sanitizeSessionTokenError(undefined, captured.operation);
+          throw sanitizeSessionTokenError(undefined);
         validated = result;
         return result;
       })
       .catch((error: unknown) => {
-        throw sanitizeSessionTokenError(error, captured.operation);
+        throw sanitizeSessionTokenError(error);
       });
     return settlement;
   };

@@ -5,7 +5,7 @@ import { prepareSessionToken } from '../../index.js';
 test('one explicit preparation has shared consumers, while another invocation is a new intent', async () => {
   const callback = mock(async ({ sessionId }: { sessionId: string }) => ({
     sessionId,
-    token: 'A'.repeat(43),
+    token: 'a.eyJqdGkiOiJncmFudC0xIn0.c',
     expiresAt: Date.now() + 60_000,
   }));
   const prepared = prepareSessionToken(
