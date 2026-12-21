@@ -5,6 +5,7 @@ import { cancellationError } from '../errors.js';
 import type { PipelineOutput, PlannerOutput } from './candidate.js';
 import { stageName } from './instrument.js';
 import type { PlanningInput, Stage, StageError } from './stage.js';
+import { attributeDeferral, isDeferred } from './stage.js';
 
 /**
  * Composes stages into a {@link Planner}, feeding each stage's output to the
@@ -18,9 +19,10 @@ import type { PlanningInput, Stage, StageError } from './stage.js';
  * Every stage receives the same {@link StageContext}, and runs wrapped by
  * its {@link StageContext.instrument}: once per request, just before it
  * runs, under the name given with {@link named} or `stage-<index>`. The
- * first `Err`
- * (a `Deferred` or an `EngineError`) stops the pipeline and is returned
- * unchanged. If the request's signal aborts while a stage is running, the
+ * first `Err` stops the pipeline. A `Deferred` without a `source` comes back
+ * with `source` set to the stage's {@link named} label, when it has one. An
+ * `EngineError`, or a `Deferred` that already has a `source` or comes from
+ * an unnamed stage, is returned unchanged. If the request's signal aborts while a stage is running, the
  * next stage does not start and the pipeline returns a `CancellationError`.
  *
  * Accepts one to nine stages.
@@ -120,7 +122,11 @@ export function pipeline(
         value,
         ctx,
       );
-      if (isErr(result)) return result;
+      if (isErr(result)) {
+        return isDeferred(result.error)
+          ? err(attributeDeferral(result.error, stageName(stage)))
+          : result;
+      }
       value = result.value;
     }
     return ok(value as PlannerOutput);

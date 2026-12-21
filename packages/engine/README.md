@@ -333,6 +333,8 @@ Without `validatePlan`, existing behavior is unchanged. This hook does not repla
 - **`withFallback(primary, fallback)`** runs `fallback` only when `primary` returns a `Deferred` (a stage abstaining from the request via `deferred(reason)`, checked with `isDeferred`). A real `EngineError` from `primary` is never masked.
 - **`withRetry(stage, { max })`** is the same combinator the Engine applies by default around `EngineConfig.planner`. It wraps a stage that produces a `PlannerOutput` (typically the last stage of a pipeline) and retries it when healing recommends a retry. A needs-clarification result is returned without a retry. When you place it yourself, set `retry: false` on the Engine so the retries do not multiply.
 
+A deferral can be structured: `deferred({ source, code, detail })` records who handed off, a stable machine-readable code and small JSON detail, and derives `reason` as `source/code` (or `code` alone). A planner narrows its codes with its own union, `Deferred<'target_not_visible' | 'parameter_missing'>`. `deferred('text')` keeps its text-only shape. When a stage defers without a `source`, `pipeline` and `withFallback` fill it from the stage's `named()` label. Each hand-off in `withFallback` is logged with `reason`, `source` and `code` and emitted as a `planner.deferred` instrument event (seen by diagnostics as `engine.planner.deferred`). `detail` stays out of the event, since instrument attributes are scalars.
+
 A `Deferred` that reaches the top of the configured planner with nothing to recover it becomes `Err(ValidationError)` on field `'planner'` — the Engine cannot ship a response without a candidate.
 
 ### skipReply and needs-clarification
