@@ -29,7 +29,7 @@ The [deepmerge exception](https://github.com/advisories/GHSA-gcqx-w48m-w2h4) was
 Any future exception needs a documented reachability assessment, an owner, and a review date.
 
 Historical tags also face current advisories when rebuilt for manual release recovery.
-See [partial release recovery](../CONTRIBUTING.md#recovering-a-partial-release) before rebuilding.
+See [partial release recovery](../CONTRIBUTING.md#recovering-a-partial-release) before rebuilding a blocked tag.
 
 ## SDK consumer dependencies
 
