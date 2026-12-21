@@ -47,6 +47,13 @@
           "cwd": "{projectRoot}"
         }
       },
+      "eval-keep-layout": {
+        "command": "bun --conditions=@maelstrom-co/source src/eval-keep-layout/cli.ts",
+        "cache": false,
+        "options": {
+          "cwd": "{projectRoot}"
+        }
+      },
       "typecheck": {
         "command": "tsc -p tsconfig.json --noEmit",
         "dependsOn": [

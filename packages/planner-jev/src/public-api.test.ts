@@ -26,6 +26,7 @@ test('_internal exposes the runtime values @maelstrom-co/evals composes', () => 
       'layoutFits',
       'treeRects',
       'buildJevKeepLayoutPlanner',
+      'KEEP_LAYOUT_TIMEOUT_MS',
       'buildJevGatedBatchedPlanner',
       'buildJevGatedStepwisePlanner',
       'buildJevUngatedBatchedPlanner',
