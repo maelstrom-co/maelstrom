@@ -19,6 +19,10 @@ export {
 } from './lib/jev-planner.js';
 export { type LeafRect, layoutFits, treeRects } from './lib/layout-fit.js';
 export {
+  buildJevKeepLayoutPlanner,
+  type JevKeepLayoutDeps,
+} from './lib/planners/jev-keep-layout.js';
+export {
   createDecisionsClient,
   DECISIONS_MODEL,
   type DecisionsClientOptions,

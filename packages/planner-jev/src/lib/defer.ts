@@ -20,8 +20,14 @@ export type StageName = (typeof STAGE_NAME)[keyof typeof STAGE_NAME];
 /** The stages of the Jev composition, in pipeline order. */
 export const STAGE_NAMES: readonly StageName[] = Object.values(STAGE_NAME);
 
-/** Who asks Jev: a stage of the composition, or the eval's grader, which is not a stage. */
-export type JevCaller = StageName | 'grader';
+/** The name the keep-layout planner asks Jev and defers under, outside the Jev composition. */
+export const KEEP_LAYOUT_SOURCE = 'jevKeepLayout';
+
+/**
+ * Who asks Jev: a stage of the composition, the keep-layout planner, or the
+ * eval's grader, which is not a stage.
+ */
+export type JevCaller = StageName | typeof KEEP_LAYOUT_SOURCE | 'grader';
 
 /**
  * Defers from `stage` with `source: stage`, the given `code` and reason

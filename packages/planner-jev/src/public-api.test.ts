@@ -6,7 +6,12 @@ import * as rootApi from './index.js';
 
 test('the root entry exposes only the shipped planners', () => {
   expect(Object.keys(rootApi).sort()).toEqual(
-    ['jevPlanner', 'jevComposedPairsPlanner'].sort(),
+    [
+      'jevPlanner',
+      'jevComposedPairsPlanner',
+      'jevKeepLayoutPlanner',
+      'KEEP_LAYOUT_DEFERRAL_CODES',
+    ].sort(),
   );
 });
 
@@ -20,6 +25,7 @@ test('_internal exposes the runtime values @maelstrom-co/evals composes', () => 
       'FALLBACK_RETRIES',
       'layoutFits',
       'treeRects',
+      'buildJevKeepLayoutPlanner',
       'buildJevGatedBatchedPlanner',
       'buildJevGatedStepwisePlanner',
       'buildJevUngatedBatchedPlanner',
