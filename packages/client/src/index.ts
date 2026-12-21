@@ -157,6 +157,18 @@ export type {
   SessionTokenResult,
 } from './lib/connection-manager/session-token.js';
 export { SessionTokenError } from './lib/connection-manager/session-token.js';
+export {
+  buildSessionTokenProof,
+  serializeSessionJwtAuthentication,
+  serializeSessionTokenReplacement,
+  sessionProofJwkThumbprint,
+} from './lib/connection-manager/session-jwt-proof.js';
+export type {
+  SessionProofPublicJwk,
+  SessionTokenProofOptions,
+  SessionTokenReplacementBinding,
+  SessionTokenReplacementFrame,
+} from './lib/connection-manager/session-jwt-proof.js';
 export { prepareSessionToken } from './lib/connection-manager/session-token-preparation.js';
 export {
   createSessionCloseOwner,
