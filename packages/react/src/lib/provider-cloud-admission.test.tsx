@@ -12,6 +12,7 @@ import {
   CloudConnector,
   prepareSessionToken,
   SessionId,
+  type SessionHolder,
   type SessionRecoverySnapshot,
 } from '@maelstrom-co/client';
 import {
@@ -85,9 +86,17 @@ class AdmissionSocket {
 }
 
 const originalWebSocket = globalThis.WebSocket;
+const originalLocation = Object.getOwnPropertyDescriptor(
+  globalThis,
+  'location',
+);
 const connectors: CloudConnector[] = [];
 beforeEach(() => {
   globalThis.WebSocket = AdmissionSocket as unknown as typeof WebSocket;
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://app.example' },
+  });
   AdmissionSocket.instances = [];
 });
 afterEach(async () => {
@@ -98,12 +107,66 @@ afterEach(async () => {
     );
   });
   globalThis.WebSocket = originalWebSocket;
+  if (originalLocation)
+    Object.defineProperty(globalThis, 'location', originalLocation);
+  else Reflect.deleteProperty(globalThis, 'location');
 });
+
+async function createSessionHolder(): Promise<SessionHolder> {
+  const pair = (await crypto.subtle.generateKey(
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    true,
+    ['sign', 'verify'],
+  )) as CryptoKeyPair;
+  const publicJwk = (await crypto.subtle.exportKey('jwk', pair.publicKey)) as {
+    crv: 'P-256';
+    kty: 'EC';
+    x: string;
+    y: string;
+  };
+  const privateJwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  const privateKey = await crypto.subtle.importKey(
+    'jwk',
+    privateJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  );
+  return {
+    privateKey,
+    publicJwk: {
+      crv: publicJwk.crv,
+      kty: publicJwk.kty,
+      x: publicJwk.x,
+      y: publicJwk.y,
+    },
+  };
+}
+
+const initialGrant =
+  'e30.eyJqdGkiOiIxMjNlNDU2Ny1lODlhLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDAifQ.c2ln';
+const renewalGrant =
+  'e30.eyJqdGkiOiIxMjNlNDU2Ny1lODlhLTQyZDMtYTQ1Ni00MjY2MTQxNzQwMDEifQ.c2ln';
+async function waitForAuthentication(socket: AdmissionSocket) {
+  for (let attempt = 0; attempt < 1_000; attempt++) {
+    if (
+      socket.sent.some((raw) => JSON.parse(raw).type === 'runtime.authenticate')
+    )
+      return;
+    await Bun.sleep(1);
+  }
+  throw new Error('Timed out waiting for Cloud authentication.');
+}
+async function openAndReady(socket: AdmissionSocket, message: unknown) {
+  socket.open();
+  await waitForAuthentication(socket);
+  socket.receive(message);
+}
 
 async function explicitIntent(sessionId = 'caller-session') {
   const callback = mock(async () => ({
     sessionId,
-    token: 'A'.repeat(43),
+    token: initialGrant,
     expiresAt: Date.now() + 300_000,
   }));
   const prepared = prepareSessionToken(
@@ -111,12 +174,14 @@ async function explicitIntent(sessionId = 'caller-session') {
     callback,
   );
   const authority = await prepared;
+  const sessionHolder = await createSessionHolder();
   const connector = () => {
     const value = new CloudConnector({
-      url: 'ws://127.0.0.1/connect',
+      url: 'wss://runtime.example/connect',
       projectId: 'project-1',
       sessionId,
       sessionToken: authority,
+      sessionHolder,
     });
     connectors.push(value);
     return value;
@@ -137,7 +202,7 @@ function ready(
 ) {
   return {
     type: 'runtime.ready',
-    protocol: 'session-token-v1',
+    protocol: 'session-jwt-v2',
     projectId: 'project-1',
     sessionId,
     lifecycleGeneration: 1,
@@ -214,8 +279,10 @@ describe('Provider Cloud admission', () => {
       await waitFor(() => expect(lastSocket().readyState).toBe(0));
       const socket = lastSocket();
       await act(async () => {
-        socket.open();
-        socket.receive(ready(owner.sessionId, owner.authority.expiresAt));
+        await openAndReady(
+          socket,
+          ready(owner.sessionId, owner.authority.expiresAt),
+        );
       });
       for (let read = 0; read < 2; read++) {
         fireEvent.click(view.getByText('Restore'));
@@ -260,7 +327,7 @@ describe('Provider Cloud admission', () => {
       const connector = owner.connector();
       const renew = mock(async () => ({
         sessionId: owner.sessionId,
-        token: 'B'.repeat(42) + 'A',
+        token: renewalGrant,
         expiresAt: 550_000,
       }));
       const renewal = connector.startRenewal(renew);
@@ -308,8 +375,10 @@ describe('Provider Cloud admission', () => {
       await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
       const socket = lastSocket();
       await act(async () => {
-        socket.open();
-        socket.receive(ready(owner.sessionId, owner.authority.expiresAt));
+        await openAndReady(
+          socket,
+          ready(owner.sessionId, owner.authority.expiresAt),
+        );
       });
       await waitFor(() =>
         expect(view.getByRole('status').textContent).toBe('connected'),
@@ -357,7 +426,7 @@ describe('Provider Cloud admission', () => {
       await act(async () => {
         socket.receive({
           type: 'runtime.token.replaced',
-          protocol: 'session-token-v1',
+          protocol: 'session-jwt-v2',
           projectId: 'project-1',
           sessionId: owner.sessionId,
           lifecycleGeneration: 1,
@@ -507,8 +576,10 @@ describe('Provider Cloud admission', () => {
       }
       fireEvent.click(view.getByText('Fail separate preparation'));
       await act(async () => {
-        lastSocket().open();
-        lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+        await openAndReady(
+          lastSocket(),
+          ready(owner.sessionId, owner.authority.expiresAt),
+        );
       });
       expect(view.queryByText('Session admission unavailable.')).toBeNull();
       expect(view.getByText('Preparation failure')).toBeDefined();
@@ -521,8 +592,8 @@ describe('Provider Cloud admission', () => {
       await act(async () => {});
       expect(AdmissionSocket.instances).toHaveLength(7);
       await act(async () => {
-        lastSocket().open();
-        lastSocket().receive(
+        await openAndReady(
+          lastSocket(),
           ready(owner.sessionId, owner.authority.expiresAt, 'connection-2'),
         );
       });
@@ -542,7 +613,7 @@ describe('Provider Cloud admission', () => {
   it('lets an explicit action display synchronous preparation failure without calling the backend', async () => {
     const callback = mock(async () => ({
       sessionId: '',
-      token: 'A'.repeat(43),
+      token: initialGrant,
       expiresAt: Date.now() + 300_000,
     }));
     function Application() {
@@ -586,14 +657,15 @@ describe('Provider Cloud admission', () => {
   });
 
   it('requires native public project configuration before explicit preparation or dialing', async () => {
+    const sessionHolder = await createSessionHolder();
     const callback = mock(async () => ({
       sessionId: 'caller-session',
-      token: 'A'.repeat(43),
+      token: initialGrant,
       expiresAt: Date.now() + 300_000,
     }));
     function Application({
       projectId,
-      runtimeUrl = 'ws://127.0.0.1/connect',
+      runtimeUrl = 'wss://runtime.example/connect',
     }: {
       projectId?: string;
       runtimeUrl?: string;
@@ -629,6 +701,7 @@ describe('Provider Cloud admission', () => {
               projectId,
               sessionId: 'caller-session',
               sessionToken: authority,
+              sessionHolder,
             }),
           );
           setConnected(true);
@@ -662,7 +735,7 @@ describe('Provider Cloud admission', () => {
     view.rerender(
       <Application
         projectId="project-1"
-        runtimeUrl="ws://127.0.0.1/connect?invalid=query"
+        runtimeUrl="wss://runtime.example/connect?invalid=query"
       />,
     );
     fireEvent.click(view.getByText('Create native session'));
@@ -950,12 +1023,14 @@ describe('Provider Cloud admission', () => {
     );
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     await act(async () => lastSocket().open());
+    await waitForAuthentication(lastSocket());
     expect(view.getByRole('status').getAttribute('data-current')).toBe('true');
     expect(JSON.parse(lastSocket().sent[0]!)).toMatchObject({
       type: 'runtime.authenticate',
       sessionId: owner.sessionId,
     });
     expect(view.getByRole('status').textContent).not.toBe('connected');
+    await waitForAuthentication(lastSocket());
     await act(async () =>
       lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt)),
     );
@@ -993,8 +1068,10 @@ describe('Provider Cloud admission', () => {
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     const obsolete = lastSocket();
     await act(async () => {
-      obsolete.open();
-      obsolete.receive(ready(owner.sessionId, owner.authority.expiresAt));
+      await openAndReady(
+        obsolete,
+        ready(owner.sessionId, owner.authority.expiresAt),
+      );
     });
     await waitFor(() =>
       expect(first.getByRole('status').textContent).toBe('connected'),
@@ -1005,6 +1082,7 @@ describe('Provider Cloud admission', () => {
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(2));
     await act(async () => {
       lastSocket().open();
+      await waitForAuthentication(lastSocket());
       obsolete.receive(
         ready(owner.sessionId, owner.authority.expiresAt, 'obsolete'),
       );
@@ -1051,8 +1129,10 @@ describe('Provider Cloud admission', () => {
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     const obsolete = lastSocket();
     await act(async () => {
-      obsolete.open();
-      obsolete.receive(ready(owner.sessionId, owner.authority.expiresAt));
+      await openAndReady(
+        obsolete,
+        ready(owner.sessionId, owner.authority.expiresAt),
+      );
     });
     await waitFor(() =>
       expect(view.getByRole('status').textContent).toBe('connected'),
@@ -1069,8 +1149,8 @@ describe('Provider Cloud admission', () => {
     expect(await history).toBeInstanceOf(Error);
     expect(view.getByRole('status').getAttribute('data-current')).toBe('next');
     await act(async () => {
-      lastSocket().open();
-      lastSocket().receive(
+      await openAndReady(
+        lastSocket(),
         ready(owner.sessionId, owner.authority.expiresAt, 'next'),
       );
       obsolete.onclose?.({ code: 4403 });
@@ -1117,8 +1197,8 @@ describe('Provider Cloud admission', () => {
     );
     expect(connector.ready).toBeNull();
     await act(async () => {
-      lastSocket().open();
-      lastSocket().receive(
+      await openAndReady(
+        lastSocket(),
         ready(owner.sessionId, owner.authority.expiresAt, 'current'),
       );
     });
@@ -1153,8 +1233,10 @@ describe('Provider Cloud admission', () => {
       timeout: 4000,
     });
     await act(async () => {
-      lastSocket().open();
-      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+      await openAndReady(
+        lastSocket(),
+        ready(owner.sessionId, owner.authority.expiresAt),
+      );
     });
     await waitFor(() =>
       expect(view.getByRole('status').textContent).toBe('connected'),
@@ -1178,8 +1260,10 @@ describe('Provider Cloud admission', () => {
     const first = render(tree());
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     await act(async () => {
-      lastSocket().open();
-      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+      await openAndReady(
+        lastSocket(),
+        ready(owner.sessionId, owner.authority.expiresAt),
+      );
     });
     await waitFor(() =>
       expect(first.getByRole('status').textContent).toBe('connected'),
@@ -1187,14 +1271,14 @@ describe('Provider Cloud admission', () => {
     await act(async () => {
       lastSocket().receive({
         type: 'runtime.authorization',
-        protocol: 'session-token-v1',
+        protocol: 'session-jwt-v2',
         connectionId: 'connection-1',
         state: 'denied',
         reason: 'denied',
       });
       lastSocket().receive({
         type: 'runtime.authorization',
-        protocol: 'session-token-v1',
+        protocol: 'session-jwt-v2',
         connectionId: 'connection-1',
         state: 'active',
         reason: 'valid',
@@ -1222,8 +1306,10 @@ describe('Provider Cloud admission', () => {
     );
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     await act(async () => {
-      lastSocket().open();
-      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+      await openAndReady(
+        lastSocket(),
+        ready(owner.sessionId, owner.authority.expiresAt),
+      );
     });
     expect(connector.ready?.connectionId).toBe('connection-1');
     const sent = lastSocket().sent.length;
@@ -1283,6 +1369,7 @@ describe('Provider Cloud admission', () => {
     );
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     await act(async () => lastSocket().open());
+    await waitForAuthentication(lastSocket());
     const now = spyOn(Date, 'now').mockReturnValue(owner.authority.expiresAt);
     try {
       await act(async () =>
@@ -1308,8 +1395,10 @@ describe('Provider Cloud admission', () => {
     );
     await waitFor(() => expect(AdmissionSocket.instances).toHaveLength(1));
     await act(async () => {
-      lastSocket().open();
-      lastSocket().receive(ready(owner.sessionId, owner.authority.expiresAt));
+      await openAndReady(
+        lastSocket(),
+        ready(owner.sessionId, owner.authority.expiresAt),
+      );
     });
     const history = connector
       .getHistory(SessionId(owner.sessionId))
@@ -1317,7 +1406,7 @@ describe('Provider Cloud admission', () => {
     await act(async () => {
       lastSocket().receive({
         type: 'runtime.authorization',
-        protocol: 'session-token-v1',
+        protocol: 'session-jwt-v2',
         connectionId: 'connection-1',
         state: 'paused',
         reason: 'authority_unavailable',
@@ -1333,7 +1422,7 @@ describe('Provider Cloud admission', () => {
     await act(async () =>
       lastSocket().receive({
         type: 'runtime.authorization',
-        protocol: 'session-token-v1',
+        protocol: 'session-jwt-v2',
         connectionId: 'connection-1',
         state: 'active',
         reason: 'valid',
@@ -1346,7 +1435,7 @@ describe('Provider Cloud admission', () => {
   it('retains a wrong-ID preparation failure without attaching authority; an app with no retained intent stays idle', async () => {
     const callback = mock(async () => ({
       sessionId: 'wrong',
-      token: 'A'.repeat(43),
+      token: initialGrant,
       expiresAt: Date.now() + 300_000,
     }));
     const retained = prepareSessionToken(

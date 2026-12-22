@@ -3,7 +3,6 @@ import { describe, expect, mock, spyOn, test } from 'bun:test';
 import { createSessionTokenIntent } from './session-token-intent.js';
 import {
   type GetSessionToken,
-  serializeSessionAuthentication,
   SessionTokenError,
   type SessionTokenRequest,
   type SessionTokenResult,
@@ -42,11 +41,7 @@ describe('createSessionTokenIntent', () => {
   test.each([
     ['create', 'outcome_unknown', 'Session operation outcome unknown.'],
     ['reopen', 'outcome_unknown', 'Session operation outcome unknown.'],
-    [
-      'renew',
-      'temporary_failure',
-      'Session authority temporarily unavailable.',
-    ],
+    ['renew', 'outcome_unknown', 'Session operation outcome unknown.'],
   ] as const)(
     'retains an unknown %s settlement without replay or raw failure',
     async (operation, code, message) => {
@@ -121,7 +116,7 @@ describe('createSessionTokenIntent', () => {
       for (const invalid of [
         {
           sessionId: 'different',
-          token: 'A'.repeat(43),
+          token: 'a.eyJqdGkiOiJncmFudC0xIn0.c',
           expiresAt: Date.now() + 60_000,
         },
         {
@@ -131,7 +126,7 @@ describe('createSessionTokenIntent', () => {
         },
         {
           sessionId: 'thread-1',
-          token: 'A'.repeat(43),
+          token: 'a.eyJqdGkiOiJncmFudC0xIn0.c',
           expiresAt: Date.now() - 1,
         },
         {
@@ -150,9 +145,7 @@ describe('createSessionTokenIntent', () => {
         const first = prepare(callback);
         const error = await first.catch((failure: unknown) => failure);
         expect(error).toBeInstanceOf(SessionTokenError);
-        expect((error as SessionTokenError).code).toBe(
-          operation === 'renew' ? 'temporary_failure' : 'outcome_unknown',
-        );
+        expect((error as SessionTokenError).code).toBe('outcome_unknown');
         expect(prepare(callback)).toBe(first);
         expect(callback).toHaveBeenCalledTimes(1);
       }
@@ -168,7 +161,7 @@ describe('createSessionTokenIntent', () => {
       });
       const callback = mock<GetSessionToken>(async () => ({
         sessionId: 'thread-1',
-        token: 'A'.repeat(43),
+        token: 'a.eyJqdGkiOiJncmFudC0xIn0.c',
         expiresAt: 2_000,
       }));
       await prepare(callback);
@@ -195,7 +188,9 @@ describe('createSessionTokenIntent', () => {
       sessionId: 'thread-1',
       get token() {
         tokenReads++;
-        return tokenReads === 1 ? 'A'.repeat(43) : 'B'.repeat(43);
+        return tokenReads === 1
+          ? 'a.eyJqdGkiOiJncmFudC0xIn0.c'
+          : 'a.eyJqdGkiOiJncmFudC0yIn0.c';
       },
       expiresAt: Date.now() + 60_000,
     };
@@ -205,7 +200,7 @@ describe('createSessionTokenIntent', () => {
     raw.expiresAt = 1;
     expect(result).not.toBe(raw);
     expect(result.sessionId).toBe('thread-1');
-    expect(result.token).toBe('A'.repeat(43));
+    expect(result.token).toBe('a.eyJqdGkiOiJncmFudC0xIn0.c');
     expect(Object.isFrozen(result)).toBe(true);
     expect(await prepare(callback)).toBe(result);
     expect(tokenReads).toBe(1);
@@ -239,14 +234,10 @@ describe('createSessionTokenIntent', () => {
       });
       const result = await prepare(async () => ({
         sessionId: 'thread-1',
-        token: 'A'.repeat(43),
+        token: 'a.eyJqdGkiOiJncmFudC0xIn0.c',
         expiresAt: Date.now() + 60_000,
       }));
-      expect(
-        JSON.parse(
-          serializeSessionAuthentication('thread-1', result, Date.now()),
-        ).type,
-      ).toBe('runtime.authenticate');
+      expect(result.token).toBe('a.eyJqdGkiOiJncmFudC0xIn0.c');
       expect(forbidden).toHaveBeenCalledTimes(0);
     } finally {
       for (const [name, descriptor] of descriptors) {
@@ -264,7 +255,7 @@ describe('createSessionTokenIntent', () => {
     const prepare = createSessionTokenIntent(request);
     const result = {
       sessionId: request.sessionId,
-      token: 'A'.repeat(43),
+      token: 'a.eyJqdGkiOiJncmFudC0xIn0.c',
       expiresAt: Date.now() + 60_000,
     };
     let reentrant: Promise<Readonly<SessionTokenResult>> | undefined;
@@ -301,7 +292,7 @@ test.each(['create', 'reopen', 'renew'] as const)(
       sessionId: 'thread-1',
       get token() {
         now.mockReturnValue(20_000);
-        return 'A'.repeat(43);
+        return 'a.eyJqdGkiOiJncmFudC0xIn0.c';
       },
       expiresAt: 20_000,
     }));
@@ -311,7 +302,7 @@ test.each(['create', 'reopen', 'renew'] as const)(
         sessionId: 'thread-1',
       });
       await expect(intent(callback)).rejects.toMatchObject({
-        code: operation === 'renew' ? 'temporary_failure' : 'outcome_unknown',
+        code: 'outcome_unknown',
       });
       await expect(intent(callback)).rejects.toBeInstanceOf(SessionTokenError);
       expect(callback).toHaveBeenCalledTimes(1);

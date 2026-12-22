@@ -19,12 +19,21 @@ import {
 } from '../../../../index.js';
 import { buildEnvelope } from './connector-test-helpers.js';
 import { FakeWebSocket, installFakeWebSocket } from './fake-websocket.js';
+import { createSessionHolder, testGrant } from './session-jwt-test-helpers.js';
 
 let restore: () => void;
 let clock: ReturnType<typeof FakeTimers.install>;
+let sessionHolder: Awaited<ReturnType<typeof createSessionHolder>>;
+let originalLocation: PropertyDescriptor | undefined;
 const connectors: CloudConnector[] = [];
-beforeEach(() => {
+beforeEach(async () => {
   restore = installFakeWebSocket();
+  sessionHolder = await createSessionHolder();
+  originalLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { origin: 'https://app.example' },
+  });
   clock = FakeTimers.install({ now: 10_000 });
 });
 afterEach(async () => {
@@ -32,40 +41,66 @@ afterEach(async () => {
   mock.restore();
   clock.uninstall();
   restore();
+  if (originalLocation)
+    Object.defineProperty(globalThis, 'location', originalLocation);
+  else Reflect.deleteProperty(globalThis, 'location');
 });
 const candidate = (overrides = {}) => ({
   sessionId: 'thread-1',
-  token: 'B'.repeat(42) + 'A',
+  token: testGrant('replacement-grant'),
   expiresAt: 900_000,
   ...overrides,
 });
-const rejection = (code: string, overrides = {}) => ({
-  type: 'runtime.token.replacement-rejected',
-  protocol: 'session-token-v1',
-  sessionId: 'thread-1',
-  connectionId: 'connection-1',
-  exchangeId: '1',
-  replacementId: 'oa96-34O4-abCCObvjVaKecUdl0lzAE5EwqeGnVpnmc',
-  code,
-  ...overrides,
-});
-const ack = (overrides = {}) => ({
-  type: 'runtime.token.replaced',
-  protocol: 'session-token-v1',
-  projectId: 'project-1',
-  sessionId: 'thread-1',
-  lifecycleGeneration: 1,
-  connectionId: 'connection-1',
-  exchangeId: '1',
-  replacementId: 'oa96-34O4-abCCObvjVaKecUdl0lzAE5EwqeGnVpnmc',
-  bindingRevision: 2,
-  tokenGeneration: 2,
-  expiresAt: 900_000,
-  ...overrides,
-});
+function latestReplacement(): Record<string, unknown> {
+  const frames = FakeWebSocket.instances.at(-1)?.sent ?? [];
+  for (let index = frames.length - 1; index >= 0; index--) {
+    try {
+      const frame = JSON.parse(frames[index] as string) as Record<
+        string,
+        unknown
+      >;
+      if (frame.type === 'runtime.token.replace') return frame;
+    } catch {
+      // The authentication frame is valid JSON too; inspect the next frame.
+    }
+  }
+  return {};
+}
+const rejection = (code: string, overrides = {}) => {
+  const frame = latestReplacement();
+  return {
+    type: 'runtime.token.replacement-rejected',
+    protocol: 'session-jwt-v2',
+    sessionId: 'thread-1',
+    connectionId: 'connection-1',
+    exchangeId: frame.exchangeId ?? '1',
+    replacementId:
+      frame.replacementId ?? 'oa96-34O4-abCCObvjVaKecUdl0lzAE5EwqeGnVpnmc',
+    code,
+    ...overrides,
+  };
+};
+const ack = (overrides = {}) => {
+  const frame = latestReplacement();
+  return {
+    type: 'runtime.token.replaced',
+    protocol: 'session-jwt-v2',
+    projectId: 'project-1',
+    sessionId: 'thread-1',
+    lifecycleGeneration: 1,
+    connectionId: 'connection-1',
+    exchangeId: frame.exchangeId ?? '1',
+    replacementId:
+      frame.replacementId ?? 'oa96-34O4-abCCObvjVaKecUdl0lzAE5EwqeGnVpnmc',
+    bindingRevision: 2,
+    tokenGeneration: 2,
+    expiresAt: 900_000,
+    ...overrides,
+  };
+};
 const ready = (overrides = {}) => ({
   type: 'runtime.ready',
-  protocol: 'session-token-v1',
+  protocol: 'session-jwt-v2',
   projectId: 'project-1',
   sessionId: 'thread-1',
   lifecycleGeneration: 1,
@@ -76,6 +111,13 @@ const ready = (overrides = {}) => ({
   resume: false,
   ...overrides,
 });
+async function waitForSent(ws: FakeWebSocket, count = 1): Promise<void> {
+  for (let attempt = 0; attempt < 1_000; attempt++) {
+    if (ws.sent.length >= count) return;
+    await Bun.sleep(1);
+  }
+  throw new Error('Timed out waiting for a WebSocket transmission.');
+}
 function create(
   options: Partial<ConstructorParameters<typeof CloudConnector>[0]> = {},
 ) {
@@ -83,9 +125,10 @@ function create(
     url: 'wss://runtime.example/connect',
     projectId: 'project-1',
     sessionId: 'thread-1',
+    sessionHolder,
     sessionToken: {
       sessionId: 'thread-1',
-      token: 'A'.repeat(43),
+      token: testGrant('initial-grant'),
       expiresAt: 310_000,
     },
     ...options,
@@ -97,6 +140,7 @@ async function admit(connector: CloudConnector, overrides = {}) {
   const promise = connector.connect(SessionId('thread-1'));
   const ws = FakeWebSocket.instances.at(-1)!;
   ws.emitOpen();
+  await waitForSent(ws);
   ws.emitJson(ready(overrides));
   await promise;
   return ws;
@@ -111,7 +155,7 @@ async function firstReplacement(
   const handle = connector.startRenewal(getSessionToken);
   const ws = await admit(connector, initialReady);
   await clock.tickAsync(240_000);
-  for (let i = 0; i < 100 && ws.sent.length < 2; i++) await Bun.sleep(1);
+  await waitForSent(ws, 2);
   expect(ws.sent).toHaveLength(2);
   return { connector, getSessionToken, handle, ws };
 }
@@ -293,11 +337,15 @@ test('retryable failure publishes retirement before a stopped observer starts a 
     reconnect = connector.connect(SessionId('thread-1'));
     next = FakeWebSocket.instances.at(-1)!;
     next.emitOpen();
-    next.emitJson(ready({ connectionId: 'connection-2' }));
-    nextRenewal = connector.startRenewal(fresh);
-    history = connector
-      .getHistory(SessionId('thread-1'))
-      .catch((error: unknown) => error);
+    void waitForSent(next).then(() => {
+      next!.emitJson(ready({ connectionId: 'connection-2' }));
+    });
+    reconnect.then(() => {
+      nextRenewal = connector.startRenewal(fresh);
+      history = connector
+        .getHistory(SessionId('thread-1'))
+        .catch((error: unknown) => error);
+    });
   });
   old.onerror?.();
   await reconnect;
@@ -318,6 +366,7 @@ test('retryable failure publishes retirement before a stopped observer starts a 
   for (let i = 0; i < 100 && next?.sent.length !== 3; i++) await Bun.sleep(1);
   expect(fresh).toHaveBeenCalledTimes(1);
   expect(nextRenewal?.status.state).toBe('pending');
+  await waitForSent(next!, 3);
   const request = next!.sent
     .map((raw) => JSON.parse(raw as string))
     .find((frame) => frame.type === 'client.history.get');
@@ -345,8 +394,12 @@ test('synchronous retired-socket close reentry cannot overwrite a newer attempt 
     reconnect = connector.connect(SessionId('thread-1'));
     next = FakeWebSocket.instances.at(-1)!;
     next.emitOpen();
-    next.emitJson(ready({ connectionId: 'connection-2' }));
-    nextRenewal = connector.startRenewal(fresh);
+    void waitForSent(next).then(() => {
+      next!.emitJson(ready({ connectionId: 'connection-2' }));
+    });
+    reconnect.then(() => {
+      nextRenewal = connector.startRenewal(fresh);
+    });
     throw new Error('synthetic close failure');
   });
   old.onerror?.();
@@ -452,25 +505,34 @@ test('explicit renewal waits for admission and the acknowledged 60-second bounda
   expect(ws.sent).toHaveLength(2);
 });
 
-test('lost ACK resends the immutable exact candidate on the 0/6/13/22/35/56/91-second timeline', async () => {
+test('lost ACK retries keep candidate correlation and issue fresh proof JWTs', async () => {
   const { ws, getSessionToken } = await firstReplacement();
-  const raw = ws.sent[1];
-  expect(JSON.parse(raw as string)).toEqual({
+  const first = JSON.parse(ws.sent[1] as string);
+  expect(first).toMatchObject({
     type: 'runtime.token.replace',
-    protocol: 'session-token-v1',
+    protocol: 'session-jwt-v2',
     sessionId: 'thread-1',
     connectionId: 'connection-1',
     exchangeId: '1',
-    replacementId: 'oa96-34O4-abCCObvjVaKecUdl0lzAE5EwqeGnVpnmc',
-    token: 'B'.repeat(42) + 'A',
+    token: testGrant('replacement-grant'),
   });
+  expect(first.replacementId).toMatch(/^[A-Za-z0-9_-]{43}$/);
   let previous = 0;
+  let sentCount = 2;
   for (const second of [6, 13, 22, 35, 56, 91]) {
-    await clock.tickAsync((second - previous) * 1000 - 1);
-    expect(ws.sent).toHaveLength([6, 13, 22, 35, 56, 91].indexOf(second) + 2);
+    await clock.tickAsync((second - previous) * 1_000 - 1);
+    expect(ws.sent).toHaveLength(sentCount);
     await clock.tickAsync(1);
-    expect(ws.sent.at(-1)).toBe(raw);
-    expect(ws.sent).toHaveLength([6, 13, 22, 35, 56, 91].indexOf(second) + 3);
+    await waitForSent(ws, ++sentCount);
+    const retry = JSON.parse(ws.sent.at(-1) as string);
+    expect(retry).toMatchObject({
+      sessionId: first.sessionId,
+      connectionId: first.connectionId,
+      exchangeId: first.exchangeId,
+      replacementId: first.replacementId,
+      token: first.token,
+    });
+    expect(retry.proof).not.toBe(first.proof);
     previous = second;
   }
   expect(getSessionToken).toHaveBeenCalledTimes(1);
@@ -485,7 +547,8 @@ test('temporary rejection retries the same candidate while superseded acquires f
   await clock.tickAsync(999);
   expect(ws.sent).toHaveLength(2);
   await clock.tickAsync(1);
-  expect(ws.sent.at(-1)).toBe(raw);
+  await waitForSent(ws, 3);
+  expect(ws.sent.at(-1)).not.toBe(raw);
   expect(getSessionToken).toHaveBeenCalledTimes(1);
   ws.emitJson(rejection('superseded'));
   await clock.tickAsync(1_999);
@@ -507,7 +570,7 @@ test('candidate denial latches across observers, replacement callbacks and resum
   expect(connector.authorization?.state).toBe('active');
   ws.emitJson({
     type: 'runtime.authorization',
-    protocol: 'session-token-v1',
+    protocol: 'session-jwt-v2',
     connectionId: 'connection-1',
     state: 'active',
     reason: 'valid',
@@ -527,7 +590,7 @@ test('confirmed incumbent denial blocks use and clears renewal without permittin
   const { connector, ws, getSessionToken, handle } = await firstReplacement();
   ws.emitJson({
     type: 'runtime.authorization',
-    protocol: 'session-token-v1',
+    protocol: 'session-jwt-v2',
     connectionId: 'connection-1',
     state: 'denied',
     reason: 'denied',
@@ -699,7 +762,7 @@ test.each(['authority_stale', 'authority_unavailable'])(
     const { connector, ws } = await firstReplacement();
     ws.emitJson({
       type: 'runtime.authorization',
-      protocol: 'session-token-v1',
+      protocol: 'session-jwt-v2',
       connectionId: 'connection-1',
       state: 'paused',
       reason,
@@ -719,7 +782,7 @@ test.each(['authority_stale', 'authority_unavailable'])(
     const { connector, ws } = await firstReplacement();
     ws.emitJson({
       type: 'runtime.authorization',
-      protocol: 'session-token-v1',
+      protocol: 'session-jwt-v2',
       connectionId: 'connection-1',
       state: 'paused',
       reason,
@@ -796,29 +859,26 @@ test('stop retires an outstanding callback and old handles cannot mutate a new i
   expect(handle.status.state).toBe('stopped');
 });
 
-test('crypto rejection uses sanitized acquisition backoff without attaching or losing incumbent authority', async () => {
-  spyOn(crypto.subtle, 'digest').mockRejectedValueOnce(
-    new Error('raw crypto secret'),
-  );
+test('unclassified crypto failure is outcome-unknown without attaching or reacquiring authority', async () => {
   const connector = create();
   const callback = mock(async () => candidate());
   const handle = connector.startRenewal(callback);
   const ws = await admit(connector);
+  spyOn(crypto.subtle, 'digest').mockRejectedValueOnce(
+    new Error('raw crypto secret'),
+  );
   await clock.tickAsync(240_000);
-  expect(handle.status).toEqual({ state: 'backoff' });
+  expect(handle.status).toEqual({ state: 'denied', error: 'outcome_unknown' });
   expect(ws.sent).toHaveLength(1);
   expect(connector.authorization?.state).toBe('active');
-  await clock.tickAsync(999);
+  await clock.tickAsync(30_000);
+  handle.resume();
   expect(callback).toHaveBeenCalledTimes(1);
-  await clock.tickAsync(1);
-  for (let i = 0; i < 100 && ws.sent.length < 2; i++) await Bun.sleep(1);
-  expect(callback).toHaveBeenCalledTimes(2);
-  expect(ws.sent).toHaveLength(2);
+  expect(ws.sent).toHaveLength(1);
 });
 
 test('candidate expiry retires a stalled digest immediately and fences its late result', async () => {
   const pending = deferred<ArrayBuffer>();
-  spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => pending.promise);
   const connector = create();
   let acquisitions = 0;
   const callback = mock(async () =>
@@ -826,6 +886,7 @@ test('candidate expiry retires a stalled digest immediately and fences its late 
   );
   const handle = connector.startRenewal(callback);
   const ws = await admit(connector);
+  spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => pending.promise);
   await clock.tickAsync(240_000);
   await clock.tickAsync(2_000);
   expect(handle.status.state).toBe('backoff');
@@ -841,19 +902,20 @@ test('candidate expiry retires a stalled digest immediately and fences its late 
 
 test('disconnect retires a digest and never automatically installs an owner on a replacement connection', async () => {
   const pending = deferred<ArrayBuffer>();
-  const digest = spyOn(crypto.subtle, 'digest').mockImplementationOnce(
-    () => pending.promise,
-  );
   const connector = create();
   const callback = mock(async () => candidate());
   const handle = connector.startRenewal(callback);
   const old = await admit(connector);
+  const digest = spyOn(crypto.subtle, 'digest').mockImplementationOnce(
+    () => pending.promise,
+  );
   await clock.tickAsync(240_000);
   expect(digest).toHaveBeenCalledTimes(1);
   await connector.disconnect();
   const connection = connector.connect(SessionId('thread-1'));
   const ws = FakeWebSocket.instances.at(-1)!;
   ws.emitOpen();
+  await waitForSent(ws);
   ws.emitJson(ready({ connectionId: 'connection-2' }));
   await connection;
   pending.resolve(new ArrayBuffer(32));
@@ -878,7 +940,7 @@ test.each([
     expiresAt: 900_000,
   }),
 ])(
-  'invalid callback candidates never attach and use sanitized renew backoff',
+  'invalid callback candidates are outcome-unknown and never reacquired automatically',
   async (result) => {
     const connector = create();
     const callback = mock(async () => result());
@@ -886,11 +948,13 @@ test.each([
     const ws = await admit(connector);
     await clock.tickAsync(240_000);
     expect(ws.sent).toHaveLength(1);
-    expect(handle.status).toEqual({ state: 'backoff' });
-    await clock.tickAsync(999);
+    expect(handle.status).toEqual({
+      state: 'denied',
+      error: 'outcome_unknown',
+    });
+    await clock.tickAsync(30_000);
+    handle.resume();
     expect(callback).toHaveBeenCalledTimes(1);
-    await clock.tickAsync(1);
-    expect(callback).toHaveBeenCalledTimes(2);
   },
 );
 
@@ -939,12 +1003,15 @@ test('resume checks overdue ACK/retry deadlines immediately without acquiring ag
   const { connector, ws, getSessionToken, handle } = await firstReplacement();
   clock.setSystemTime(270_000);
   handle.resume();
-  expect(ws.sent).toHaveLength(3);
+  expect(ws.sent).toHaveLength(2);
   expect(getSessionToken).toHaveBeenCalledTimes(1);
+  await clock.tickAsync(1_000);
+  await waitForSent(ws, 3);
   clock.setSystemTime(320_000);
   handle.resume();
   expect(connector.authorization?.reason).toBe('expired');
-  expect(ws.sent).toHaveLength(4);
+  await clock.tickAsync(1_000);
+  await waitForSent(ws, 4);
   ws.emitJson(ack());
   expect(connector.authorization?.state).toBe('active');
 });
@@ -956,7 +1023,10 @@ test('fresh identical acknowledged results back off without sending or looping, 
       acquisitions++;
       return acquisitions <= 3
         ? candidate()
-        : candidate({ token: 'C'.repeat(42) + 'A', expiresAt: 1_300_000 });
+        : candidate({
+            token: testGrant('replacement-grant-c'),
+            expiresAt: 1_300_000,
+          });
     },
   );
   ws.emitJson(ack());
@@ -1000,7 +1070,10 @@ test('retired B controls cannot affect a freshly acquired B after B to C to B', 
   let acquisitions = 0;
   const { connector, ws, handle } = await firstReplacement(async () =>
     candidate({
-      token: ++acquisitions === 2 ? 'C'.repeat(42) + 'A' : 'B'.repeat(42) + 'A',
+      token:
+        ++acquisitions === 2
+          ? testGrant('candidate-c')
+          : testGrant('candidate-b'),
     }),
   );
   const oldB = JSON.parse(ws.sent[1] as string);
@@ -1040,12 +1113,18 @@ test('retired B controls cannot affect a freshly acquired B after B to C to B', 
 
 test('retired B ACK cannot install B from a fresh acquisition on the same connection', async () => {
   const { connector, ws } = await firstReplacement();
+  const retiredB = JSON.parse(ws.sent[1] as string);
   ws.emitJson(rejection('superseded'));
   await clock.tickAsync(1_000);
   for (let i = 0; i < 100 && ws.sent.length < 3; i++) await Bun.sleep(1);
   const freshB = JSON.parse(ws.sent.at(-1) as string);
   expect(freshB.exchangeId).toBe('2');
-  ws.emitJson(ack());
+  ws.emitJson(
+    ack({
+      exchangeId: retiredB.exchangeId,
+      replacementId: retiredB.replacementId,
+    }),
+  );
   expect(connector.ready?.expiresAt).toBe(310_000);
   ws.emitJson(ack({ exchangeId: freshB.exchangeId }));
   expect(connector.ready?.expiresAt).toBe(900_000);
@@ -1053,13 +1132,19 @@ test('retired B ACK cannot install B from a fresh acquisition on the same connec
 
 test('stop and reinstall on the same socket cannot deliver retired B denial to a new owner', async () => {
   const { connector, ws, handle } = await firstReplacement();
+  const retiredB = JSON.parse(ws.sent[1] as string);
   handle.stop();
   const next = connector.startRenewal(async () => candidate());
   await clock.tickAsync(0);
   for (let i = 0; i < 100 && ws.sent.length < 3; i++) await Bun.sleep(1);
   const freshB = JSON.parse(ws.sent.at(-1) as string);
   expect(freshB.exchangeId).toBe('2');
-  ws.emitJson(rejection('denied'));
+  ws.emitJson(
+    rejection('denied', {
+      exchangeId: retiredB.exchangeId,
+      replacementId: retiredB.replacementId,
+    }),
+  );
   expect(next.status.state).toBe('pending');
   expect(handle.status.state).toBe('stopped');
   expect(FakeWebSocket.instances).toHaveLength(1);
@@ -1072,19 +1157,40 @@ test('replacement hashing preserves exact Unicode and escaped lone-surrogate JSO
   const sessionId = '雪\ud800';
   const connector = create({
     sessionId,
-    sessionToken: { sessionId, token: 'A'.repeat(43), expiresAt: 310_000 },
+    sessionToken: {
+      sessionId,
+      token: testGrant('initial-grant'),
+      expiresAt: 310_000,
+    },
   });
   const callback = mock(async () => candidate({ sessionId }));
   connector.startRenewal(callback);
   const connection = connector.connect(SessionId(sessionId));
   const ws = FakeWebSocket.instances.at(-1)!;
   ws.emitOpen();
+  await waitForSent(ws);
   ws.emitJson(ready({ sessionId }));
   await connection;
   await clock.tickAsync(240_000);
   for (let i = 0; i < 100 && ws.sent.length < 2; i++) await Bun.sleep(1);
+  const expectedDigest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(
+      JSON.stringify([
+        ws.readyState === FakeWebSocket.OPEN ? 'connection-1' : '',
+        sessionId,
+        testGrant('replacement-grant'),
+      ]),
+    ),
+  );
+  const expectedReplacementId = btoa(
+    String.fromCharCode(...new Uint8Array(expectedDigest)),
+  )
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
   expect(JSON.parse(ws.sent[1] as string).replacementId).toBe(
-    'm9NZxcyFNgWhx-lcWqVk_8esMebMOe0vYH-yW1OsGMg',
+    expectedReplacementId,
   );
   expect(callback).toHaveBeenCalledWith({ operation: 'renew', sessionId });
 });
@@ -1097,7 +1203,7 @@ test('result getters are snapshotted once and retirement during a getter cannot 
     get token() {
       reads++;
       handle.stop();
-      return 'B'.repeat(42) + 'A';
+      return testGrant('candidate-b');
     },
     expiresAt: 900_000,
   }));
@@ -1146,7 +1252,7 @@ test('repeated ACK cycles keep bounded timers and the same socket', async () => 
   let generation = 1;
   const callback = mock(async () =>
     candidate({
-      token: String.fromCharCode(65 + (generation % 26)).repeat(42) + 'A',
+      token: testGrant(`generation-${generation}`),
       expiresAt: Date.now() + 300_000,
     }),
   );
@@ -1222,12 +1328,18 @@ test.each([
   'old exchange rejection %s is inert while the current exchange remains actionable',
   async (code) => {
     const { connector, ws, handle, getSessionToken } = await firstReplacement();
+    const retired = JSON.parse(ws.sent[1] as string);
     ws.emitJson(rejection('superseded'));
     await clock.tickAsync(1_000);
     for (let i = 0; i < 100 && ws.sent.length < 3; i++) await Bun.sleep(1);
     const fresh = JSON.parse(ws.sent.at(-1) as string);
     expect(fresh.exchangeId).toBe('2');
-    ws.emitJson(rejection(code));
+    ws.emitJson(
+      rejection(code, {
+        exchangeId: retired.exchangeId,
+        replacementId: retired.replacementId,
+      }),
+    );
     expect(handle.status.state).toBe('pending');
     expect(connector.ready?.expiresAt).toBe(310_000);
     expect(getSessionToken).toHaveBeenCalledTimes(2);
@@ -1245,9 +1357,16 @@ test.each([
 
 test('installed-match ACK recovery echoes the current request exchange and preserves identical lost-ACK retries', async () => {
   const { connector, ws, getSessionToken } = await firstReplacement();
-  const first = ws.sent[1];
+  const first = JSON.parse(ws.sent[1] as string);
   await clock.tickAsync(6_000);
-  expect(ws.sent[2]).toBe(first);
+  await waitForSent(ws, 3);
+  const retry = JSON.parse(ws.sent[2] as string);
+  expect(retry).toMatchObject({
+    exchangeId: first.exchangeId,
+    replacementId: first.replacementId,
+    token: first.token,
+  });
+  expect(retry.proof).not.toBe(first.proof);
   ws.emitJson(ack({ exchangeId: '2' }));
   expect(connector.ready?.expiresAt).toBe(310_000);
   ws.emitJson(ack({ exchangeId: '1' }));
@@ -1258,10 +1377,10 @@ test('installed-match ACK recovery echoes the current request exchange and prese
 
 test('a digest reserves its exchange before retirement; same-socket reinstall cannot reuse it', async () => {
   const pending = deferred<ArrayBuffer>();
-  spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => pending.promise);
   const connector = create();
   const first = connector.startRenewal(async () => candidate());
   const ws = await admit(connector);
+  spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => pending.promise);
   await clock.tickAsync(240_000);
   expect(ws.sent).toHaveLength(1);
   first.stop();
@@ -1272,7 +1391,7 @@ test('a digest reserves its exchange before retirement; same-socket reinstall ca
   pending.resolve(new ArrayBuffer(32));
   await clock.tickAsync(0);
   expect(ws.sent).toHaveLength(2);
-  ws.emitJson(ack());
+  ws.emitJson(ack({ exchangeId: '1' }));
   expect(connector.ready?.expiresAt).toBe(310_000);
   ws.emitJson(ack({ exchangeId: '2' }));
   expect(connector.ready?.expiresAt).toBe(900_000);
@@ -1283,12 +1402,16 @@ test('clock rollback, expiry and resume cannot reset the connection exchange all
   let acquisitions = 0;
   const { connector, ws, handle } = await firstReplacement(async () =>
     candidate({
-      token: ++acquisitions === 1 ? 'B'.repeat(42) + 'A' : 'C'.repeat(42) + 'A',
+      token:
+        ++acquisitions === 1
+          ? testGrant('candidate-b')
+          : testGrant('candidate-c'),
       expiresAt: acquisitions === 1 ? 252_000 : 900_000,
     }),
   );
   await clock.tickAsync(2_000);
   expect(handle.status.state).toBe('backoff');
+  const retired = JSON.parse(ws.sent[1] as string);
   clock.setSystemTime(200_000);
   handle.resume();
   handle.resume();
@@ -1297,7 +1420,12 @@ test('clock rollback, expiry and resume cannot reset the connection exchange all
   for (let i = 0; i < 100 && ws.sent.length < 3; i++) await Bun.sleep(1);
   const current = JSON.parse(ws.sent.at(-1) as string);
   expect(current.exchangeId).toBe('2');
-  ws.emitJson(ack());
+  ws.emitJson(
+    ack({
+      exchangeId: retired.exchangeId,
+      replacementId: retired.replacementId,
+    }),
+  );
   expect(connector.ready?.expiresAt).toBe(310_000);
   ws.emitJson(
     ack({
@@ -1320,6 +1448,7 @@ test('only a retired connection releases its allocator and no renewal owner is r
   const connected = connector.connect(SessionId('thread-1'));
   const ws = FakeWebSocket.instances.at(-1)!;
   ws.emitOpen();
+  await waitForSent(ws);
   ws.emitJson(ready({ connectionId: 'connection-2' }));
   await connected;
   await clock.tickAsync(0);
@@ -1334,7 +1463,7 @@ test('only a retired connection releases its allocator and no renewal owner is r
   expect(frame.connectionId).toBe('connection-2');
   old.emitJson(ack());
   old.emitJson(rejection('denied'));
-  ws.emitJson(ack());
+  ws.emitJson(ack({ connectionId: 'connection-1', exchangeId: '0' }));
   expect(connector.ready?.expiresAt).toBe(310_000);
   ws.emitJson(
     ack({
@@ -1386,7 +1515,7 @@ test('acquiring clock rollback waits until due without multiplying workers', asy
   expect(ws.sent).toHaveLength(2);
 });
 
-test('pending retry clock rollback preserves due, immutable bytes and actual-send ACK deadline', async () => {
+test('pending retry clock rollback preserves due/correlation and actual-send ACK deadline', async () => {
   const { ws, handle, getSessionToken } = await firstReplacement();
   let rolledBack = false;
   handle.subscribe((status) => {
@@ -1401,8 +1530,16 @@ test('pending retry clock rollback preserves due, immutable bytes and actual-sen
   await clock.tickAsync(499);
   expect(ws.sent).toHaveLength(2);
   await clock.tickAsync(1);
+  await waitForSent(ws, 3);
   expect(ws.sent).toHaveLength(3);
-  expect(ws.sent[2]).toBe(ws.sent[1]);
+  const first = JSON.parse(ws.sent[1] as string);
+  const retry = JSON.parse(ws.sent[2] as string);
+  expect(retry).toMatchObject({
+    exchangeId: first.exchangeId,
+    replacementId: first.replacementId,
+    token: first.token,
+  });
+  expect(retry.proof).not.toBe(first.proof);
   expect(getSessionToken).toHaveBeenCalledTimes(1);
   await clock.tickAsync(4_999);
   expect(handle.status.state).toBe('pending');
@@ -1458,6 +1595,7 @@ test.each([false, true])(
     const next = FakeWebSocket.instances.at(-1)!;
     expect(next).not.toBe(ws);
     next.emitOpen();
+    await waitForSent(next);
     next.emitJson(ready({ connectionId: 'connection-2' }));
     await reconnect;
     expect(connector.ready?.connectionId).toBe('connection-2');
@@ -1467,7 +1605,7 @@ test.each([false, true])(
 
 const incumbentDenial = {
   type: 'runtime.authorization',
-  protocol: 'session-token-v1',
+  protocol: 'session-jwt-v2',
   connectionId: 'connection-1',
   state: 'denied',
   reason: 'denied',
@@ -1525,10 +1663,15 @@ test('active admission observer replacement leaves waiting renewal for the new a
     connector.startRenewal(callback);
     replacement = connector.connect(SessionId('thread-1'));
     next = FakeWebSocket.instances.at(-1)!;
+    next.emitOpen();
+    void waitForSent(next).then(() => {
+      next!.emitJson(ready({ connectionId: 'connection-2' }));
+    });
   });
   const original = connector.connect(SessionId('thread-1'));
   const originalSocket = FakeWebSocket.instances.at(-1)!;
   originalSocket.emitOpen();
+  await waitForSent(originalSocket);
   originalSocket.emitJson(ready());
   await expect(original).rejects.toMatchObject({
     kind: 'cancelled',
@@ -1536,8 +1679,6 @@ test('active admission observer replacement leaves waiting renewal for the new a
   });
   expect(retired.status.state).toBe('stopped');
   expect(callback).not.toHaveBeenCalled();
-  next!.emitOpen();
-  next!.emitJson(ready({ connectionId: 'connection-2' }));
   await replacement;
   await clock.tickAsync(240_000);
   for (let i = 0; i < 100 && next!.sent.length < 2; i++) await Bun.sleep(1);

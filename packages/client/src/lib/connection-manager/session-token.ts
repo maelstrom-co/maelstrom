@@ -14,7 +14,7 @@ export interface SessionTokenRequest {
 export interface SessionTokenResult {
   /** Exact identity supplied in the corresponding request. */
   sessionId: string;
-  /** Canonical unpadded base64url encoding of a 32-byte bearer secret; memory only. */
+  /** Compact signed session JWT retained in memory only. */
   token: string;
   /** Expiry as Unix epoch milliseconds; receipt never extends this deadline. */
   expiresAt: number;
@@ -53,7 +53,9 @@ export function readSessionTokenResult(
     if (
       sessionId !== expectedSessionId ||
       typeof token !== 'string' ||
-      !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(token) ||
+      token.length === 0 ||
+      token.length > 12_288 ||
+      !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token) ||
       typeof expiresAt !== 'number' ||
       !Number.isSafeInteger(expiresAt) ||
       expiresAt <= 0 ||
@@ -64,26 +66,6 @@ export function readSessionTokenResult(
   } catch {
     return null;
   }
-}
-
-/** @internal Prepares text only; transport readiness is a separate admission boundary. */
-export function serializeSessionAuthentication(
-  sessionId: string,
-  result: SessionTokenResult,
-  now: number,
-): string {
-  const snapshot = readSessionTokenResult(result, sessionId, now);
-  if (!snapshot) throw new SessionTokenError('denied');
-  const raw = JSON.stringify({
-    type: 'runtime.authenticate',
-    protocol: 'session-token-v1',
-    sessionId: snapshot.sessionId,
-    token: snapshot.token,
-  });
-  if (new TextEncoder().encode(raw).byteLength > 4_096) {
-    throw new SessionTokenError('denied');
-  }
-  return raw;
 }
 
 const sessionTokenErrorMessages = {
@@ -98,10 +80,7 @@ const sessionTokenErrorMessages = {
 export type SessionTokenErrorCode = keyof typeof sessionTokenErrorMessages;
 
 /** @internal Unknown lifecycle dispatch is not proof that no side effect occurred. */
-export function sanitizeSessionTokenError(
-  error: unknown,
-  operation: SessionTokenRequest['operation'],
-): SessionTokenError {
+export function sanitizeSessionTokenError(error: unknown): SessionTokenError {
   try {
     if (error && typeof error === 'object') {
       const code = (error as { code?: unknown }).code;
@@ -115,9 +94,7 @@ export function sanitizeSessionTokenError(
   } catch {
     // Untrusted getters cannot supply evidence about operation effects.
   }
-  return new SessionTokenError(
-    operation === 'renew' ? 'temporary_failure' : 'outcome_unknown',
-  );
+  return new SessionTokenError('outcome_unknown');
 }
 
 /** Fixed-message callback failure without a raw response, bearer token or cause. */

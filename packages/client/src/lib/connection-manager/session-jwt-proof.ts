@@ -14,6 +14,14 @@ export interface SessionProofPublicJwk {
   y: string;
 }
 
+/** Browser-owned signing key and its exact public P-256 JWK. */
+export interface SessionHolder {
+  /** Non-extractable P-256 private signing key. */
+  readonly privateKey: CryptoKey;
+  /** Matching exact four-field public JWK. */
+  readonly publicJwk: SessionProofPublicJwk;
+}
+
 /** Additional fields bound into a replacement proof. */
 export interface SessionTokenReplacementBinding {
   /** Current admitted connection identifier. */

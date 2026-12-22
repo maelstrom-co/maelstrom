@@ -164,6 +164,7 @@ export {
   sessionProofJwkThumbprint,
 } from './lib/connection-manager/session-jwt-proof.js';
 export type {
+  SessionHolder,
   SessionProofPublicJwk,
   SessionTokenProofOptions,
   SessionTokenReplacementBinding,
