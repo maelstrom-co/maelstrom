@@ -118,7 +118,7 @@ if (import.meta.main) {
   );
   if (result.action === 'refresh') {
     const fixture = await Bun.file(
-      'apps/docs/tools/skills/published-examples/package.json.template',
+      'tools/published-consumer/templates/package.json.template',
     ).json();
     assertFixtureMatchesSelector(
       fixture.dependencies['@maelstrom-co/react'],

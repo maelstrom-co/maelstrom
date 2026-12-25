@@ -10,7 +10,8 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 
-import { skillTasks } from '../../src/lib/skill-onboarding';
+import { skillTasks } from '@maelstrom-co/prompt-library/skill-onboarding';
+
 import { createSkillsBundle } from './bundle';
 import {
   createTrialDirectory,

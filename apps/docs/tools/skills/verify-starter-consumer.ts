@@ -2,7 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-import { runConsumerCommand } from './consumer-command';
+import { runConsumerCommand } from '@maelstrom-co/published-consumer';
+
 import { createPublicDistributions } from './distribution';
 
 const revision = process.argv[2];
