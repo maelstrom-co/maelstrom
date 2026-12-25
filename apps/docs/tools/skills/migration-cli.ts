@@ -37,7 +37,9 @@ import {
 import { migrationReview } from './migration-review';
 
 const workspace = resolve(import.meta.dir, '../../../..');
-const lintConfig = await readFile(join(workspace, '.oxlintrc.json'), 'utf8');
+const lintConfig = standaloneLintConfig(
+  await readFile(join(workspace, '.oxlintrc.json'), 'utf8'),
+);
 const digest = (text: string) =>
   createHash('sha256').update(text).digest('hex');
 const config = `import { defineConfig } from 'vitest/config';
@@ -993,4 +995,18 @@ if (import.meta.main) {
     );
     process.exitCode = 1;
   }
+}
+
+// The consumer installs neither Nx nor the Nx Oxlint plugin, so the copy drops jsPlugins and the top-level @nx/ rules. A JS plugin with another rule prefix, or an @nx/ rule inside overrides, needs handling here too.
+function standaloneLintConfig(text: string): string {
+  const { jsPlugins: _jsPlugins, ...config } = JSON.parse(text) as {
+    jsPlugins?: string[];
+    rules?: Record<string, unknown>;
+  };
+  config.rules = Object.fromEntries(
+    Object.entries(config.rules ?? {}).filter(
+      ([name]) => !name.startsWith('@nx/'),
+    ),
+  );
+  return `${JSON.stringify(config, null, 2)}\n`;
 }

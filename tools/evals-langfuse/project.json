@@ -1,5 +1,6 @@
 {
   "name": "evals-langfuse",
+  "tags": ["type:tool"],
   "projectType": "library",
   "implicitDependencies": ["@maelstrom-co/evals"],
   "targets": {

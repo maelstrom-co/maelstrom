@@ -62,6 +62,9 @@
   },
   "devDependencies": {},
   "nx": {
+    "tags": [
+      "type:package"
+    ],
     "targets": {
       "typecheck": {
         "command": "tsc -p tsconfig.lib.json --noEmit && tsc -p tsconfig.spec.json --noEmit",
