@@ -16,7 +16,7 @@ import {
   ActionName,
   defineVessel,
   InstanceId,
-  MessageId,
+  type MessageId,
   ok,
   VariantName,
   VesselId,
@@ -73,6 +73,7 @@ const entry = vessel(orderVessel, () => null);
 afterEach(() => cleanup());
 
 function makeResponse(
+  requestId: MessageId,
   instances: VesselInstance[],
   executionPlan: Array<{
     instanceId: string;
@@ -82,7 +83,7 @@ function makeResponse(
 ): MaelstromResponse {
   return {
     type: 'maelstrom_response',
-    requestId: MessageId('req-1'),
+    requestId,
     userMessage: '',
     rationale: '',
     executionPlan: executionPlan.map((e) => ({
@@ -122,10 +123,11 @@ describe('useVessel + useActions integration', () => {
 
     let callCount = 0;
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         callCount++;
-        if (callCount === 1) return makeResponse([baseInstance]);
+        if (callCount === 1) return makeResponse(id, [baseInstance]);
         return makeResponse(
+          id,
           [baseInstance],
           [
             {
@@ -186,7 +188,7 @@ describe('useVessel + useActions integration', () => {
     const m = createMaelstrom({ vessels: [entry] });
 
     const connector = createMockConnector({
-      process: async () => makeResponse([baseInstance]),
+      process: async ({ id }) => makeResponse(id, [baseInstance]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -285,8 +287,9 @@ describe('Instance-lived action runner', () => {
       size: { width: 2, height: 2 },
     };
     const connector = createMockConnector({
-      process: async () =>
+      process: async ({ id }) =>
         makeResponse(
+          id,
           [inboxInstance],
           [
             { instanceId: 'inbox-1', action: 'showDetails' },

@@ -8,6 +8,10 @@ import {
   type RunId,
   RunIdSchema,
 } from './agent-ids.ts';
+import {
+  type AgentUiSettlement,
+  AgentUiSettlementSchema,
+} from './agent-ui-settlement.ts';
 import { MaelstromResponseSchema } from './maelstrom-response-schema.ts';
 import { type MessageId, MessageIdSchema } from './message.ts';
 import { type ChartRequest, ChartRequestSchema } from './request.ts';
@@ -20,15 +24,17 @@ import {
 /**
  * Version of the agent wire contract that every {@link AgentInput} and
  * {@link AgentEvent} carries in its `version` field. An integer, not semver.
- * A new optional field on a member keeps the version, because decoders strip
- * keys they do not know. A new union member or enum value is rejected by an
- * older decoder as `invalid_envelope`, so such a change bumps the version.
- * The wire is unstable, so version bumps apply only once it is declared
- * stable. Decoders reject any other version value.
+ * New optional fields keep the version only when ignoring them preserves
+ * semantics. Required evidence, union members, or enum values bump the version.
+ * Version 4 requires terminal evidence for UI-only work and names each acknowledgment.
+ * Version 3 adds client-dispatched Chart requests. Version 2 introduced
+ * whole-batch application status, which version 1 peers could discard.
+ * Decoders reject every other version, including while the browser event applier
+ * is experimental.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
-export const AGENT_WIRE_VERSION = 1 as const;
+export const AGENT_WIRE_VERSION = 4 as const;
 
 /** Where an utterance came from: typed text or transcribed voice. */
 export const AgentInputSourceSchema = z.enum(['text', 'voice']);
@@ -195,21 +201,70 @@ export interface AgentUtteranceInput {
 }
 
 /**
- * The browser's acknowledgement that it applied a UI change. Carries the
- * resulting Chart state and one outcome per Action. `actionOutcomes` is
- * positional: entry i describes Action i of the Execution Plan.
+ * A complete {@link ChartRequest} captured by the client at dispatch. The native
+ * connection accepts it only when no run is pending; it never queues this
+ * snapshot behind other work or replaces it with an acknowledgement's Chart.
+ * The client owns FIFO admission and automatic-update coalescing for this route.
  */
-export const AgentUiAppliedInputSchema = z.object({
-  type: z.literal('ui_applied'),
+export const AgentChartRequestInputSchema = z.object({
+  type: z.literal('chart_request'),
   version: z.literal(AGENT_WIRE_VERSION),
-  changeId: ChangeIdSchema,
-  chart: chartSnapshotSchema(),
-  actionOutcomes: z.array(AgentActionOutcomeSchema),
-  batchStatus: z.enum(['applied', 'failed', 'unknown']).optional(),
+  inputId: MessageIdSchema,
+  request: chartSnapshotSchema(),
 });
 
 /**
- * The browser's acknowledgement that it applied a UI change.
+ * A client-dispatched planning request for the native UI-only route.
+ *
+ * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
+ */
+export interface AgentChartRequestInput {
+  /** Member discriminator. */
+  type: 'chart_request';
+  /** Agent wire version, always {@link AGENT_WIRE_VERSION}. */
+  version: typeof AGENT_WIRE_VERSION;
+  /** Client-assigned id for deduplication and correlation. */
+  inputId: MessageId;
+  /**
+   * Current client-owned state and update reasons, captured after earlier work
+   * settles. Preserves user, resize, and mutation reasons without an utterance.
+   * Native admission clones the request before callbacks and rejects values that
+   * cannot be cloned, without reserving the ID.
+   * A busy refusal leaves this ID unused; a later dispatch must capture state
+   * again. Accepted or uncertain work must not be automatically replayed.
+   */
+  request: ChartRequest;
+}
+
+/**
+ * The browser's whole-batch evidence for a UI change. Success requires the
+ * Layout and every Action to finish. Partial or uncertain effects are unknown.
+ * `actionOutcomes` is positional: entry i describes Action i of the Execution Plan.
+ * Failed status means Layout refusal before any Actions and has no outcomes.
+ */
+export const AgentUiAppliedInputSchema = z
+  .object({
+    type: z.literal('ui_applied'),
+    version: z.literal(AGENT_WIRE_VERSION),
+    acknowledgmentId: MessageIdSchema,
+    changeId: ChangeIdSchema,
+    status: z.enum(['applied', 'failed', 'unknown']),
+    chart: chartSnapshotSchema(),
+    actionOutcomes: z.array(AgentActionOutcomeSchema),
+  })
+  .refine(
+    ({ status, actionOutcomes }) =>
+      status === 'applied'
+        ? actionOutcomes.every((outcome) => outcome.ok)
+        : status !== 'failed' || actionOutcomes.length === 0,
+    {
+      message: 'Action evidence contradicts the whole-batch status.',
+      path: ['actionOutcomes'],
+    },
+  );
+
+/**
+ * The browser's whole-batch evidence for a UI change.
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
@@ -218,23 +273,20 @@ export interface AgentUiAppliedInput {
   type: 'ui_applied';
   /** Agent wire version, always {@link AGENT_WIRE_VERSION}. */
   version: typeof AGENT_WIRE_VERSION;
-  /** Echoes the `changeId` of the applied `ui_change`. */
+  /** Identity of this acknowledgment, echoed by the UI-only terminal. */
+  acknowledgmentId: MessageId;
+  /** Echoes the `changeId` of the observed `ui_change`. */
   changeId: ChangeId;
-  /** Chart state after the change was applied. */
+  /** Applied means the whole batch succeeded; failed means Layout refusal before Actions; unknown means effects are uncertain. */
+  status: 'applied' | 'failed' | 'unknown';
+  /** Observed Chart state after the batch settled, including a refused or partial change. */
   chart: ChartRequest;
   /**
-   * One outcome per Action in the Execution Plan. Positional: entry i
-   * describes Action i of the Execution Plan.
+   * Positional Action evidence. Applied requires every Action to succeed;
+   * failed has no outcomes; unknown may contain an incomplete prefix.
+   * No status permits more outcomes than Actions in the Execution Plan.
    */
   actionOutcomes: AgentActionOutcome[];
-  /**
-   * How the change went as a whole. `failed` means the browser refused the
-   * Layout before any Action ran. `unknown` means it may have applied part
-   * of the change, such as an Action that ran before a later one failed.
-   * Clients that omit it leave the Engine to read `actionOutcomes`, where a
-   * failed Action makes the change `unknown`.
-   */
-  batchStatus?: 'applied' | 'failed' | 'unknown';
 }
 
 /**
@@ -245,6 +297,7 @@ export interface AgentUiAppliedInput {
  */
 export const AgentInputSchema = z.discriminatedUnion('type', [
   AgentUtteranceInputSchema,
+  AgentChartRequestInputSchema,
   AgentUiAppliedInputSchema,
 ]);
 
@@ -253,7 +306,10 @@ export const AgentInputSchema = z.discriminatedUnion('type', [
  *
  * @experimental The agent loop is experimental in 0.3 and may change in any minor release.
  */
-export type AgentInput = AgentUtteranceInput | AgentUiAppliedInput;
+export type AgentInput =
+  | AgentUtteranceInput
+  | AgentChartRequestInput
+  | AgentUiAppliedInput;
 
 /**
  * Immediate feedback for an input, sent before the Engine has decided how to
@@ -411,12 +467,37 @@ export const AgentFinishedEventSchema = z
     error: z.string().optional(),
     code: z.string().optional(),
     screenUnconfirmed: z.literal(true).optional(),
+    uiSettlement: AgentUiSettlementSchema.optional(),
   })
   .refine(
     (e) => e.ok === (e.reason === 'completed' || e.reason === 'waiting'),
     {
       message: 'ok must be true exactly for completed and waiting',
       path: ['ok'],
+    },
+  )
+  .refine(
+    ({ uiSettlement, ok, reason, screenUnconfirmed }) => {
+      if (!ok && screenUnconfirmed) return false;
+      if (uiSettlement === undefined) return true;
+      const { application, goals, continuation } = uiSettlement;
+      if (reason === 'waiting' || reason === 'budget') return false;
+      if (!ok)
+        return (
+          reason !== 'cancelled' || application.status === 'not_dispatched'
+        );
+      return (
+        application.status !== 'failed' &&
+        application.status !== 'unknown' &&
+        !goals.some(({ status }) => status === 'failed') &&
+        (screenUnconfirmed === true
+          ? application.status === 'not_dispatched' && continuation === 'fenced'
+          : continuation === 'safe')
+      );
+    },
+    {
+      message: 'Run ending contradicts the UI settlement.',
+      path: ['uiSettlement'],
     },
   );
 
@@ -457,9 +538,36 @@ export interface AgentFinishedEvent {
    * Present and `true` only on a successful `ui_only` run whose plan changed
    * nothing while the screen was unconfirmed, because an earlier change was
    * never acknowledged. The reply holds, but the screen is not known to match
-   * it. Its absence confirms the screen only on a `ui_only` run.
+   * it. Its absence does not provide a screen snapshot.
    */
   screenUnconfirmed?: true;
+  /** Required for UI-only endings; absent on model-loop runs. */
+  uiSettlement?: AgentUiSettlement;
+}
+
+const agentRefusedEventSchema = z.object({
+  type: z.literal('refused'),
+  version: z.literal(AGENT_WIRE_VERSION),
+  inputId: MessageIdSchema,
+  code: z.string(),
+  error: z.string(),
+  continuation: z.enum(['safe', 'fenced']),
+});
+
+/** Terminal refusal of a Chart input before acceptance. No run or change was made. */
+export interface AgentRefusedEvent {
+  /** Member discriminator. */
+  type: 'refused';
+  /** Agent wire version, always {@link AGENT_WIRE_VERSION}. */
+  version: typeof AGENT_WIRE_VERSION;
+  /** Chart input the Engine refused before starting a run. */
+  inputId: MessageId;
+  /** Human-readable diagnostic. */
+  error: string;
+  /** Diagnostic tag. The `refused` variant establishes pre-dispatch refusal. */
+  code: string;
+  /** Whether the client can submit a fresh Chart request on this connection. */
+  continuation: 'safe' | 'fenced';
 }
 
 /**
@@ -685,6 +793,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   AgentToolCallEventSchema,
   AgentToolResultEventSchema,
   AgentHistoryEventSchema,
+  agentRefusedEventSchema,
 ]);
 
 /**
@@ -702,7 +811,8 @@ export type AgentEvent =
   | AgentStartedEvent
   | AgentToolCallEvent
   | AgentToolResultEvent
-  | AgentHistoryEvent;
+  | AgentHistoryEvent
+  | AgentRefusedEvent;
 
 // The reused schemas infer mutable arrays, so values typed with the read-only
 // `ChartRequest` / `MaelstromResponse` interfaces would not be assignable.
@@ -754,6 +864,16 @@ const _uiAppliedInputFwd: _InferredAgentUiAppliedInput extends AgentUiAppliedInp
   ? true
   : false = true;
 const _uiAppliedInputBwd: AgentUiAppliedInput extends _InferredAgentUiAppliedInput
+  ? true
+  : false = true;
+
+type _InferredAgentChartRequestInput = z.infer<
+  typeof AgentChartRequestInputSchema
+>;
+const _chartRequestInputFwd: _InferredAgentChartRequestInput extends AgentChartRequestInput
+  ? true
+  : false = true;
+const _chartRequestInputBwd: AgentChartRequestInput extends _InferredAgentChartRequestInput
   ? true
   : false = true;
 
@@ -856,6 +976,8 @@ void [
   _utteranceInputBwd,
   _uiAppliedInputFwd,
   _uiAppliedInputBwd,
+  _chartRequestInputFwd,
+  _chartRequestInputBwd,
   _inputFwd,
   _inputBwd,
   _placeholderEventFwd,

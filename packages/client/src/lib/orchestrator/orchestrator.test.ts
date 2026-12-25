@@ -49,11 +49,13 @@ import {
 } from '../../../test-utils/mocks.js';
 import type { ActionResult } from '../command-processor/action-result.js';
 import type { BatchExecutionResult } from '../command-processor/action-runner.types.js';
-import type {
-  AcknowledgedAssistantConnector,
-  EngineConnector,
-  PushConnector,
+import {
+  type AcknowledgedAssistantConnector,
+  ConnectorError,
+  type EngineConnector,
+  type PushConnector,
 } from '../connection-manager/connector.types.js';
+import { HttpConnector } from '../connection-manager/connectors/http-connector.js';
 import type { Unsubscribe, VesselInstance } from '../types.js';
 import { ConnectorSupersededError } from './connector-superseded-error.js';
 import type { Orchestrator } from './orchestrator.js';
@@ -63,6 +65,13 @@ import { RequestInFlightError } from './request-in-flight-error.js';
 // ============================================================================
 // Test helpers
 // ============================================================================
+
+function echoReply(
+  id: MessageId,
+  response: MaelstromResponse,
+): MaelstromResponse {
+  return Object.assign(response, { requestId: id });
+}
 
 it('reattached diagnostics never discard work that completed without observers', async () => {
   let response = Promise.withResolvers<MaelstromResponse>();
@@ -423,7 +432,9 @@ describe('Orchestrator', () => {
         'show',
       );
       const connector = createMockConnector({
-        process: mock(() => Promise.resolve(mockResponse)),
+        process: mock(async ({ id }: ChartRequestMessage) =>
+          echoReply(id, mockResponse),
+        ),
       });
       const { orchestrator } = createTestOrchestrator(connector);
 
@@ -556,9 +567,9 @@ describe('Orchestrator', () => {
       let processResolve!: (v: MaelstromResponse) => void;
       const connector = createMockConnector({
         process: mock(
-          () =>
+          ({ id }: ChartRequestMessage) =>
             new Promise<MaelstromResponse>((resolve) => {
-              processResolve = resolve;
+              processResolve = (response) => resolve(echoReply(id, response));
             }),
         ),
       });
@@ -605,9 +616,9 @@ describe('Orchestrator', () => {
       let processResolve!: (v: MaelstromResponse) => void;
       const connector = createMockConnector({
         process: mock(
-          () =>
+          ({ id }: ChartRequestMessage) =>
             new Promise<MaelstromResponse>((resolve) => {
-              processResolve = resolve;
+              processResolve = (response) => resolve(echoReply(id, response));
             }),
         ),
       });
@@ -639,9 +650,9 @@ describe('Orchestrator', () => {
       // the user hears a board change that never happened.
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);
@@ -665,9 +676,9 @@ describe('Orchestrator', () => {
       // gone for good — never dispatched, never returned to the coordinator.
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);
@@ -719,9 +730,9 @@ describe('Orchestrator', () => {
       // by a connector swap — never resolved, never rejected.
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);
@@ -839,7 +850,9 @@ describe('Orchestrator', () => {
         'show',
       );
       const connector = createMockConnector({
-        process: mock(() => Promise.resolve(mockResponse)),
+        process: mock(async ({ id }: ChartRequestMessage) =>
+          echoReply(id, mockResponse),
+        ),
       });
       const { orchestrator } = createTestOrchestrator(connector);
 
@@ -864,7 +877,9 @@ describe('Orchestrator', () => {
         'show',
       );
       const connector = createMockConnector({
-        process: mock(() => Promise.resolve(mockResponse)),
+        process: mock(async ({ id }: ChartRequestMessage) =>
+          echoReply(id, mockResponse),
+        ),
       });
       const { orchestrator } = createTestOrchestrator(connector);
 
@@ -890,9 +905,9 @@ describe('Orchestrator', () => {
       // dispatched, never returned to the coordinator.
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);
@@ -935,9 +950,9 @@ describe('Orchestrator', () => {
       // fires from the debounce timer rather than a caller's flushUpdates().
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);
@@ -984,9 +999,9 @@ describe('Orchestrator', () => {
       // the requeue test above).
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);
@@ -1034,9 +1049,9 @@ describe('Orchestrator', () => {
     it("settles a queued flush promise instead of hanging it when the timer-triggered flush's own in-flight request is fenced by a connector swap", async () => {
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);
@@ -1651,9 +1666,9 @@ describe('Orchestrator', () => {
     it('discards a response that resolves after dispose instead of throwing', async () => {
       let releaseResponse!: (response: MaelstromResponse) => void;
       const connector = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(connector);
@@ -1693,9 +1708,9 @@ describe('Orchestrator', () => {
       let processResolve!: (v: MaelstromResponse) => void;
       const connector = createMockConnector({
         process: mock(
-          () =>
+          ({ id }: ChartRequestMessage) =>
             new Promise<MaelstromResponse>((resolve) => {
-              processResolve = resolve;
+              processResolve = (response) => resolve(echoReply(id, response));
             }),
         ),
       });
@@ -1773,9 +1788,9 @@ describe('Orchestrator', () => {
 
       const connector = createMockConnector({
         process: mock(
-          () =>
+          ({ id }: ChartRequestMessage) =>
             new Promise<MaelstromResponse>((resolve) => {
-              processResolve = resolve;
+              processResolve = (response) => resolve(echoReply(id, response));
             }),
         ),
       });
@@ -1841,9 +1856,9 @@ describe('Orchestrator', () => {
 
       const connector = createMockConnector({
         process: mock(
-          () =>
+          ({ id }: ChartRequestMessage) =>
             new Promise<MaelstromResponse>((resolve) => {
-              processResolve = resolve;
+              processResolve = (response) => resolve(echoReply(id, response));
             }),
         ),
       });
@@ -1878,6 +1893,77 @@ describe('Orchestrator', () => {
   // --------------------------------------------------------------------------
 
   describe('timer-flush failure handling (MAE-159)', () => {
+    it.each(['ordinary', 'cyclic', 'accessor'] as const)(
+      'preserves HTTP transport classification for a coalesced flush (%s cause)',
+      async (cause) => {
+        const network = new TypeError('Network unavailable');
+        const readCause = mock(() => {
+          throw new Error('Cause unavailable');
+        });
+        if (cause === 'cyclic') network.cause = network;
+        if (cause === 'accessor')
+          Object.defineProperty(network, 'cause', { get: readCause });
+        const entered = Promise.withResolvers<void>();
+        const response = Promise.withResolvers<Response>();
+        const process = mock((id: MessageId) =>
+          Promise.resolve(Response.json(createMockEmptyResponse(id))),
+        ).mockImplementationOnce(() => {
+          entered.resolve();
+          return response.promise;
+        });
+        const fetch = spyOn(globalThis, 'fetch').mockImplementation(
+          Object.assign(
+            (url: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) =>
+              String(url).endsWith('/process')
+                ? process(MessageId(JSON.parse(String(init?.body)).id))
+                : Promise.resolve(Response.json([])),
+            { preconnect: globalThis.fetch.preconnect },
+          ),
+        );
+        const { orchestrator } = createTestOrchestrator(
+          new HttpConnector({ baseUrl: 'http://fixture.invalid' }),
+        );
+        try {
+          await orchestrator.connect();
+          orchestrator.chartManager.setDimensions({ columns: 10, rows: 6 });
+          const active = orchestrator
+            .flushUpdates()
+            .catch((error: unknown) => error);
+          await entered.promise;
+          orchestrator.chartManager.setDimensions({ columns: 11, rows: 6 });
+          const coalesced = orchestrator
+            .flushUpdates()
+            .catch((error: unknown) => error);
+          const observe = mock();
+          void coalesced.then(observe);
+          expect(process).toHaveBeenCalledTimes(1);
+          response.reject(network);
+
+          const failure = await active;
+          await flushMicrotasks();
+          expect(observe).toHaveBeenCalledTimes(1);
+          const waitingFailure = await coalesced;
+          expect(readCause).not.toHaveBeenCalled();
+          if (!(failure instanceof ConnectorError))
+            throw new Error('Expected transport error');
+          expect(failure.kind).toBe('transport');
+          expect(failure.cause).toBe(network);
+          if (cause === 'accessor') {
+            expect(waitingFailure).toBeInstanceOf(ConnectorError);
+            expect(waitingFailure).toMatchObject({
+              kind: 'transport',
+              message: failure.message,
+            });
+            expect(waitingFailure).not.toBe(failure);
+            expect(waitingFailure).not.toHaveProperty('cause');
+          } else expect(waitingFailure).toBe(failure);
+        } finally {
+          await orchestrator.dispose();
+          fetch.mockRestore();
+        }
+      },
+    );
+
     it('rejects queued flush promises when timer-flush send rejects, without duplicate logging', async () => {
       // Hold the connector's process() promise open so we can:
       //   1. Drive the debounce timer to fire the 'updates_flushed' event
@@ -1958,7 +2044,9 @@ describe('Orchestrator', () => {
       void rejectSend; // keep unused-var quiet — only resolveSend is used here
 
       const connector = createMockConnector({
-        process: mock(() => sendPromise),
+        process: mock(async ({ id }: ChartRequestMessage) =>
+          echoReply(id, await sendPromise),
+        ),
       });
       const { orchestrator } = createTestOrchestrator(connector);
 
@@ -2640,7 +2728,9 @@ describe('Orchestrator', () => {
         },
       };
       const connector = createMockConnector({
-        process: mock(() => Promise.resolve(mockResponse)),
+        process: mock(async ({ id }: ChartRequestMessage) =>
+          echoReply(id, mockResponse),
+        ),
       });
       const { orchestrator } = createTestOrchestrator(connector);
       orchestrator.vesselManager.registerVessel(stateMachineVessel);
@@ -2719,9 +2809,9 @@ describe('Orchestrator', () => {
       );
       const connector = createMockConnector({
         process: mock(
-          () =>
+          ({ id }: ChartRequestMessage) =>
             new Promise<MaelstromResponse>((resolve) => {
-              resolveFirst = resolve;
+              resolveFirst = (response) => resolve(echoReply(id, response));
             }),
         ),
       });
@@ -3156,9 +3246,9 @@ describe('Orchestrator', () => {
     it('discards a response from a connector that has since been swapped', async () => {
       let releaseResponse!: (response: MaelstromResponse) => void;
       const first = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise<MaelstromResponse>((resolve) => {
-            releaseResponse = resolve;
+            releaseResponse = (response) => resolve(echoReply(id, response));
           }),
       });
       const { orchestrator } = createTestOrchestrator(first);

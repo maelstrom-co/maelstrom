@@ -16,7 +16,7 @@ import {
   reduceConversationLost,
   type SettledAgentRun,
 } from './agent-run-state.js';
-import type { AgentConversationEvents } from './conversation-event.types.js';
+import type { TrackedAgentConversationEvents } from './conversation-event.types.js';
 import { GuardedStore } from './guarded-store.js';
 
 /**
@@ -42,7 +42,7 @@ export class AgentRunTracker {
    * tracker method and never costs another subscriber its notification.
    */
   constructor(
-    events: EventSubscriber<AgentConversationEvents>,
+    events: EventSubscriber<TrackedAgentConversationEvents>,
     logger: Pick<Logger, 'error'>,
   ) {
     this.#logger = logger;
@@ -152,16 +152,18 @@ function prune(
 
 // The Record type makes a new client agent event fail to compile until the
 // tracker subscribes to it.
-const AGENT_EVENT_PRESENCE: Record<keyof AgentConversationEvents, true> = {
-  accepted: true,
-  ui_change: true,
-  placeholder: true,
-  message: true,
-  finished: true,
-  error: true,
-  conversation_lost: true,
-};
+const AGENT_EVENT_PRESENCE: Record<keyof TrackedAgentConversationEvents, true> =
+  {
+    accepted: true,
+    ui_change: true,
+    placeholder: true,
+    message: true,
+    finished: true,
+    terminal_unconfirmed: true,
+    error: true,
+    conversation_lost: true,
+  };
 
 const AGENT_EVENT_TYPES = Object.keys(
   AGENT_EVENT_PRESENCE,
-) as (keyof AgentConversationEvents)[];
+) as (keyof TrackedAgentConversationEvents)[];

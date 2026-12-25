@@ -132,3 +132,62 @@ test('separate runs and injections throttle independently', () => {
     { at: 150, key: 'r2', text: 'two' },
   ]);
 });
+
+test.each(['schedule', 'cancel'] as const)(
+  'a stale callback from a failed %s cannot publish or clear its replacement',
+  (failure) => {
+    const callbacks: (() => void)[] = [];
+    const sent: HistoryEntryKey[] = [];
+    let cancellations = 0;
+    const throttle = createHistoryThrottle({
+      intervalMs: 100,
+      send: (key) => sent.push(key),
+      scheduleTimeout(callback) {
+        callbacks.push(callback);
+        if (callbacks.length === 1 && failure === 'schedule')
+          throw new Error('Schedule failed.');
+        return () => {
+          cancellations++;
+          throw new Error('Cancel failed.');
+        };
+      },
+    });
+    const key = run('r1');
+    throttle.change(key, 'reply_text');
+    if (failure === 'cancel') throttle.change(key, 'ui_settled');
+    expect(sent).toEqual([key]);
+    throttle.change(key, 'reply_text');
+    callbacks[0]();
+    throttle.change(key, 'reply_text');
+    expect(callbacks).toHaveLength(2);
+    expect(sent).toEqual([key]);
+    callbacks[1]();
+    expect(sent).toEqual([key, key]);
+    throttle.close();
+    expect(cancellations).toBe(failure === 'cancel' ? 1 : 0);
+  },
+);
+
+test('close invalidates every reply window before calling any throwing canceler', () => {
+  const callbacks: (() => void)[] = [];
+  const sent: HistoryEntryKey[] = [];
+  let cancellations = 0;
+  const throttle = createHistoryThrottle({
+    intervalMs: 100,
+    send: (key) => sent.push(key),
+    scheduleTimeout(callback) {
+      callbacks.push(callback);
+      return () => {
+        cancellations++;
+        callbacks.forEach((fire) => fire());
+        throw new Error('Cancel failed.');
+      };
+    },
+  });
+  throttle.change(run('r1'), 'reply_text');
+  throttle.change(run('r2'), 'reply_text');
+  expect(() => throttle.close()).not.toThrow();
+  throttle.close();
+  expect(cancellations).toBe(2);
+  expect(sent).toEqual([]);
+});
