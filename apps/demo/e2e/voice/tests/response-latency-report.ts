@@ -1,4 +1,4 @@
-import { readCiMetric } from '../ci-metrics.ts';
+import { readCiMetric } from '../../../../../scripts/voice-benchmark-protocol/ci-metrics.ts';
 import type { AudioTimelineMeasurement } from './shared-audio-timeline.ts';
 
 /** Bounded diagnostic codes, never capture payloads or provider error text. */
