@@ -51,6 +51,12 @@ async function copyAuditCli(workspace: string): Promise<void> {
       discoverySource,
     ),
   ]);
+  // The copied CLI resolves @maelstrom-co/scripts from this tool's own
+  // dependencies, which the root manifest does not declare.
+  await symlink(
+    join(import.meta.dir, 'node_modules'),
+    join(workspace, 'tools/public-api-docs/node_modules'),
+  );
 }
 
 async function emitDeclaration(
@@ -65,6 +71,7 @@ async function emitDeclaration(
         declaration: true,
         emitDeclarationOnly: true,
         outDir: 'dist',
+        rootDir: 'src',
         strict: true,
       },
       include: ['src/**/*.ts'],
@@ -113,6 +120,7 @@ function runTool(path: string, arguments_: string[]) {
     [process.execPath, join(import.meta.dir, path), ...arguments_],
     {
       cwd: join(import.meta.dir, '../..'),
+      env: uncoloredEnvironment(),
       stderr: 'pipe',
       stdout: 'pipe',
     },
@@ -147,7 +155,12 @@ async function runTypedocAudit(generated: 'missing' | 'empty' | 'valid') {
       join(workspace, 'tools/public-api-docs/audit.ts'),
       '--typedoc',
     ],
-    { cwd: workspace, stderr: 'pipe', stdout: 'pipe' },
+    {
+      cwd: workspace,
+      env: uncoloredEnvironment(),
+      stderr: 'pipe',
+      stdout: 'pipe',
+    },
   );
 }
 
@@ -173,8 +186,19 @@ function runDeclarationAudit(workspace: string, arguments_: string[] = []) {
       '--declarations',
       ...arguments_,
     ],
-    { cwd: workspace, stderr: 'pipe', stdout: 'pipe' },
+    {
+      cwd: workspace,
+      env: uncoloredEnvironment(),
+      stderr: 'pipe',
+      stdout: 'pipe',
+    },
   );
+}
+
+// Bun colors console.error output when a runner such as Nx sets FORCE_COLOR,
+// which would break exact stderr assertions.
+function uncoloredEnvironment(): Record<string, string | undefined> {
+  return { ...process.env, FORCE_COLOR: '0' };
 }
 
 async function writePublishableFixture(workspace: string): Promise<void> {
@@ -1133,6 +1157,7 @@ test('stripInternal comparison supports source imports with TypeScript extension
         moduleResolution: 'Bundler',
         outDir: 'dist',
         rewriteRelativeImportExtensions: true,
+        rootDir: 'src',
       },
       include: ['src/**/*.ts'],
     }),
@@ -1201,15 +1226,9 @@ test('declaration audit reports missing build output before packing', async () =
     join(workspace, 'node_modules'),
   );
 
-  const result = Bun.spawnSync(
-    [
-      process.execPath,
-      join(workspace, 'tools/public-api-docs/audit.ts'),
-      '--declarations',
-      '--packages=@fixture/unbuilt',
-    ],
-    { cwd: workspace, stderr: 'pipe', stdout: 'pipe' },
-  );
+  const result = runDeclarationAudit(workspace, [
+    '--packages=@fixture/unbuilt',
+  ]);
 
   expect(result.exitCode).toBe(1);
   expect(JSON.parse(result.stdout.toString()).errors).toEqual([
