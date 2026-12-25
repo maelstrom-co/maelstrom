@@ -30,6 +30,77 @@ describe('recoveryMemorySubscriber', () => {
     ]);
   });
 
+  it('invalidates an oversized history correction without retaining it or removing unrelated fragments', () => {
+    const memory = new RealtimeSessionMemory(sessionId);
+    const handle = recoveryMemorySubscriber(memory, 4);
+    handle(
+      fragmentEvent(
+        { ...userFragment, id: 'revised', text: 'yes' },
+        'connection-1',
+      ),
+    );
+    handle(
+      fragmentEvent(
+        { ...userFragment, id: 'other', text: 'okay' },
+        'connection-1',
+      ),
+    );
+    handle(
+      fragmentEvent(
+        { ...userFragment, id: 'revised', text: 'yes' },
+        'connection-2',
+      ),
+    );
+
+    handle(
+      fragmentEvent(
+        {
+          ...userFragment,
+          id: 'revised',
+          text: 'partial',
+          source: 'history',
+          delivery: 'uncertain',
+        },
+        'connection-1',
+      ),
+    );
+
+    expect(memory.getSnapshot().fragments).toEqual([
+      {
+        connectionId: 'connection-1',
+        id: 'other',
+        role: 'user',
+        startMs: 0,
+        endMs: 100,
+        text: 'okay',
+        truncated: false,
+      },
+      {
+        connectionId: 'connection-2',
+        id: 'revised',
+        role: 'user',
+        startMs: 0,
+        endMs: 100,
+        text: 'yes',
+        truncated: false,
+      },
+    ]);
+  });
+
+  it('does not re-record canonical history as live recovery speech', () => {
+    const memory = new RealtimeSessionMemory(sessionId);
+    const handle = recoveryMemorySubscriber(memory);
+
+    handle(
+      fragmentEvent(
+        { ...userFragment, id: 'history-1', source: 'history' },
+        'connection-1',
+      ),
+    );
+
+    expect(memory.getSnapshot().fragments).toEqual([]);
+  });
+
   it('applies the owning session text limit to fragments', () => {
     const memory = new RealtimeSessionMemory(sessionId);
     const handle = recoveryMemorySubscriber(memory, 4);

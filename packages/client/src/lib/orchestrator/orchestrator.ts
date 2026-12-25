@@ -19,6 +19,7 @@ import {
   readCapabilitySnapshot,
   type SessionHistoryEntry,
   type SessionId,
+  type SessionRecoverySnapshot,
   type TilingLayout,
   TilingLayoutSchema,
   tilingLeafInstanceId,
@@ -58,6 +59,7 @@ import {
   type SettledAgentChange,
 } from './agent-conversation.js';
 import { AgentHistoryTracker } from './agent-history-tracker.js';
+import { AgentMessageQueue } from './agent-message-queue.js';
 import { AgentRunTracker } from './agent-run-tracker.js';
 import { buildChartRequest } from './build-chart-request.js';
 import { ConnectorSupersededError } from './connector-superseded-error.js';
@@ -165,6 +167,7 @@ export class Orchestrator {
   readonly #chartManager: ChartManager;
   readonly #requestCoordinator: RequestCoordinator;
   readonly #agentConversation: AgentConversation;
+  readonly #agentQueue: AgentMessageQueue;
   readonly #agentRuns: AgentRunTracker;
   readonly #agentHistory: AgentHistoryTracker;
   readonly #agent: OrchestratorAgent;
@@ -351,7 +354,18 @@ export class Orchestrator {
       this.#commandProcessor.setLayout(initialLayout);
     }
 
+    this.#agentQueue = new AgentMessageQueue(
+      options.intentQueue ?? {},
+      () =>
+        !this.#isDisposed &&
+        !this.#pendingDisconnects &&
+        this.#connectionManager.store.state.connectionStatus === 'connected',
+      (id, text, opts, onSending) =>
+        this.#sendMessage(id, text, opts, onSending),
+    );
     this.#agentConversation = new AgentConversation({
+      observeChange: (phase, event, result) =>
+        this.#agentQueue.observe(phase, event, result),
       currentConnector: () => this.#connector,
       buildChart: () => this.#buildChart([]),
       dispatchChange: (response) => this.#dispatchAgentChange(response),
@@ -370,7 +384,14 @@ export class Orchestrator {
       () => this.#connector.getHistory(this.#config.sessionId),
       this.#logger,
     );
+    this.#agentConversation.events.on('accepted', (event) =>
+      this.#agentQueue.accepted(event),
+    );
+    this.#agentConversation.events.on('conversation_lost', () =>
+      this.#agentQueue.reset(),
+    );
     this.#agent = Object.freeze({
+      enqueueMessage: this.#agentQueue.enqueue.bind(this.#agentQueue),
       events: this.#agentConversation.events,
       runs: this.#agentRuns.store,
       history: this.#agentHistory.store,
@@ -721,7 +742,15 @@ export class Orchestrator {
     text: string,
     options?: SendMessageOptions,
   ): AgentMessageSubmission {
-    const inputId = MessageId();
+    return this.#sendMessage(MessageId(), text, options);
+  }
+
+  #sendMessage(
+    inputId: MessageId,
+    text: string,
+    options?: SendMessageOptions,
+    onSending?: () => void,
+  ): AgentMessageSubmission {
     const result = this.#agentRuns.track(inputId);
     const notSubmitted = (message: string): AgentMessageSubmission => {
       this.#agentRuns.notSubmitted(inputId, { message });
@@ -735,9 +764,10 @@ export class Orchestrator {
       return notSubmitted('Orchestrator is not connected');
     }
     void this.#agentConversation
-      .sendMessage(inputId, text, options, () =>
-        this.#agentRuns.sending(inputId),
-      )
+      .sendMessage(inputId, text, options, () => {
+        this.#agentRuns.sending(inputId);
+        onSending?.();
+      })
       .then((outcome) => {
         if (outcome.status === 'not_sent')
           this.#agentRuns.notSubmitted(inputId, {
@@ -1152,6 +1182,20 @@ export class Orchestrator {
     return this.#connector.addAssistantMessageAcknowledged(args);
   }
 
+  /** Reads completed history and permanent unknown outcomes separately, with no execution replay. */
+  async getRecoverySnapshot(
+    sessionId: SessionId,
+  ): Promise<SessionRecoverySnapshot> {
+    if (this.#isDisposed) throw new Error('Orchestrator is disposed');
+    const connector = this.#connector;
+    if (!connector.getRecoverySnapshot)
+      throw new Error('Recovery snapshot unavailable');
+    const snapshot = await connector.getRecoverySnapshot(sessionId);
+    if (this.#isDisposed || connector !== this.#connector)
+      throw new Error('Recovery snapshot unavailable');
+    return snapshot;
+  }
+
   /**
    * Fetch the engine-recorded history for the given session.
    *
@@ -1209,20 +1253,50 @@ export class Orchestrator {
     }
     if (Object.is(next, this.#connector)) return;
 
-    this.#unsubPush?.();
-    this.#unsubPush = null;
-
     this.#connector = next;
-    this.#connectorEpoch += 1;
-    this.#intentScheduler.retire('connector_replaced');
-    this.#requestCoordinator.resolveFlushPromises(null);
-    this.#connectionManager.setConnector(next);
+    const epoch = ++this.#connectorEpoch;
     this.#requestCoordinator.setConnector(next);
-
+    const current = () => !this.#isDisposed && this.#connectorEpoch === epoch;
+    const release = this.#unsubPush;
+    this.#unsubPush = null;
+    release?.();
+    if (!current()) return;
+    this.#intentScheduler.retire('connector_replaced');
+    if (!current()) return;
+    this.#requestCoordinator.resolveFlushPromises(null);
+    if (!current()) return;
+    this.#connectionManager.setConnector(next);
+    if (!current()) return;
     this.#attachPushSubscription();
+    if (!current()) return;
+    this.#agentQueue.reset();
     this.#agentConversation.replaceConnector();
+    if (!current()) return;
     this.#agentHistory.reset();
+    if (!current()) return;
     this.#refreshDiagnosticConnector();
+  }
+
+  /**
+   * Captures conditional retirement for a matching installation. Later replacement
+   * leaves the current runtime intact; restoring the captured connector retires it.
+   * @throws If the connector does not match at capture time.
+   * @internal
+   */
+  captureSessionRetirement(connector: EngineConnector): () => void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    return () => {
+      if (connector === this.#connector) this.retireSession(connector);
+    };
+  }
+
+  /** Permanently fences work and output for the exact installation before remote close dispatch. */
+  retireSession(connector: EngineConnector): void {
+    if (connector !== this.#connector)
+      throw new Error('Session installation mismatch');
+    void this.dispose().catch(() => {});
+    this.#commandProcessor.dispose();
   }
 
   // ==========================================================================
@@ -1262,6 +1336,7 @@ export class Orchestrator {
     this.#unsubscribers = [];
     this.#unsubPush?.();
     this.#unsubPush = null;
+    this.#agentQueue.reset();
     this.#agentConversation.dispose();
     this.#agentHistory.dispose();
 
@@ -1302,7 +1377,10 @@ export class Orchestrator {
         connectionStatus = status;
         this.#intentScheduler.setConnected(status === 'connected');
         if (status === 'connected') this.#agentHistory.connected();
-        else this.#agentHistory.disconnected();
+        else {
+          this.#agentQueue.reset();
+          this.#agentHistory.disconnected();
+        }
       },
     );
     this.#unsubscribers.push(() => connectionSubscription.unsubscribe());
@@ -1352,7 +1430,8 @@ export class Orchestrator {
   #attachPushSubscription(): void {
     if (!('onPushMessage' in this.#connector)) return;
     const isFenced = this.#captureFence('Push message');
-    this.#unsubPush = (this.#connector as PushConnector).onPushMessage(
+    const epoch = this.#connectorEpoch;
+    const release = (this.#connector as PushConnector).onPushMessage(
       (response: MaelstromResponse) => {
         // Logged before the fence, not after: the discarded case drops an
         // entire engine-authored layout, so it must be at least as visible as
@@ -1372,6 +1451,9 @@ export class Orchestrator {
         this.#dispatchResponse(response, requestId);
       },
     );
+    if (!this.#isDisposed && this.#connectorEpoch === epoch)
+      this.#unsubPush = release;
+    else release();
   }
 
   // A response can outlive the state it was meant to update: the transport has

@@ -4,8 +4,9 @@ import type { EngineConnector } from '../connection-manager/connector.types.js';
 import { createTestConnector } from './test-connector.js';
 
 describe('createTestConnector defaults', () => {
-  test('provides every EngineConnector member', async () => {
-    const full: Required<EngineConnector> = createTestConnector();
+  test('provides required EngineConnector members without fabricating Cloud recovery', async () => {
+    const full: EngineConnector = createTestConnector();
+    expect(full.getRecoverySnapshot).toBeUndefined();
 
     expect(full.capabilities).toEqual({
       voice: false,
