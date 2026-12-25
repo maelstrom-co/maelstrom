@@ -4,8 +4,9 @@ import {
   type TargetDisambiguationResponse,
   type TargetDisambiguationState,
   targetDisambiguationDataSchema,
-} from '../../packages/evals/src/adapters/legacy-target-disambiguation.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-target-disambiguation';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import {
   legacyTargetDisambiguation,

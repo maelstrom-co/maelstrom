@@ -7,9 +7,9 @@ import {
   assistantTextExpectationsSchema,
   assistantTextInputsSchema,
   assistantTextObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-assistant-text.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/legacy-assistant-text';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 function normalizeText(value: string): string {
   return value.trim().split(/\s+/).join(' ');

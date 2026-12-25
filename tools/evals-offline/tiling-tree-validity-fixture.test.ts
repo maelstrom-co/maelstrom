@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 
-import { strictTilingLayoutFailures } from '../../packages/evals/src/adapters/legacy-tiling-add-vessel.js';
+import { strictTilingLayoutFailures } from '@maelstrom-co/evals/adapters/legacy-tiling-add-vessel';
 import {
   strictBinaryTilingLayoutFailures,
   type TilingTreeResponse,
   type TilingTreeState,
   tilingTreeDataSchema,
   tilingTreeExpectationsSchema,
-} from '../../packages/evals/src/adapters/legacy-tiling-tree-validity.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-tiling-tree-validity';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 import {

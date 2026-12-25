@@ -9,12 +9,12 @@ import {
   gridNoOverlapInputsSchema,
   gridNoOverlapLayoutFailures,
   gridNoOverlapObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-grid-no-overlap.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-grid-no-overlap';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** Complete synthetic grid evidence, not client layout application or rendering. */
 export type GridNoOverlapTurn = SessionTurn<

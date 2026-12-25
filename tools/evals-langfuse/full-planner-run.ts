@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 
-import type { EvaluationPublicationMetadata } from '../../packages/evals/src/core/publication.js';
-import type { EvaluationResult } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { recordJudgeResult } from '../../packages/evals/src/core/runtime/judge-result.ts';
+import type { EvaluationPublicationMetadata } from '@maelstrom-co/evals/core/publication';
+import type { EvaluationResult } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { recordJudgeResult } from '@maelstrom-co/evals/core/runtime/judge-result';
 import {
   unavailableOperationalTelemetry,
   validateOperationalTelemetry,
-} from '../../packages/evals/src/core/runtime/operational-telemetry.ts';
+} from '@maelstrom-co/evals/core/runtime/operational-telemetry';
 
 /** One conservatively mapped native planner sample, with non-score facts kept separate. */
 export interface ImportedPlannerSample {

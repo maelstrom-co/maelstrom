@@ -3,12 +3,13 @@ import { expect, test } from 'bun:test';
 import {
   judgeFromGrader,
   judgeNotRun,
-} from '../../packages/evals/src/core/judge-result.ts';
+} from '@maelstrom-co/evals/core/judge-result';
 import {
   createEvaluationPublisher,
   prepareEvaluationPublication,
-} from '../../packages/evals/src/core/publication.ts';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/core/publication';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { importFullPlannerRun } from './full-planner-run.ts';
 import { mapLangfuseV3Publication } from './mapping.ts';
 

@@ -5,8 +5,9 @@ import {
   multivesselAddExpectationsSchema,
   multivesselAddInputsSchema,
   multivesselAddResponseSchema,
-} from '../../packages/evals/src/adapters/legacy-multivessel-add-instance.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-multivessel-add-instance';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import { legacyMultivesselAddInstance } from './multivessel-add-instance-fixture.js';
 

@@ -3,9 +3,10 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import {
   createEvaluationPublisher,
   prepareEvaluationPublication,
-} from '../../packages/evals/src/core/publication.js';
-import type { ReplaySource } from '../../packages/evals/src/core/replay.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/core/publication';
+import type { ReplaySource } from '@maelstrom-co/evals/core/replay';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 import { clientFixture } from './client-fixture.js';

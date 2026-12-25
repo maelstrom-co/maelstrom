@@ -8,6 +8,7 @@
         "@astrojs/compiler-rs": "0.5.2",
         "@babel/core": "^7.14.5",
         "@babel/preset-react": "^7.14.5",
+        "@maelstrom-co/scripts": "workspace:*",
         "@microsoft/api-extractor": "^7.59.0",
         "@nx/devkit": "24.0.2",
         "@nx/js": "24.0.2",
@@ -242,6 +243,7 @@
         "@cloudflare/workers-types": "catalog:",
         "@effect/platform-bun": "catalog:",
         "@effect/platform-node": "catalog:",
+        "@maelstrom-co/scripts": "workspace:*",
         "@playwright/test": "^1.61.1",
         "@tailwindcss/vite": "catalog:",
         "@types/react": "catalog:",
@@ -607,7 +609,19 @@
       "version": "0.0.0",
       "dependencies": {
         "@langfuse/client": "catalog:",
+        "@maelstrom-co/evals": "workspace:*",
         "@opentelemetry/api": "catalog:",
+      },
+    },
+    "tools/evals-offline": {
+      "name": "@maelstrom-co/evals-offline",
+      "version": "0.0.0",
+      "dependencies": {
+        "@maelstrom-co/client": "workspace:*",
+        "@maelstrom-co/engine": "workspace:*",
+        "@maelstrom-co/evals": "workspace:*",
+        "@maelstrom-co/planner-jev": "workspace:*",
+        "@maelstrom-co/protocol": "workspace:*",
       },
     },
     "tools/prompt-library": {
@@ -1377,6 +1391,8 @@
 
     "@maelstrom-co/evals-langfuse": ["@maelstrom-co/evals-langfuse@workspace:tools/evals-langfuse"],
 
+    "@maelstrom-co/evals-offline": ["@maelstrom-co/evals-offline@workspace:tools/evals-offline"],
+
     "@maelstrom-co/planner-jev": ["@maelstrom-co/planner-jev@workspace:packages/planner-jev"],
 
     "@maelstrom-co/planner-llm": ["@maelstrom-co/planner-llm@workspace:packages/planner-llm"],
@@ -1418,6 +1434,7 @@
     "@maelstrom-co/realtime-vad": ["@maelstrom-co/realtime-vad@workspace:packages/realtime-vad"],
 
     "@maelstrom-co/scripts": ["@maelstrom-co/scripts@workspace:scripts"],
+
     "@maelstrom-co/speech-elevenlabs": ["@maelstrom-co/speech-elevenlabs@workspace:packages/speech-elevenlabs"],
 
     "@maelstrom-co/telemetry": ["@maelstrom-co/telemetry@workspace:packages/telemetry"],

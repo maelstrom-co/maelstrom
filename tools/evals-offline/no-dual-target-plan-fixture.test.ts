@@ -3,8 +3,9 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import {
   type NoDualTargetPlanResponse,
   noDualTargetPlanDataSchema,
-} from '../../packages/evals/src/adapters/legacy-no-dual-target-plan.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-no-dual-target-plan';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import {
   legacyNoDualTargetPlan,

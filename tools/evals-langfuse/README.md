@@ -63,7 +63,7 @@ Example composition (configuration is supplied by the trusted caller, not case
 content; invoking this against a real destination requires separate approval):
 
 ```ts
-import { createEvaluationPublisher } from '../../packages/evals/src/core/publication.js';
+import { createEvaluationPublisher } from '@maelstrom-co/evals/core/publication';
 import { startLangfuseV3Sink } from './sink.js';
 
 const sink = startLangfuseV3Sink(approvedConfig);
