@@ -22,16 +22,25 @@ packages. It covers the query-parser failures, validation error formatting,
 math trust boundary, bounded malformed-file detection, and selector complexity.
 Package-manager installs keep lifecycle scripts disabled during this review.
 
-## Retained native findings
+## Native audit status
 
-The latest audit reports one high and two moderate advisories. One moderate
-entry matches a version that already contains the official security backport.
+The scheduled audit of `main` on 2026-12-27, before the parser remediation was
+merged, reported 10 findings: three high, six moderate, and one low. Eight were
+parser advisories: six for `domutils`, one for `parse5`, and one for
+`postcss-selector-parser`. The remaining findings were the semver moderate
+advisory and a low Hono advisory.
 
-| Dependency | Assessment and constraint |
-| --- | --- |
-| `braces` 3.0.3 | No patched release is available for [GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm). Current callers use Verdaccio's fixed `*` directory patterns and docs-build configuration patterns. Keep patterns under maintainer control; do not accept arbitrary patterns in a request handler. Contributor builds have no npm publishing identity, and CI has a 30-minute job limit. |
-| `sprintf-js` 1.0.3 | No patched release is available for [GHSA-hp3w-g68c-fv3c](https://github.com/advisories/GHSA-hp3w-g68c-fv3c). The retained paths format Argparse CLI help and error templates through build and test tooling. Keep format strings in trusted command definitions; pass untrusted values as arguments. |
-| `postcss-selector-parser` 6.1.5 | The audit's `<7.1.6` range includes the [official 6.1.5 security backport](https://github.com/postcss/postcss-selector-parser/releases/tag/6.1.5). Its parser contains the linear-time fix, and the complexity regression passes. The same regression rejects the unpatched 6.1.4 implementation. Retain the compatible 6.x backport and recheck the advisory metadata before release. |
+[PR #608](https://github.com/maelstrom-co/maelstrom/pull/608) later merged the
+same day. It resolves `domutils` to 4.1.0, `parse5` to 8.1.1, and
+`postcss-nested>postcss-selector-parser` to 7.1.8; it also updates Hono to
+4.13.26. The PR's validation reports only the semver advisory
+([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)) in
+the unfiltered audit. Its blocking command,
+`bun audit --audit-level=moderate --ignore=GHSA-rfgr-cjwv-66j6`, exits
+successfully. The most recent scheduled audit comment predates the merge, so
+rerun the audit against the final release lockfile. See
+[dependency-audit-exceptions.md](dependency-audit-exceptions.md) for the semver
+assessment, narrow CI/release exception, and retirement criteria.
 
 ## Bundled source-map assessment
 
@@ -50,7 +59,8 @@ internal AST state. The bundled implementation remains unpatched. Keep it confin
 to build/configuration tooling, and repeat this assessment when Magicast or its
 source-map input paths change.
 
-Review the retained entries by 2026-10-28, or before changing their input and
-cache constraints. Live provider calls remain separate credential-dependent
-checks. These results do not establish live publication or provider behavior.
-
+The source-map assessment's listed review date, 2026-10-28, has passed.
+Revalidate the bounded Magicast assessment and set a new review date; the parser
+remediation above does not update this assessment. Live provider calls remain
+separate credential-dependent checks. These results do not establish live
+publication or provider behavior.
