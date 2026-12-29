@@ -12,15 +12,15 @@ A person says what they want out loud. The UI adapts to it, the same way it adap
 
 ## Choose a voice mode
 
-Maelstrom ships two pipeline kinds and three provider choices. Pick the pipeline by deciding where the conversation, speech-to-text (STT), and text-to-speech (TTS) should run; then choose a provider.
+Maelstrom ships two pipeline kinds and four provider choices. Pick the pipeline by deciding where the conversation, speech-to-text (STT), and text-to-speech (TTS) should run; then choose a provider.
 
-**Speech-native** sends audio straight to a provider-owned pipeline. Choose **OpenAI Live** (with a managed Responses tool backend) or **OpenAI Realtime**. These are different APIs, not interchangeable model names or token endpoints. The demo defaults to GPT-Live; its local Realtime tutorial explicitly selects Realtime.
+**Speech-native** sends audio straight to a provider-owned pipeline. Choose **OpenAI Live** (with a managed Responses tool backend), **OpenAI Realtime**, or **ElevenLabs Agents**. These are different APIs, not interchangeable model names or token endpoints. The demo defaults to GPT-Live; its local Realtime tutorial explicitly selects Realtime.
 
 **Cascade** splits STT and TTS into a worker you operate. The shipped worker uses Deepgram and Cartesia, while the browser owns automatic turn detection and manual fallback. Replacing the worker enables other speech providers but requires a custom integration. The extra stages add operational work and may add latency.
 
-Whichever established provider path you choose, the client — never the voice provider — builds the Chart snapshot the Engine plans from. Read [The voice boundary](/understanding/voice-architecture/) for why that is structural rather than a rule you follow, and for the full comparison of latency, provider control, specialization, operations, observability, and privacy.
+Whichever provider path you choose, the client — never the voice provider — builds the Chart snapshot the Engine plans from. Read [The voice boundary](/understanding/voice-architecture/) for why that is structural rather than a rule you follow, and for the full comparison of latency, provider control, specialization, operations, observability, and privacy.
 
-The [ElevenLabs conversations guide](/guides/voice/elevenlabs/) covers the integration candidate and its setup helper, which provisions or safely reuses an agent with Maelstrom's client tools. It is not one of the established provider paths below; check package release status before relying on it.
+The [ElevenLabs conversations guide](/guides/voice/elevenlabs/) covers the released speech-native integration and its setup helper, which provisions or safely reuses an agent with Maelstrom's client tools. The browser adapter and host-transport streaming speech contract were published in [v0.3.1](https://github.com/maelstrom-co/maelstrom/releases/tag/v0.3.1).
 
 ## Wire voice into your UI
 
@@ -36,11 +36,13 @@ Every adapter then reaches your UI through the same `m.useVoice()` hook and `m.V
 
 ## Know the package boundaries
 
-The browser adapter and server credential service have separate packages. Application-owned provider keys stay on the server; the browser receives a Live SDP answer, a Realtime client secret, or a LiveKit room grant. The demo's visitor-owned-key mode is a separate explicit choice, not permission to bundle server secrets. Your chosen guide lists the packages that provider needs.
+The browser adapter and server credential service have separate packages. Application-owned provider keys stay on the server; the browser receives a Live SDP answer, a Realtime client secret, a LiveKit room grant, or a signed ElevenLabs conversation URL. The demo's visitor-owned-key mode is a separate explicit choice, not permission to bundle server secrets. Your chosen guide lists the packages that provider needs.
 
 | Package                                                                                                    | Runtime | Responsibility                                          |
 | ---------------------------------------------------------------------------------------------------------- | ------- | --------------------------------------------------------- |
 | [`@maelstrom-co/realtime`](/reference/realtime/readme/)                                                    | Browser | Provider-neutral session and intent routing             |
+| `@maelstrom-co/realtime-elevenlabs` | Browser | ElevenAgents conversation adapter |
+| `@maelstrom-co/speech-elevenlabs` | Host | Transport-neutral streaming TTS contract |
 | [`@maelstrom-co/realtime-openai-live`](/reference/realtime-openai-live/readme/) | Browser | Live WebRTC and managed Responses tool integration |
 | [`@maelstrom-co/realtime-openai-live-server`](/reference/realtime-openai-live-server/readme/) | Server | Exchange a Live SDP offer using a server-held key |
 | [`@maelstrom-co/realtime-openai`](/reference/realtime-openai/classes/openaiadapter/)                      | Browser | OpenAI WebRTC transport                                 |
