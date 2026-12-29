@@ -685,10 +685,10 @@ const _mrmBwd: Mutable<MaelstromResponseMessage> extends _InferredMaelstromRespo
 type _InferredHistoryResponseMessage = z.infer<
   typeof HistoryResponseMessageSchema
 >;
-const _hrmFwd: _InferredHistoryResponseMessage extends Mutable<HistoryResponseMessage>
+const _hrmFwd: Mutable<_InferredHistoryResponseMessage> extends Mutable<HistoryResponseMessage>
   ? true
   : false = true;
-const _hrmBwd: Mutable<HistoryResponseMessage> extends _InferredHistoryResponseMessage
+const _hrmBwd: Mutable<HistoryResponseMessage> extends Mutable<_InferredHistoryResponseMessage>
   ? true
   : false = true;
 

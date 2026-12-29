@@ -22,6 +22,9 @@ import {
 } from '@maelstrom-co/protocol';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as dispatch from '../server/dispatch';
+import * as frameSize from '../server/frame-size';
+
 // DurableObject only exists as a virtual module inside a real Workers
 // runtime, not under plain vitest — mirrors worker/index.test.ts's mock of
 // 'cloudflare:workers' for the same reason. A minimal base class (ctx,
@@ -139,7 +142,7 @@ function fakeEngine() {
         },
       },
     })),
-    getHistory: vi.fn(),
+    getHistory: vi.fn(async () => ({ ok: true as const, value: [] })),
   };
 }
 
@@ -227,6 +230,19 @@ const chart: ChartRequest = {
     ],
   },
 };
+const HISTORY_REQUEST = JSON.stringify({
+  type: 'client.history.get',
+  id: 'history-1',
+  sessionId: 's-1',
+});
+
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
 
 describe('SessionDO', () => {
   // createEngineMock is module-scoped (vi.hoisted, above), so its call count
@@ -238,6 +254,197 @@ describe('SessionDO', () => {
   beforeEach(() => {
     createEngineMock.mockClear();
   });
+
+  it.each(['text', 'binary'] as const)(
+    'retires a woken socket on a %s message over the test budget before rehello or dispatch',
+    async (format) => {
+      const ws = new FakeWs();
+      const marker = { helloed: true, sessionId: 's-1' };
+      ws.attachment = marker;
+      const host = new SessionDO(makeCtx([ws]) as never, {} as never);
+      const message =
+        format === 'text'
+          ? CHART_REQUEST
+          : new TextEncoder().encode(CHART_REQUEST).buffer;
+      const original = frameSize.rejectOversizedFrame;
+      const size = vi
+        .spyOn(frameSize, 'rejectOversizedFrame')
+        .mockImplementationOnce((raw) => original(raw, 4));
+      const classify = vi.spyOn(dispatch, 'dispatchFrame');
+      const readMarker = vi.spyOn(ws, 'deserializeAttachment');
+      try {
+        await host.webSocketMessage(ws as never, message);
+        expect(size.mock.calls[0]?.[0]).toBe(message);
+        expect(ws.closes).toEqual([
+          { code: 1009, reason: 'Workspace frame too large' },
+        ]);
+        expect(ws.sent).toEqual([]);
+        expect(readMarker).not.toHaveBeenCalled();
+        expect(classify).not.toHaveBeenCalled();
+        expect(createEngineMock).not.toHaveBeenCalled();
+        expect(ws.attachment).toBe(marker);
+
+        await host.webSocketMessage(ws as never, HELLO);
+        expect(size).toHaveBeenCalledTimes(1);
+        expect(classify).not.toHaveBeenCalled();
+        expect(ws.sent).toEqual([]);
+        expect(ws.closes).toHaveLength(1);
+      } finally {
+        readMarker.mockRestore();
+        classify.mockRestore();
+        size.mockRestore();
+      }
+    },
+  );
+
+  it('fences lazy native planning at a protocol close before the close callback arrives', async () => {
+    const engine = fakeEngine();
+    createEngineMock.mockReturnValue(engine);
+    const ws = new FakeWs();
+    const host = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await host.webSocketMessage(ws as never, HELLO);
+    const entered = gate();
+    const release = gate();
+    const original = dispatch.dispatchFrame;
+    const delayed = vi
+      .spyOn(dispatch, 'dispatchFrame')
+      .mockImplementationOnce((raw, ctx) =>
+        original(raw, {
+          ...ctx,
+          getEngine: async () => {
+            const ready = await ctx.getEngine();
+            entered.resolve();
+            await release.promise;
+            return ready;
+          },
+        }),
+      );
+    const pending = host.webSocketMessage(ws as never, CHART_REQUEST);
+    const originalSize = frameSize.rejectOversizedFrame;
+    const size = vi.spyOn(frameSize, 'rejectOversizedFrame');
+    try {
+      await entered.promise;
+      size.mockImplementationOnce((raw) => originalSize(raw, 4));
+      await host.webSocketMessage(ws as never, HEARTBEAT_PING_FRAME);
+      expect(ws.closes).toEqual([expect.objectContaining({ code: 1009 })]);
+      release.resolve();
+      await pending;
+      expect(engine.handle).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      delayed.mockRestore();
+      size.mockRestore();
+    }
+  });
+
+  for (const finish of ['close', 'error'] as const) {
+    for (const frame of [CHART_REQUEST, HELLO]) {
+      it(`fences a suspended ${JSON.parse(frame).type} decision after ${finish}`, async () => {
+        const engine = fakeEngine();
+        createEngineMock.mockReturnValue(engine);
+        const ws = new FakeWs();
+        ws.attachment = { helloed: true, sessionId: 's-1' };
+        const attachmentWrites = vi.spyOn(ws, 'serializeAttachment');
+        const woken = new SessionDO(makeCtx([ws]) as never, {} as never);
+        const entered = gate();
+        const release = gate();
+        const original = dispatch.dispatchFrame;
+        const delayed = vi
+          .spyOn(dispatch, 'dispatchFrame')
+          .mockImplementationOnce(async (...args) => {
+            const result = await original(...args);
+            entered.resolve();
+            await release.promise;
+            return result;
+          });
+        try {
+          const pending = woken.webSocketMessage(ws as never, frame);
+          await entered.promise;
+          if (finish === 'close') await woken.webSocketClose(ws as never);
+          else await woken.webSocketError(ws as never);
+          release.resolve();
+          await pending;
+          expect(ws.sent).toEqual([]);
+          expect(attachmentWrites).not.toHaveBeenCalled();
+          await woken.webSocketMessage(ws as never, HELLO);
+          await woken.webSocketMessage(ws as never, CHART_REQUEST);
+          expect(ws.sent).toEqual([]);
+          expect(createEngineMock).not.toHaveBeenCalled();
+          expect(engine.handle).not.toHaveBeenCalled();
+        } finally {
+          release.resolve();
+          delayed.mockRestore();
+        }
+      });
+    }
+
+    it(`does not deliver resumed history after ${finish} during dispatch`, async () => {
+      const engine = fakeEngine();
+      const entered = gate();
+      const release = gate();
+      engine.getHistory.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return { ok: true as const, value: [] };
+      });
+      createEngineMock.mockReturnValue(engine);
+      const ws = new FakeWs();
+      ws.attachment = { helloed: true, sessionId: 's-1' };
+      const woken = new SessionDO(makeCtx([ws]) as never, {} as never);
+      await woken.webSocketMessage(ws as never, HISTORY_REQUEST);
+      ws.sent.length = 0;
+      const pending = woken.webSocketMessage(ws as never, HELLO);
+      await entered.promise;
+      if (finish === 'close') await woken.webSocketClose(ws as never);
+      else await woken.webSocketError(ws as never);
+      release.resolve();
+      await pending;
+      expect(ws.sent).toEqual([]);
+      expect(engine.handle).not.toHaveBeenCalled();
+    });
+  }
+
+  it('bounds native history wake traffic without dispatching excess frames', async () => {
+    const engine = fakeEngine();
+    createEngineMock.mockReturnValue(engine);
+    const ws = new FakeWs();
+    ws.attachment = { helloed: true, sessionId: 's-1' };
+    const woken = new SessionDO(makeCtx([ws]) as never, {} as never);
+    await woken.webSocketMessage(ws as never, HISTORY_REQUEST);
+    await woken.webSocketMessage(ws as never, HISTORY_REQUEST);
+    expect(ws.sent.map((wire) => JSON.parse(wire).type)).toEqual([
+      'playground.rehello',
+      'engine.error',
+    ]);
+    await woken.webSocketMessage(ws as never, HELLO);
+    expect(engine.getHistory).toHaveBeenCalledTimes(1);
+    expect(engine.handle).not.toHaveBeenCalled();
+    expect(JSON.parse(ws.sent.at(-1) ?? '{}').type).toBe(
+      'engine.history.response',
+    );
+  });
+
+  for (const finish of ['decline', 'close', 'error'] as const) {
+    it(`clears the wake reservation on ${finish} without later replay`, async () => {
+      const engine = fakeEngine();
+      createEngineMock.mockReturnValue(engine);
+      const ws = new FakeWs();
+      ws.attachment = { helloed: true, sessionId: 's-1' };
+      const woken = new SessionDO(makeCtx([ws]) as never, {} as never);
+      await woken.webSocketMessage(ws as never, HISTORY_REQUEST);
+      ws.sent.length = 0;
+      if (finish === 'decline') {
+        await woken.webSocketMessage(ws as never, NOKEY);
+        expect(ws.sent.map((wire) => JSON.parse(wire).type)).toEqual([
+          'engine.error',
+        ]);
+      } else if (finish === 'close') await woken.webSocketClose(ws as never);
+      else await woken.webSocketError(ws as never);
+      await woken.webSocketMessage(ws as never, HELLO);
+      expect(engine.handle).not.toHaveBeenCalled();
+      expect(engine.getHistory).not.toHaveBeenCalled();
+    });
+  }
 
   it('marks the connection helloed in the attachment without storing the key', async () => {
     const ws = new FakeWs();
@@ -347,6 +554,18 @@ describe('SessionDO', () => {
     const does = new SessionDO(makeCtx([ws]) as never, {} as never);
     await does.webSocketMessage(ws as never, HEARTBEAT_PING_FRAME);
     expect(ws.sent).toEqual([HEARTBEAT_PONG_FRAME]);
+  });
+
+  it('keeps an in-limit binary heartbeat on the existing non-JSON path', async () => {
+    const ws = new FakeWs();
+    const host = new SessionDO(makeCtx([ws]) as never, {} as never);
+    const binary = new TextEncoder().encode(HEARTBEAT_PING_FRAME).buffer;
+    await host.webSocketMessage(ws as never, binary);
+    expect(ws.closes).toEqual([
+      { code: 1002, reason: 'expected playground.hello as the first frame' },
+    ]);
+    expect(ws.sent).toEqual([]);
+    expect(createEngineMock).not.toHaveBeenCalled();
   });
 
   it('answers the buffered frame immediately when the client declines the rehello', async () => {
@@ -678,6 +897,8 @@ describe('SessionDO', () => {
           sessionId: SessionId('s-1'),
           input: {
             type: 'ui_applied',
+            acknowledgmentId: MessageId(),
+            status: 'applied',
             version: AGENT_WIRE_VERSION,
             changeId: change.changeId,
             chart,
@@ -1054,6 +1275,8 @@ async function sendAcknowledgedUtterance(does: SessionDOInstance, ws: FakeWs) {
         sessionId: SessionId('s-1'),
         input: {
           type: 'ui_applied',
+          acknowledgmentId: MessageId(),
+          status: 'applied',
           version: AGENT_WIRE_VERSION,
           changeId: change.changeId,
           chart,

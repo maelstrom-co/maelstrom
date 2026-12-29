@@ -1,6 +1,10 @@
 import { z } from 'zod';
 
 import type { Mutable } from './_drift-guards.ts';
+import {
+  type AgentUiHistoryOutcome,
+  AgentUiHistoryOutcomeSchema,
+} from './agent-ui-settlement.ts';
 import type { MessageId } from './message.ts';
 import { MessageIdSchema } from './message.ts';
 import type { SessionId } from './session.ts';
@@ -61,6 +65,8 @@ export type SessionHistoryEntry =
        * request/reply history.
        */
       readonly uiChange?: string;
+      /** Terminal evidence of a native UI-only run, including failed sibling goals. */
+      readonly uiOutcome?: AgentUiHistoryOutcome;
     }
   | {
       readonly kind: 'injection';
@@ -93,6 +99,7 @@ const TurnEntrySchema = z.object({
   userIntent: z.string(),
   assistantMessage: z.string().optional(),
   uiChange: z.string().optional(),
+  uiOutcome: AgentUiHistoryOutcomeSchema.optional(),
 });
 
 const InjectionEntrySchema = z.object({
@@ -135,10 +142,10 @@ export const SessionHistoryEntryArraySchema = z.array(
 // ---------------------------------------------------------------------------
 
 type _InferredSessionHistoryEntry = z.infer<typeof SessionHistoryEntrySchema>;
-const _sheFwd: _InferredSessionHistoryEntry extends Mutable<SessionHistoryEntry>
+const _sheFwd: Mutable<_InferredSessionHistoryEntry> extends Mutable<SessionHistoryEntry>
   ? true
   : false = true;
-const _sheBwd: Mutable<SessionHistoryEntry> extends _InferredSessionHistoryEntry
+const _sheBwd: Mutable<SessionHistoryEntry> extends Mutable<_InferredSessionHistoryEntry>
   ? true
   : false = true;
 

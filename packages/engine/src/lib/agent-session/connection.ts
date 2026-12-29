@@ -1,8 +1,6 @@
 import {
   AGENT_WIRE_VERSION,
   type AgentEvent,
-  type AgentUiAppliedInput,
-  type AgentUtteranceInput,
   type AssistantInjectionMessage,
   AssistantInjectionMessageSchema,
   type SessionHistoryEntry,
@@ -24,6 +22,7 @@ import {
   createOrderedEmitter,
   type OrderedEmitter,
 } from './ordered-emitter.js';
+import type { ScreenChangeAuthority } from './screen-change-authority.js';
 import {
   createScreenChangeQueue,
   type ScreenChangeQueue,
@@ -68,10 +67,11 @@ export interface OpenConnectionOptions {
   /**
    * Maximum wait in milliseconds for the browser to acknowledge a UI change
    * with `ui_applied`. Defaults to 30,000. Must be a positive integer no
-   * greater than 2,147,483,647, or opening the connection throws. On the
-   * UI-only route, when it elapses, the queue sends an `error` event for the
-   * change, only that run finishes with code `ui_ack_timeout`, and the next
-   * queued utterance is planned. A `change_screen` change of
+   * greater than 2,147,483,647, or opening the connection throws. On a
+   * UI-only connection, an utterance timeout sends an `error` event and ends
+   * that run with `ui_ack_timeout`. An independent queued utterance can still
+   * proceed. A client-dispatched Chart request timeout cancels queued work
+   * and stops admission on that connection. A `change_screen` change of
    * an Agent Run waits as long, then its goals that depend on the change
    * answer `unknown`, a goal with a clarification verdict keeps
    * `needs_clarification`, and the next queued Screen Change starts on the
@@ -84,7 +84,8 @@ export interface OpenConnectionOptions {
  * One connection's ordered Agent Session event stream.
  *
  * Capacity is bounded per connection:
- * - At most 32 utterances are pending, including the one being planned or
+ * - Client-dispatched Chart requests require an idle UI-only connection. They preserve the supplied request and wait for acknowledgement even on a no-op. Uncertain application or timeout stops that connection and cancels queued work.
+ * - At most 32 runs are pending, including the one being planned or
  *   awaiting acknowledgement. A further utterance receives an `error` event
  *   with code `queue_full` and is not remembered, so it can be sent again.
  * - At most 4,096 input IDs are remembered, with no eviction, so a repeated
@@ -97,7 +98,7 @@ export interface OpenConnectionOptions {
  *   code `session_capacity`.
  * - Each UI change waits for acknowledgement for at most
  *   {@link OpenConnectionOptions.acknowledgementTimeoutMs}, 30 seconds by
- *   default. On the UI-only route a timeout fails only that run and the
+ *   default. For a UI-only utterance a timeout fails only that run and the
  *   next queued utterance is planned. On an agent connection a timeout of a
  *   `change_screen` change answers the goals that depend on it `unknown`,
  *   leaves a goal with a clarification verdict at `needs_clarification`, and
@@ -109,7 +110,7 @@ export interface OpenConnectionOptions {
  */
 export interface AgentConnection {
   /**
-   * Accepts untrusted input. An utterance resolves when its run finishes, on
+   * Accepts untrusted input. An accepted planning input resolves when its run finishes, on
    * either route. A UI change keeps it pending until `ui_applied` or the
    * acknowledgement timeout, and a UI-only run with no change finishes once
    * its plan settled. Sends queued behind earlier work can also remain
@@ -121,13 +122,15 @@ export interface AgentConnection {
   subscribe(listener: (event: AgentEvent) => void): () => void;
   /**
    * Reads the conversation of this connection, oldest first: one `turn` per
-   * utterance that started on either route and one `injection` per injected
-   * assistant message, within the transcript bound. Empty until an utterance
-   * starts or an assistant message is added, and after `close()`. Never
-   * carries tool payloads, identity or Instance content. Every recording
-   * that changes an entry also sends that entry, as it now stands, as a
-   * `history` event: the user input when a run starts, each reply delta,
-   * a closing message, a UI change line and an injected message.
+   * utterance or Chart request that started, and one `injection` per injected
+   * assistant message, within the transcript bound. Acceptance alone adds no
+   * turn. A resize-only Chart request can start a turn with an empty
+   * `userIntent`. Empty until the first turn or injection, and after `close()`.
+   * Never carries tool payloads, identity or Instance content.
+   *
+   * A `history` event publishes entry updates, including input, reply text,
+   * closing messages, UI change lines and injections. A settled Chart
+   * request's `uiOutcome` appears both in `history` and in this query.
    */
   getHistory(): Promise<readonly SessionHistoryEntry[]>;
   /**
@@ -202,12 +205,31 @@ export function createAgentConnection(
   if (
     !Number.isSafeInteger(acknowledgementTimeoutMs) ||
     acknowledgementTimeoutMs <= 0 ||
-    acknowledgementTimeoutMs > 2_147_483_647
+    acknowledgementTimeoutMs > MAX_TIMER_DELAY_MS
   )
     throw new Error(
       'acknowledgementTimeoutMs must be a positive timer duration.',
     );
   const controller = new AbortController();
+  const factory = agent?.screenChangeAuthority;
+  let authority: ScreenChangeAuthority | undefined;
+  if (factory) {
+    try {
+      authority = factory({
+        user: options.user,
+        token: options.token,
+        sessionId: options.sessionId,
+        signal: controller.signal,
+      });
+      if (typeof authority?.prepare !== 'function')
+        throw new Error(
+          'Screen Change authority did not resolve this connection.',
+        );
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+  }
   const events = createOrderedEmitter<AgentEvent>({
     onDeliver: (event) =>
       logger.debug(
@@ -215,7 +237,7 @@ export function createAgentConnection(
         eventLogData(options.sessionId, event),
       ),
   });
-  const admission = createInputAdmission();
+  const admission = createInputAdmission(agent === undefined);
   const scheduleTimeout = options.scheduleTimeout ?? scheduleGlobalTimeout;
   const wallClock = options.wallClock ?? Date.now;
   const transcript = createTranscript({ maxChars: TRANSCRIPT_MAX_CHARS });
@@ -233,6 +255,7 @@ export function createAgentConnection(
   );
   const screenChanges = createScreenChangeQueue({
     planner,
+    authority,
     events,
     diagnostics,
     recordScreenNote: (runId, turnId, text) =>
@@ -243,7 +266,7 @@ export function createAgentConnection(
     scheduleTimeout,
     acknowledgementTimeoutMs,
   });
-  const runs: UtteranceRoute =
+  const runs =
     agent === undefined
       ? createUiOnlyRuns({
           screenChanges,
@@ -299,7 +322,12 @@ export function createAgentConnection(
     },
     async send(raw) {
       if (controller.signal.aborted) return;
-      const admitted = admission.admit(raw, runs.pendingRuns());
+      const admitted = admission.admit(raw, () => ({
+        closed: controller.signal.aborted,
+        pendingInputs: runs.pendingRuns(),
+        stopped: 'isStopped' in runs && runs.isStopped(),
+      }));
+      if (admitted.kind === 'closed' || controller.signal.aborted) return;
       switch (admitted.kind) {
         case 'rejected': {
           const { code, inputId } = admitted.event;
@@ -307,7 +335,8 @@ export function createAgentConnection(
             code,
             ...(inputId === undefined ? {} : { inputId }),
           });
-          events.emit(admitted.event);
+          if (admitted.terminal) events.emit(admitted.event, admitted.terminal);
+          else events.emit(admitted.event);
           return;
         }
         case 'ignored':
@@ -319,8 +348,11 @@ export function createAgentConnection(
         case 'acknowledgement':
           runs.acknowledge(admitted.input);
           return;
-        case 'utterance':
-          await runs.enqueue(admitted.input);
+        case 'run':
+          if (admitted.input.type === 'utterance')
+            await runs.enqueue(admitted.input);
+          else if ('enqueueChart' in runs)
+            await runs.enqueueChart(admitted.input);
           return;
         default:
           assertNever(admitted, 'agent input admission');
@@ -368,13 +400,6 @@ function createAgentRoute({
     transcript,
     toolResults: createToolResultStore(),
   });
-}
-
-interface UtteranceRoute {
-  pendingRuns(): number;
-  enqueue(input: AgentUtteranceInput): Promise<void>;
-  acknowledge(input: AgentUiAppliedInput): void;
-  close(): void;
 }
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;

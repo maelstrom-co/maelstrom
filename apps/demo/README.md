@@ -64,6 +64,16 @@ bunx nx dev demo
 
 The command builds the required workspace packages, then starts the Bun Engine host and Vite browser app.
 
+The local Bun server and the hosted Cloudflare Worker accept incoming WebSocket
+messages up to 1,048,576 bytes each, inclusive. They close with code `1009` if a
+message exceeds the limit. They count UTF-8 bytes for text and measure binary
+messages before decoding. The limit also applies to legacy Chart requests with
+large Vessel props, native agent messages, hello messages, and heartbeats.
+
+Binary input within the limit keeps its existing behavior: the Bun server can
+read UTF-8 JSON from a Buffer, and the Worker handles binary as non-JSON input.
+This limit applies to the demo hosts only.
+
 The optional OpenAI Realtime mint route (`src/routes/api/realtime-token.ts`) is
 development-only, for the same reason the LiveKit one below is: it does not
 authenticate the caller, and it forwards the request body to the minter, so the

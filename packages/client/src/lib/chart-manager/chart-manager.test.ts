@@ -37,6 +37,23 @@ describe('ChartManager', () => {
   });
 
   describe('setDimensions', () => {
+    it('records an equal-default measurement without starting a resize', () => {
+      const seeded = { columns: 12, rows: 8 };
+      const events: DimensionsChangedEvent[] = [];
+      manager.events.on('dimensions_changed', (event) => events.push(event));
+      expect(manager.getDimensions()).toEqual(seeded);
+      expect(manager.getLastUsableDimensions()).toBeUndefined();
+      manager.setDimensions(seeded);
+      expect(manager.getLastUsableDimensions()).toEqual(seeded);
+      expect(manager.getPendingResize()).toBeNull();
+      expect(events).toEqual([]);
+      manager.setDimensions({ columns: 0, rows: 0 });
+      expect(manager.getLastUsableDimensions()).toEqual(seeded);
+      expect(events.map(({ planningChanged }) => planningChanged)).toEqual([
+        false,
+      ]);
+    });
+
     it('should update chart dimensions in the store', () => {
       const newDimensions: ChartDimensions = { columns: 6, rows: 4 };
 
@@ -102,6 +119,30 @@ describe('ChartManager', () => {
   });
 
   describe('pending resize', () => {
+    it('keeps a genuine pending resize across a zero-cell measurement and recovery', () => {
+      const valid = { columns: 6, rows: 4 };
+      const zero = { columns: 0, rows: 4 };
+      const events: DimensionsChangedEvent[] = [];
+      manager.events.on('dimensions_changed', (event) => events.push(event));
+      manager.setDimensions(valid);
+      const pending = manager.getPendingResize();
+      manager.setDimensions(zero);
+      expect(manager.getDimensions()).toEqual(zero);
+      expect(manager.getPendingResize()).toBe(pending);
+      manager.setDimensions(valid);
+      expect(manager.getPendingResize()).toBe(pending);
+      expect(events.map(({ current }) => current)).toEqual([
+        valid,
+        zero,
+        valid,
+      ]);
+      expect(events.map(({ planningChanged }) => planningChanged)).toEqual([
+        true,
+        false,
+        false,
+      ]);
+    });
+
     it('should create a pending resize update reason from dimension change', () => {
       const previous: ChartDimensions = { columns: 12, rows: 8 };
       const current: ChartDimensions = { columns: 6, rows: 4 };

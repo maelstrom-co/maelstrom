@@ -6,6 +6,7 @@
  * implementation of the handshake/heartbeat/dispatch ordering instead of two
  * that are free to drift.
  */
+
 import {
   type Engine,
   handleEnvelope,
@@ -80,6 +81,7 @@ export function encodeEngineErrorReply(raw: unknown, error: string): string {
   );
 }
 
+/** Classifies and dispatches a frame that passed its host's size check. */
 export async function dispatchFrame(
   raw: unknown,
   ctx: DispatchContext,

@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import {
   InstanceId,
   type MaelstromResponse,
-  MessageId,
   VariantName,
   VesselId,
 } from '@maelstrom-co/protocol';
@@ -75,9 +74,8 @@ describe('Orchestrator identity', () => {
     const entry = vessel(testVessel, () => null);
     const m = createMaelstrom({ vessels: [entry] });
 
-    const seededResponse: MaelstromResponse = {
+    const seededResponse: Omit<MaelstromResponse, 'requestId'> = {
       type: 'maelstrom_response',
-      requestId: MessageId('req-seed'),
       userMessage: '',
       rationale: '',
       executionPlan: [],
@@ -96,9 +94,9 @@ describe('Orchestrator identity', () => {
     let firstConnectorCalls = 0;
     let secondConnectorCalls = 0;
     const firstConnector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         firstConnectorCalls++;
-        return seededResponse;
+        return { ...seededResponse, requestId: id };
       },
     });
     // Re-seeds the same board so the swap itself stays observable through the

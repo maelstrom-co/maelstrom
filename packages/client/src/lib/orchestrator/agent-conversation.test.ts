@@ -2,8 +2,10 @@ import { describe, expect, it, mock } from 'bun:test';
 
 import {
   AGENT_WIRE_VERSION,
+  ActionName,
   ChangeId,
   type ChartRequest,
+  InstanceId,
   type MaelstromResponse,
   MessageId,
   RunId,
@@ -25,6 +27,18 @@ const emptyResponse: MaelstromResponse = {
   rationale: 'agent change',
   executionPlan: [],
   layout: { type: 'tiling', tree: [], instances: [] },
+};
+
+const emptyChart: ChartRequest = {
+  type: 'chart_request',
+  context: {
+    layoutMode: 'tiling',
+    chartDimensions: { columns: 12, rows: 8 },
+    updateReasons: [],
+  },
+  layout: emptyResponse.layout,
+  instances: [],
+  vessels: [],
 };
 
 describe('AgentConversation', () => {
@@ -63,14 +77,59 @@ describe('AgentConversation', () => {
     }
   });
 
-  it('emits ui_change and warns without an unhandled rejection when building the acknowledgement Chart throws', async () => {
+  it('keeps missing Action evidence off the wire while notifying positional subscribers', async () => {
     const agent = createMockAgentConnector();
-    const warn = mock((..._args: unknown[]) => {});
     const conversation = new AgentConversation({
       currentConnector: () => agent.connector,
-      buildChart: () => {
-        throw new Error('chart unavailable');
-      },
+      buildChart: () => ({}) as ChartRequest,
+      dispatchChange: async () => ({
+        batch: { status: 'unknown', error: new Error('queue unavailable') },
+        actions: undefined,
+        chart: emptyChart,
+      }),
+      captureFence: () => () => null,
+      logger: { warn: () => {} } as unknown as Logger,
+      agentRunStaleTimeoutMs: Number.POSITIVE_INFINITY,
+      diagnostics: { emit: () => {} },
+      now: () => 0,
+      receiveHistory: () => {},
+    });
+    try {
+      conversation.attach();
+      const changes: AgentConversationEvents['ui_change'][] = [];
+      conversation.events.on('ui_change', (event) => changes.push(event));
+      const applied = agent.nextInput('ui_applied');
+      agent.emit(
+        agentUiChangeEvent(RunId('run-1'), ChangeId('change-1'), {
+          ...emptyResponse,
+          executionPlan: [
+            { instanceId: InstanceId('board'), action: ActionName('record') },
+          ],
+        }),
+      );
+      expect(await applied).toMatchObject({
+        status: 'unknown',
+        chart: emptyChart,
+        actionOutcomes: [],
+      });
+      expect(changes).toMatchObject([
+        {
+          status: 'unknown',
+          actionOutcomes: [{ ok: false, error: 'no result recorded' }],
+        },
+      ]);
+    } finally {
+      conversation.dispose();
+    }
+  });
+
+  it('reports a rejected dispatch without reading a later Chart to acknowledge it', async () => {
+    const agent = createMockAgentConnector();
+    const warn = mock((..._args: unknown[]) => {});
+    const buildChart = mock(() => emptyChart);
+    const conversation = new AgentConversation({
+      currentConnector: () => agent.connector,
+      buildChart,
       dispatchChange: () => Promise.reject(new Error('queue gone')),
       captureFence: () => () => null,
       logger: { warn } as unknown as Logger,
@@ -99,6 +158,8 @@ describe('AgentConversation', () => {
       expect(String(warn.mock.calls[0]?.[0])).toContain(
         'ui_applied for change-1 was not sent',
       );
+      expect(warn.mock.calls[0]?.[1]).toEqual(new Error('queue gone'));
+      expect(buildChart).not.toHaveBeenCalled();
       expect(agent.inputs).toEqual([]);
       expect(unhandled).toEqual([]);
     } finally {

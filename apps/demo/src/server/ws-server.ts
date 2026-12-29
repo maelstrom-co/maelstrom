@@ -16,6 +16,7 @@
  * handleEnvelope/encodeEnvelope path shared with the hosted transport
  * (`src/worker/session-do.ts`) through `dispatchFrame`.
  */
+
 import { HEARTBEAT_PONG_FRAME } from '@maelstrom-co/connectors';
 import {
   createDiagnosticConnection,
@@ -39,6 +40,7 @@ import {
 } from './agent-transport';
 import { dispatchFrame } from './dispatch';
 import { engineMetadataFrame } from './engine-model';
+import { rejectOversizedFrame } from './frame-size';
 import { buildLocalEngine, buildSharedEngine } from './local-planner';
 import { redactSecrets } from './redact';
 
@@ -118,6 +120,11 @@ export function createWebSocketHandlers(
     },
     async message(ws, raw) {
       if (ws.data.closed) return;
+      const refusal = rejectOversizedFrame(raw);
+      if (refusal) {
+        ws.close(refusal.code, refusal.reason);
+        return;
+      }
       const browserApiKey = ws.data.browserApiKey;
       const result = await dispatchFrame(raw, {
         helloReceived: ws.data.helloReceived,

@@ -6,7 +6,7 @@ import {
   ActionName,
   defineVessel,
   InstanceId,
-  MessageId,
+  type MessageId,
   ok,
   VariantName,
   VesselId,
@@ -68,6 +68,7 @@ function makeInstance(override?: Partial<VesselInstance>): VesselInstance {
 }
 
 function makeResponse(
+  requestId: MessageId,
   instances: VesselInstance[],
   executionPlan: Array<{
     instanceId: string;
@@ -77,7 +78,7 @@ function makeResponse(
 ): MaelstromResponse {
   return {
     type: 'maelstrom_response',
-    requestId: MessageId('req-1'),
+    requestId,
     userMessage: '',
     rationale: '',
     executionPlan: executionPlan.map((e) => ({
@@ -109,7 +110,7 @@ describe('useActions vesselId validation', () => {
     console.warn = warnSpy;
 
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     const runner: ActionRunner<typeof calendarVessel> = {
@@ -164,8 +165,9 @@ describe('useActions vesselId validation', () => {
     console.warn = mock(() => {});
 
     const connector = createMockConnector({
-      process: async () =>
+      process: async ({ id }) =>
         makeResponse(
+          id,
           [makeInstance()],
           [{ instanceId: 'inst-1', action: 'refresh' }],
         ),
@@ -219,10 +221,11 @@ describe('useActions disposer identity check', () => {
 
     let requestCount = 0;
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         requestCount++;
         // First request: just register instance. Second: also execute action.
         return makeResponse(
+          id,
           [makeInstance()],
           requestCount >= 2
             ? [{ instanceId: 'inst-1', action: 'refresh' }]

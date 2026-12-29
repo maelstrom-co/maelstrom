@@ -1,6 +1,8 @@
 import {
   AGENT_WIRE_VERSION,
   type AgentEvent,
+  type AgentGoalResult,
+  type AgentUiApplication,
   type AgentUiAppliedInput,
   type AgentUiChangeEvent,
   ChangeId,
@@ -23,10 +25,15 @@ import {
 import type { AgentRunClock } from './agent-run.js';
 import { changeError } from './change-error.js';
 import type { OrderedEmitter } from './ordered-emitter.js';
+import type {
+  ScreenChangeAuthority,
+  ScreenChangePermit,
+} from './screen-change-authority.js';
 import type { ScreenChangeBatchGoal } from './screen-change-batch.js';
 import { vesselIdsOnScreen } from './screen-change-on-screen.js';
 import { buildScreenChangeRequest } from './screen-change-request.js';
 import {
+  applicationEvidenceSchema,
   describeScreenChangeResult,
   type ScreenChangeOutcome,
   type ScreenChangeResult,
@@ -69,6 +76,8 @@ export interface ScreenChangeJob {
    * unconfirmed carries `screenUnconfirmed`.
    */
   readonly reply?: true;
+  /** Client-dispatched snapshot, including its original reasons and reply policy. */
+  readonly chartRequest?: ChartRequest;
 }
 
 /** One lifecycle event of a Screen Change job, delivered synchronously. */
@@ -91,6 +100,10 @@ export type ScreenChangeJobEvent =
   | {
       readonly type: 'settled';
       readonly results: readonly ScreenChangeResult[];
+      /** Decisions made by the Planner, in goal order. */
+      readonly goals?: readonly AgentGoalResult[];
+      /** Whole-batch evidence for an emitted native change, independent of Planner verdicts. */
+      readonly application?: BatchApplication;
     };
 
 /** Per-request options of {@link ScreenChangeQueue.request}. */
@@ -100,6 +113,8 @@ export interface ScreenChangeRequestOptions {
    * the job may start before `request` returns.
    */
   readonly onEvent?: (event: ScreenChangeJobEvent) => void;
+  /** Lets the native Chart owner stop admission before uncertainty reaches host callbacks. */
+  readonly onUncertain?: (code: 'ui_ack_timeout' | 'ui_apply_unknown') => void;
 }
 
 /** How long a Screen Change's Planner call may run before every goal fails with `planning_timeout`. */
@@ -115,6 +130,8 @@ export interface ScreenChangeQueueOptions {
    * the queue closes.
    */
   readonly planner: SessionPlanner;
+  /** Optional connection-owned policy for the final Screen Change. */
+  readonly authority?: ScreenChangeAuthority;
   /** The connection's ordered event stream. */
   readonly events: OrderedEmitter<AgentEvent>;
   /**
@@ -224,9 +241,9 @@ export interface ScreenChangeQueue {
    */
   dropRun(runId: RunId): void;
   /**
-   * Answers every unsettled goal `cancelled`, with the `changeId` when its
-   * change already went out, aborts the Planner call in flight and cancels
-   * pending timers. Nothing reaches the wire or the transcript afterwards.
+   * Cancels unsent goals, aborts the Planner in flight and cancels timers.
+   * An issued application write is retired as `unknown`. Other unsettled
+   * goals answer `cancelled`. Nothing reaches the wire or transcript afterwards.
    */
   close(): void;
 }
@@ -234,6 +251,7 @@ export interface ScreenChangeQueue {
 /** Creates the {@link ScreenChangeQueue} of one connection. */
 export function createScreenChangeQueue({
   planner,
+  authority,
   events,
   diagnostics,
   recordScreenNote,
@@ -246,6 +264,7 @@ export function createScreenChangeQueue({
   const queue: QueuedScreenChange[] = [];
   const idleWaiters: (() => void)[] = [];
   const stoppedRuns = new Set<RunId>();
+  const acknowledgments = new Set<MessageId>();
   let state: ScreenChangeQueueState = { phase: 'idle' };
   let chart: ChartRequest | undefined;
   // False from an acknowledgement timeout until a Chart arrives: the browser may show that change.
@@ -260,6 +279,7 @@ export function createScreenChangeQueue({
       const queued: QueuedScreenChange = {
         job,
         onEvent: options?.onEvent,
+        onUncertain: options?.onUncertain,
         answers,
         started: false,
       };
@@ -279,12 +299,17 @@ export function createScreenChangeQueue({
         },
         () => ({
           goals: job.goals.map(({ goal, referents }) =>
-            referents === undefined ? { goal } : { goal, referents },
+            referents === undefined
+              ? { goal }
+              : {
+                  goal,
+                  referents: structuredClone(referents),
+                },
           ),
         }),
       );
       // The observer may close the queue.
-      if (closed) answerCancelled(queued, undefined);
+      if (closed) answerClosed(queued, undefined);
       else {
         queue.push(queued);
         pump();
@@ -298,12 +323,14 @@ export function createScreenChangeQueue({
       if (state.phase !== 'planning') return;
       const { planned } = state;
       const { job } = planned.queued;
+      if (job.chartRequest !== undefined) return;
       const request = buildScreenChangeRequest(next, job.goals, {
         reply: job.reply === true,
       });
       if (isStructurallyEqual(request, planned.request)) return;
       // The Screen Change in planning was built on a Chart this one supersedes: plan it again.
       abortPlanning(planned);
+      if (!isCurrent(planned)) return;
       queue.unshift(planned.queued);
       state = { phase: 'idle' };
       pump();
@@ -312,15 +339,20 @@ export function createScreenChangeQueue({
       if (closed) return;
       if (
         state.phase !== 'awaiting_ack' ||
-        state.planned.changeId !== input.changeId
+        state.planned.changeId !== input.changeId ||
+        acknowledgments.has(input.acknowledgmentId)
       ) {
         refuseUnknownChange(input.changeId);
         return;
       }
-      const { planned, event, decision, cancelTimeout } = state;
+      const { planned, event, decision, cancelTimeout, permit } = state;
       const { job } = planned.queued;
       const { executionPlan } = event.response;
-      if (input.actionOutcomes.length !== executionPlan.length) {
+      if (
+        input.actionOutcomes.length > executionPlan.length ||
+        (input.status === 'applied' &&
+          input.actionOutcomes.length !== executionPlan.length)
+      ) {
         diagnostics.run(
           job.runId,
           job.inputId,
@@ -335,18 +367,56 @@ export function createScreenChangeQueue({
           changeError(
             input.changeId,
             'invalid_action_outcomes',
-            'Expected one outcome per Action.',
+            'Action evidence does not match the application status.',
           ),
         );
         return;
       }
       holdingQueuedWork(() => {
-        cancelTimeout();
+        const actionOutcomes = input.actionOutcomes.map((outcome) => ({
+          ...outcome,
+        }));
+        const actionFlags = actionOutcomes.map(({ ok }) => ok);
+        const failed = actionFlags.filter((ok) => !ok);
+        let batch = input.status;
+        if (permit && batch === 'applied' && failed.length > 0)
+          batch = 'unknown';
+        const knownUnknown = batch === 'unknown';
+        if (knownUnknown) planned.queued.onUncertain?.('ui_apply_unknown');
+        acknowledgments.add(input.acknowledgmentId);
+        // The host's canceler can reenter close() or acknowledge().
         state = { phase: 'idle' };
+        // The old timer is already fenced by the event it captured.
+        cancelAckDeadline(cancelTimeout);
+        if (closed) {
+          chartConfirmed = false;
+          retirePermit(permit, 'unknown');
+          answerClosed(
+            planned.queued,
+            planned.changeId,
+            permit ? 'unknown' : 'cancelled',
+          );
+          return;
+        }
         chart = input.chart;
         chartConfirmed = true;
-        const failed = input.actionOutcomes.filter((outcome) => !outcome.ok);
-        const batch = batchStatusOf(input.batchStatus, failed.length);
+        let applicationEvidence: ScreenChangeResult['applicationEvidence'];
+        if (permit) {
+          try {
+            const evidence = permit.finish(batch);
+            if (batch === 'applied')
+              applicationEvidence = applicationEvidenceSchema.parse(evidence);
+          } catch {
+            batch = 'unknown';
+          }
+        }
+        if (closed) {
+          chartConfirmed = false;
+          answerClosed(planned.queued, planned.changeId, 'unknown');
+          return;
+        }
+        if (!knownUnknown && batch === 'unknown')
+          planned.queued.onUncertain?.('ui_apply_unknown');
         diagnostics.run(
           job.runId,
           job.inputId,
@@ -359,16 +429,50 @@ export function createScreenChangeQueue({
             batch,
           },
           () => ({
-            chart: input.chart,
-            actionOutcomes: input.actionOutcomes,
+            chart: structuredClone(input.chart),
+            actionOutcomes: actionOutcomes.map((outcome) => ({ ...outcome })),
           }),
         );
-        settleEach(planned.queued, (goal) =>
-          settlementOf(decision, goal, {
-            ...APPLIED_CHANGE_OF[batch],
+        const application: BatchApplication = {
+          ...APPLIED_CHANGE_OF[batch],
+          wire: {
+            status: batch,
             changeId: planned.changeId,
-          }),
+            acknowledgment: {
+              id: input.acknowledgmentId,
+              actions: [...actionFlags],
+            },
+          },
+        };
+        const observed = withOnScreen(
+          decision,
+          input.chart.layout,
+          input.chart,
         );
+        settleEach(
+          planned.queued,
+          (goal) =>
+            settlementOf(observed, goal, {
+              ...APPLIED_CHANGE_OF[batch],
+              changeId: planned.changeId,
+              applicationEvidence:
+                goal.callId === permit?.callId
+                  ? applicationEvidence
+                  : undefined,
+            }),
+          { application },
+        );
+        if (!closed && batch !== 'applied' && job.turnId !== undefined)
+          events.emit({
+            ...changeError(
+              planned.changeId,
+              batch === 'failed' ? 'ui_apply_failed' : 'ui_apply_unknown',
+              batch === 'failed'
+                ? 'The Layout was refused before any Action ran.'
+                : 'The UI change has an unknown outcome.',
+            ),
+            runId: job.runId,
+          });
       });
     },
     whenIdle() {
@@ -390,8 +494,8 @@ export function createScreenChangeQueue({
           : undefined;
       holdingQueuedWork(() => {
         if (planning !== undefined) {
-          abortPlanning(planning);
           state = { phase: 'idle' };
+          abortPlanning(planning);
           cancel(planning.queued, planning.changeId);
         }
         for (const queued of dropped) cancel(queued, undefined);
@@ -407,24 +511,30 @@ export function createScreenChangeQueue({
         unsent.push(active.planned.queued);
       }
       if (active.phase === 'awaiting_ack') {
-        active.cancelTimeout();
-        answerCancelled(active.planned.queued, active.planned.changeId);
+        cancelAckDeadline(active.cancelTimeout);
+        retirePermit(active.permit, 'unknown');
+        answerClosed(
+          active.planned.queued,
+          active.planned.changeId,
+          active.permit ? 'unknown' : 'cancelled',
+        );
       }
-      for (const queued of unsent) answerCancelled(queued, undefined);
+      for (const queued of unsent) answerClosed(queued, undefined);
       resolveIdleWaiters();
     },
   };
 
   // `sentChangeId` is the change the browser received for these goals, when one went out.
-  function answerCancelled(
+  function answerClosed(
     queued: QueuedScreenChange,
     sentChangeId: ChangeId | undefined,
+    outcome: 'unknown' | 'cancelled' = 'cancelled',
   ) {
     for (const [index, goal] of queued.job.goals.entries())
       queued.answers[index]?.resolve(
         resultOf(
           goal,
-          { outcome: 'cancelled', changeId: sentChangeId },
+          { outcome, changeId: sentChangeId },
           queued.job.reply === true,
         ),
       );
@@ -465,9 +575,17 @@ export function createScreenChangeQueue({
   function settleEach(
     queued: QueuedScreenChange,
     settlementOf: (goal: ScreenChangeBatchGoal) => GoalSettlement,
-    { live = false }: { readonly live?: boolean } = {},
+    {
+      live = false,
+      application,
+    }: {
+      readonly live?: boolean;
+      readonly application?: BatchApplication;
+    } = {},
   ) {
-    holdingQueuedWork(() => settleGoals(queued, settlementOf, live));
+    holdingQueuedWork(() =>
+      settleGoals(queued, settlementOf, live, application),
+    );
   }
 
   // Observers and listeners inside the step may request a job. It starts after the step, so each settled event precedes the next started event.
@@ -485,11 +603,25 @@ export function createScreenChangeQueue({
     queued: QueuedScreenChange,
     settlementOf: (goal: ScreenChangeBatchGoal) => GoalSettlement,
     live: boolean,
+    application: BatchApplication | undefined,
   ) {
     const { job } = queued;
     const results: ScreenChangeResult[] = [];
+    const goals: AgentGoalResult[] = [];
     for (const [index, goal] of job.goals.entries()) {
-      const result = resultOf(goal, settlementOf(goal), job.reply === true);
+      const { verdict, ...settlement } = settlementOf(goal);
+      const result = resultOf(goal, settlement, job.reply === true);
+      if (
+        verdict &&
+        result.status !== 'cancelled' &&
+        result.status !== 'queued'
+      ) {
+        goals.push({
+          verdict,
+          status: result.status,
+          ...(result.code === undefined ? {} : { code: result.code }),
+        });
+      }
       results.push(result);
       queued.answers[index]?.resolve(result);
       if (closed) continue;
@@ -525,7 +657,12 @@ export function createScreenChangeQueue({
     // An observer may have closed the queue.
     if (closed || queued.onEvent === undefined) return;
     try {
-      queued.onEvent({ type: 'settled', results });
+      queued.onEvent({
+        type: 'settled',
+        results,
+        ...(goals.length ? { goals } : {}),
+        ...(application === undefined ? {} : { application }),
+      });
     } catch (error) {
       // Only the error's name: its message may carry model text.
       logger.warn('Screen Change settled listener failed', {
@@ -545,8 +682,136 @@ export function createScreenChangeQueue({
   }
 
   function abortPlanning(planned: PlannedScreenChange) {
-    planned.cancelPlanningTimeout();
+    cancelPlanningDeadline(planned);
     planned.controller.abort();
+  }
+
+  function cancelPlanningDeadline(planned: PlannedScreenChange) {
+    const deadline = planned.deadline;
+    planned.deadline = undefined;
+    cancelPlanningTimer(deadline?.cancel);
+  }
+
+  function cancelPlanningTimer(cancel: (() => void) | undefined) {
+    try {
+      cancel?.();
+    } catch {
+      // The attempt no longer owns this deadline, even if the host failed to clear it.
+    }
+  }
+
+  function isCurrent(planned: PlannedScreenChange) {
+    return !closed && state.phase === 'planning' && state.planned === planned;
+  }
+
+  function registerPlanningDeadline(planned: PlannedScreenChange) {
+    const deadline: PlanningDeadline = {};
+    planned.deadline = deadline;
+    try {
+      deadline.cancel = scheduleTimeout(() => {
+        if (!isCurrent(planned) || planned.deadline !== deadline) return;
+        planned.deadline = undefined;
+        planned.controller.abort();
+        if (isCurrent(planned)) failScreenChange(planned, 'planning_timeout');
+      }, planningTimeoutMs);
+    } catch {
+      if (isCurrent(planned)) {
+        abortPlanning(planned);
+        if (isCurrent(planned)) failScreenChange(planned, 'internal_error');
+      }
+      return;
+    }
+    // Registration may have expired, closed, or replaced the attempt before it returned the canceler.
+    if (planned.deadline !== deadline) cancelPlanningTimer(deadline.cancel);
+  }
+
+  function authorize(
+    planned: PlannedScreenChange,
+    response: MaelstromResponse,
+    decision: PlanDecision,
+    willEmit: boolean,
+  ): { permit?: ScreenChangePermit } | undefined {
+    if (!authority) return {};
+    const { job } = planned.queued;
+    const goals = job.goals.map((goal) => {
+      const plannerVerdict = decision.verdicts.get(goal.reasonId);
+      return {
+        ...goal,
+        verdict:
+          plannerVerdict?.status ??
+          (decision.clarification ? 'needs_clarification' : 'planned'),
+        ...(plannerVerdict === undefined ? {} : { plannerVerdict }),
+      } as const;
+    });
+    let permit: ScreenChangePermit | undefined;
+    try {
+      permit = authority.prepare(
+        structuredClone({
+          runId: job.runId,
+          inputId: job.inputId,
+          ...turnIdOf(job),
+          changeId: planned.changeId,
+          request: planned.request,
+          response,
+          goals,
+          willEmit,
+        }),
+      );
+      if (
+        permit !== undefined &&
+        (!willEmit ||
+          typeof permit.finish !== 'function' ||
+          goals.length !== 1 ||
+          goals[0].callId !== permit.callId ||
+          goals[0].verdict !== 'planned')
+      )
+        throw new Error('Invalid Screen Change permit.');
+    } catch {
+      retirePermit(permit, 'unsent');
+      if (isCurrent(planned)) refuseAuthorization(planned, decision);
+      return;
+    }
+    if (!isCurrent(planned)) {
+      retirePermit(permit, 'unsent');
+      return;
+    }
+    return { permit };
+  }
+
+  function retirePermit(
+    permit: ScreenChangePermit | undefined,
+    status: 'unsent' | 'unknown',
+  ) {
+    try {
+      permit?.finish(status);
+    } catch {
+      logger.warn('Screen Change permit could not be retired.');
+    }
+  }
+
+  function cancelAckDeadline(cancelTimeout: () => void) {
+    try {
+      cancelTimeout();
+    } catch {
+      logger.warn(
+        'Screen Change acknowledgment deadline could not be cancelled.',
+      );
+    }
+  }
+
+  function refuseAuthorization(
+    planned: PlannedScreenChange,
+    decision: PlanDecision,
+  ) {
+    holdingQueuedWork(() => {
+      state = { phase: 'idle' };
+      settleEach(planned.queued, (goal) =>
+        settlementOf(decision, goal, {
+          outcome: 'refused',
+          code: 'ui_apply_failed',
+        }),
+      );
+    });
   }
 
   function emitChange(
@@ -556,10 +821,21 @@ export function createScreenChangeQueue({
   ) {
     const { changeId } = planned;
     const { job } = planned.queued;
-    const response =
-      job.reply === true && decision.userMessage !== undefined
-        ? plan
-        : withoutReply(plan);
+    let response: MaelstromResponse;
+    try {
+      response = structuredClone(
+        job.reply === true && decision.userMessage !== undefined
+          ? plan
+          : withoutReply(plan),
+      );
+    } catch {
+      if (isCurrent(planned)) refuseAuthorization(planned, decision);
+      return;
+    }
+    if (!isCurrent(planned)) return;
+    const authorization = authorize(planned, response, decision, true);
+    if (!authorization) return;
+    const { permit } = authorization;
     const event: AgentUiChangeEvent = {
       type: 'ui_change',
       version: AGENT_WIRE_VERSION,
@@ -578,28 +854,54 @@ export function createScreenChangeQueue({
       },
       () => ({
         goals: job.goals.map((goal) => goal.goal),
-        response: event.response,
+        response: structuredClone(event.response),
       }),
     );
     // The observer may close the queue, drop the run or note a newer Chart: the change is unsent until here.
-    if (closed || state.phase !== 'planning' || state.planned !== planned)
+    if (!isCurrent(planned)) {
+      retirePermit(permit, 'unsent');
       return;
-    const cancelTimeout = scheduleTimeout(() => {
-      if (state.phase === 'awaiting_ack' && state.event === event)
-        expireChange(planned, decision);
-    }, acknowledgementTimeoutMs);
+    }
+    let cancelTimeout: () => void;
+    try {
+      cancelTimeout = scheduleTimeout(() => {
+        if (state.phase === 'awaiting_ack' && state.event === event)
+          expireChange(planned, decision, permit);
+      }, acknowledgementTimeoutMs);
+    } catch {
+      retirePermit(permit, 'unsent');
+      if (isCurrent(planned)) failScreenChange(planned, 'internal_error');
+      return;
+    }
+    if (!isCurrent(planned)) {
+      cancelAckDeadline(cancelTimeout);
+      retirePermit(permit, 'unsent');
+      return;
+    }
     // Enter awaiting acknowledgement before emitting: a listener may acknowledge synchronously.
-    state = { phase: 'awaiting_ack', planned, event, decision, cancelTimeout };
-    events.emit(event);
+    state = {
+      phase: 'awaiting_ack',
+      planned,
+      event,
+      decision,
+      cancelTimeout,
+      permit,
+    };
+    events.emitDetached(event);
   }
 
-  function expireChange(planned: PlannedScreenChange, decision: PlanDecision) {
-    holdingQueuedWork(() => expireHeldChange(planned, decision));
+  function expireChange(
+    planned: PlannedScreenChange,
+    decision: PlanDecision,
+    permit: ScreenChangePermit | undefined,
+  ) {
+    holdingQueuedWork(() => expireHeldChange(planned, decision, permit));
   }
 
   function expireHeldChange(
     planned: PlannedScreenChange,
     decision: PlanDecision,
+    permit: ScreenChangePermit | undefined,
   ) {
     const { changeId } = planned;
     const { job } = planned.queued;
@@ -607,13 +909,15 @@ export function createScreenChangeQueue({
     state = { phase: 'idle' };
     // Before the error event: a listener may note a fresh Chart, which confirms the screen again.
     chartConfirmed = false;
+    planned.queued.onUncertain?.('ui_ack_timeout');
+    retirePermit(permit, 'unknown');
     events.emit({
       ...changeError(changeId, 'ui_ack_timeout', ACKNOWLEDGEMENT_TIMEOUT_TEXT),
       runId: job.runId,
     });
     // A listener may close the queue inside the error event.
     if (closed) {
-      answerCancelled(planned.queued, changeId);
+      answerClosed(planned.queued, changeId, permit ? 'unknown' : 'cancelled');
       return;
     }
     diagnostics.run(
@@ -627,12 +931,20 @@ export function createScreenChangeQueue({
     );
     // The screen never confirmed the layout sent, so nothing is known to be on it.
     const { onScreen: _unconfirmed, ...unconfirmed } = decision;
-    settleEach(planned.queued, (goal) =>
-      settlementOf(unconfirmed, goal, {
-        outcome: 'unknown',
-        changeId,
-        code: 'ui_ack_timeout',
-      }),
+    const application: BatchApplication = {
+      outcome: 'unknown',
+      code: 'ui_ack_timeout',
+      wire: { status: 'unknown', changeId },
+    };
+    settleEach(
+      planned.queued,
+      (goal) =>
+        settlementOf(unconfirmed, goal, {
+          outcome: application.outcome,
+          code: application.code,
+          changeId,
+        }),
+      { application },
     );
   }
 
@@ -663,12 +975,20 @@ export function createScreenChangeQueue({
       ...logContext,
     });
     events.emit({
-      ...changeError(changeId, code, PLANNER_FAILURE_TEXT),
+      ...(job.chartRequest === undefined
+        ? changeError(changeId, code, PLANNER_FAILURE_TEXT)
+        : {
+            type: 'error' as const,
+            version: AGENT_WIRE_VERSION,
+            inputId: job.inputId,
+            code,
+            error: PLANNER_FAILURE_TEXT,
+          }),
       runId: job.runId,
     });
     // A listener may close the queue inside the error event.
     if (closed) {
-      answerCancelled(planned.queued, undefined);
+      answerClosed(planned.queued, undefined);
       return;
     }
     diagnostics.run(
@@ -685,9 +1005,9 @@ export function createScreenChangeQueue({
   }
 
   function settle(planned: PlannedScreenChange, settled: PlanSettlement) {
-    if (closed || state.phase !== 'planning' || state.planned !== planned)
-      return;
-    planned.cancelPlanningTimeout();
+    if (!isCurrent(planned)) return;
+    cancelPlanningDeadline(planned);
+    if (!isCurrent(planned)) return;
     if (settled.type === 'threw') {
       failScreenChange(planned, 'internal_error', {
         errorName: settled.errorName,
@@ -702,22 +1022,23 @@ export function createScreenChangeQueue({
     const outcome = result.value;
     switch (outcome.type) {
       case 'needs_clarification': {
+        if (planned.queued.job.chartRequest !== undefined) {
+          failScreenChange(planned, 'ValidationError');
+          return;
+        }
         const decision = decisionOf(outcome.verdicts, {
-          question: capScreenNote(outcome.question),
+          question: outcome.question,
           ...(outcome.options === undefined
             ? {}
             : { options: outcome.options }),
         });
-        if (outcome.layout === undefined && outcome.executionPlan === undefined)
-          settleUnsent(planned, decision);
-        else
-          ship(planned, decision, {
-            type: 'maelstrom_response',
-            requestId: planned.messageId,
-            rationale: '',
-            layout: outcome.layout ?? planned.request.layout,
-            executionPlan: outcome.executionPlan ?? [],
-          });
+        ship(planned, decision, {
+          type: 'maelstrom_response',
+          requestId: planned.messageId,
+          rationale: '',
+          layout: outcome.layout ?? planned.request.layout,
+          executionPlan: outcome.executionPlan ?? [],
+        });
         return;
       }
       case 'response':
@@ -742,9 +1063,13 @@ export function createScreenChangeQueue({
       reply === undefined || reply.trim() === ''
         ? decision
         : { ...decision, userMessage: reply };
-    if (isNoScreenChange(response, planned.request))
+    if (
+      planned.queued.job.chartRequest === undefined &&
+      isNoScreenChange(response, planned.request)
+    ) {
+      if (!authorize(planned, withoutReply(response), replied, false)) return;
       settleUnsent(planned, replied);
-    else
+    } else
       emitChange(
         planned,
         response,
@@ -773,7 +1098,11 @@ export function createScreenChangeQueue({
     let settled: PlanSettlement;
     try {
       const result = await planner({
-        request: planned.request,
+        // Keep authorization and admitted diagnostic evidence independent of Planner edits.
+        request:
+          authority || job.chartRequest !== undefined
+            ? structuredClone(planned.request)
+            : planned.request,
         messageId: planned.messageId,
         owner: { runId: job.runId, inputId: job.inputId, ...turnIdOf(job) },
         signal: planned.controller.signal,
@@ -816,20 +1145,19 @@ export function createScreenChangeQueue({
         }));
         continue;
       }
-      const controller = new AbortController();
       const planned: PlannedScreenChange = {
         queued,
         changeId: ChangeId(crypto.randomUUID()),
-        messageId: MessageId(crypto.randomUUID()),
-        request: buildScreenChangeRequest(chart, queued.job.goals, {
-          reply: queued.job.reply === true,
-        }),
-        controller,
-        cancelPlanningTimeout: scheduleTimeout(() => {
-          if (state.phase !== 'planning' || state.planned !== planned) return;
-          controller.abort();
-          failScreenChange(planned, 'planning_timeout');
-        }, planningTimeoutMs),
+        messageId:
+          queued.job.chartRequest === undefined
+            ? MessageId(crypto.randomUUID())
+            : queued.job.inputId,
+        request:
+          queued.job.chartRequest ??
+          buildScreenChangeRequest(chart, queued.job.goals, {
+            reply: queued.job.reply === true,
+          }),
+        controller: new AbortController(),
       };
       state = { phase: 'planning', planned };
       if (!queued.started) {
@@ -842,16 +1170,18 @@ export function createScreenChangeQueue({
             const active = state.planned;
             abortPlanning(active);
             // Only the error's name: its message may carry model text.
-            failScreenChange(active, 'internal_error', {
-              errorName: error instanceof Error ? error.name : typeof error,
-            });
+            if (isCurrent(active))
+              failScreenChange(active, 'internal_error', {
+                errorName: error instanceof Error ? error.name : typeof error,
+              });
           }
           continue;
         }
         // The listener may close the queue, drop the run or note a newer Chart.
-        if (state.phase !== 'planning' || state.planned !== planned) continue;
+        if (!isCurrent(planned)) continue;
       }
-      void plan(planned);
+      registerPlanningDeadline(planned);
+      if (isCurrent(planned)) void plan(planned);
     }
   }
 }
@@ -890,6 +1220,8 @@ interface GoalSettlement {
   readonly userMessage?: string;
   readonly code?: string;
   readonly screenUnconfirmed?: true;
+  readonly applicationEvidence?: ScreenChangeResult['applicationEvidence'];
+  readonly verdict?: PlannerReasonVerdict;
 }
 
 function resultOf(
@@ -935,6 +1267,7 @@ function definedFields<T extends object>(fields: T): Partial<T> {
 interface QueuedScreenChange {
   readonly job: ScreenChangeJob;
   readonly onEvent: ((event: ScreenChangeJobEvent) => void) | undefined;
+  readonly onUncertain: ScreenChangeRequestOptions['onUncertain'];
   readonly answers: readonly DeferredResult[];
   started: boolean;
 }
@@ -945,7 +1278,11 @@ interface PlannedScreenChange {
   readonly messageId: MessageId;
   readonly request: ChartRequest;
   readonly controller: AbortController;
-  readonly cancelPlanningTimeout: () => void;
+  deadline?: PlanningDeadline;
+}
+
+interface PlanningDeadline {
+  cancel?: () => void;
 }
 
 /** Extra warning context for a failed Screen Change, beyond its ids and code. */
@@ -970,6 +1307,7 @@ type ScreenChangeQueueState =
       readonly event: AgentUiChangeEvent;
       readonly decision: PlanDecision;
       readonly cancelTimeout: () => void;
+      readonly permit?: ScreenChangePermit;
     };
 
 /** What a Planner outcome decided for each goal, before the screen answers. */
@@ -999,30 +1337,20 @@ interface ChangeSettlement {
   >;
   readonly changeId?: ChangeId;
   readonly code?: string;
+  readonly applicationEvidence?: ScreenChangeResult['applicationEvidence'];
 }
 
-type BatchStatus = NonNullable<AgentUiAppliedInput['batchStatus']>;
+type BatchStatus = AgentUiAppliedInput['status'];
 
-const APPLIED_CHANGE_OF: Record<
-  BatchStatus,
-  Pick<ChangeSettlement, 'outcome' | 'code'>
-> = {
-  applied: { outcome: 'applied' },
-  failed: { outcome: 'refused', code: 'ui_apply_failed' },
-  unknown: { outcome: 'partially_applied', code: 'ui_apply_failed' },
+type BatchApplication = Pick<ChangeSettlement, 'outcome' | 'code'> & {
+  readonly wire: AgentUiApplication;
 };
 
-// A failed Action means part of the change may have run, so it never reads
-// as applied, and a browser that reports no batch status cannot tell a
-// refused Layout apart from a partly applied change.
-function batchStatusOf(
-  reported: BatchStatus | undefined,
-  failedActions: number,
-): BatchStatus {
-  if (reported === 'failed') return 'failed';
-  if (reported === 'unknown' || failedActions > 0) return 'unknown';
-  return 'applied';
-}
+const APPLIED_CHANGE_OF: Record<BatchStatus, Omit<BatchApplication, 'wire'>> = {
+  applied: { outcome: 'applied' },
+  failed: { outcome: 'refused', code: 'ui_apply_failed' },
+  unknown: { outcome: 'partially_applied', code: 'ui_apply_unknown' },
+};
 
 function decisionOf(
   verdicts: readonly PlannerReasonVerdict[] | undefined,
@@ -1049,8 +1377,11 @@ function settlementOf(
   goal: ScreenChangeBatchGoal,
   change: ChangeSettlement,
 ): GoalSettlement {
-  const { userMessage } = decision;
-  return { ...goalSettlementOf(decision, goal, change), userMessage };
+  return {
+    ...goalSettlementOf(decision, goal, change),
+    userMessage: decision.userMessage,
+    verdict: decision.verdicts.get(goal.reasonId),
+  };
 }
 
 // A goal's verdict wins. A goal without one shares the outcome's own: the
@@ -1073,7 +1404,7 @@ function goalSettlementOf(
       changeId,
       code: change.code,
       screenUnconfirmed,
-      question: decision.clarification.question,
+      question: capScreenNote(decision.clarification.question),
       options: decision.clarification.options,
       onScreen: decision.onScreen,
     };

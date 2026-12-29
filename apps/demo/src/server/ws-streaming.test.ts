@@ -135,6 +135,8 @@ describe('local streaming WebSocket boundary', () => {
       client,
       frame({
         type: 'ui_applied',
+        acknowledgmentId: MessageId(),
+        status: 'applied',
         version: AGENT_WIRE_VERSION,
         changeId: change.changeId,
         chart,
@@ -261,6 +263,8 @@ describe('local streaming WebSocket boundary', () => {
         client,
         frame({
           type: 'ui_applied',
+          acknowledgmentId: MessageId(),
+          status: 'applied',
           version: AGENT_WIRE_VERSION,
           changeId: change.changeId,
           chart,

@@ -6,7 +6,11 @@ import type {
 import { toError } from '@maelstrom-co/protocol';
 import { Store } from '@tanstack/store';
 
-import type { EngineConnector } from '../connection-manager/connector.types.js';
+import {
+  coalescedFlushError,
+  type EngineConnector,
+} from '../connection-manager/connector.types.js';
+import { beginChartSend } from '../connection-manager/native-chart-response.js';
 import { Logger } from '../utils/logger.js';
 import type { EventSubscriber } from '../utils/typed-emitter.js';
 import { TypedEmitter } from '../utils/typed-emitter.js';
@@ -114,19 +118,21 @@ export class RequestCoordinator {
    */
   async send(message: ChartRequestMessage): Promise<MaelstromResponse> {
     if (this.#isDisposed) throw new Error('RequestCoordinator is disposed');
-    const requestId = message.id;
+    const outgoing = { ...message };
+    const requestId = outgoing.id;
     this.store.setState((s) => ({ ...s, isProcessing: true }));
     const startTime = performance.now();
 
     this.#emitter.emit('processing_started', {
       requestId,
-      message,
+      message: { ...message },
       timestamp: startTime,
     });
 
+    const send = beginChartSend(outgoing);
     try {
       this.#logger.info(`Sending request ${requestId}`);
-      const response = await this.#connector.process(message);
+      const response = send.claim(await send.process(this.#connector));
       this.#logger.info(`Received response for ${requestId}`);
 
       this.store.setState((s) => ({ ...s, lastResponse: response }));
@@ -154,6 +160,7 @@ export class RequestCoordinator {
 
       throw error;
     } finally {
+      send.release();
       this.store.setState((s) => ({ ...s, isProcessing: false }));
     }
   }
@@ -185,10 +192,18 @@ export class RequestCoordinator {
    * request happens to resolve them with an irrelevant response.
    */
   resolveFlushPromises(response: MaelstromResponse | null): void {
-    for (const { resolve } of this.#flushResolvers) {
-      resolve(response);
-    }
+    this.takeFlushResolvers()(response);
+  }
+
+  /** @internal Claims the waiters currently coalesced with a delivered response. */
+  takeFlushResolvers(): (response: MaelstromResponse | null) => void {
+    let waiters = this.#flushResolvers;
     this.#flushResolvers = [];
+    return (response) => {
+      const claimed = waiters;
+      waiters = [];
+      for (const { resolve } of claimed) resolve(response);
+    };
   }
 
   /**
@@ -198,10 +213,13 @@ export class RequestCoordinator {
    * method does not log.
    */
   rejectFlushPromises(error: Error): void {
-    for (const { reject } of this.#flushResolvers) {
-      reject(error);
-    }
+    const waiters = this.#flushResolvers;
     this.#flushResolvers = [];
+    if (waiters.length === 0) return;
+    const failure = coalescedFlushError(error);
+    for (const { reject } of waiters) {
+      reject(failure);
+    }
   }
 
   /**

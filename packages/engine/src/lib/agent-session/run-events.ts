@@ -4,6 +4,7 @@ import {
   type AgentEvent,
   type AgentFinishReason,
   type AgentRunToolCallCounts,
+  type AgentUiSettlement,
   type DiagnosticMetadata,
   type MessageId,
   type RunId,
@@ -73,6 +74,7 @@ export function buildRunEnding(
   outcome?: RunFailure | RunBudgetExhaustion,
   counters?: AgentRunCounters,
   screenUnconfirmed?: true,
+  uiSettlement?: AgentUiSettlement,
 ): RunEnding {
   const { runId } = run;
   const budget =
@@ -120,6 +122,7 @@ export function buildRunEnding(
         reason,
         ...(finalReply === undefined ? {} : { reply: finalReply }),
         ...(unconfirmed ? { screenUnconfirmed: true } : {}),
+        ...(uiSettlement === undefined ? {} : { uiSettlement }),
         metrics,
       },
     ],

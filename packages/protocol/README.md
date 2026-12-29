@@ -195,19 +195,22 @@ The agent wire travels inside two wrapper frames. `client.agent.input` (`AgentIn
 
 ```ts
 type AgentInput =
-  | { type: 'utterance'; version: 1; inputId: MessageId; text: string; chart: ChartRequest; source: 'text' | 'voice' }
-  | { type: 'ui_applied'; version: 1; changeId: ChangeId; chart: ChartRequest; actionOutcomes: AgentActionOutcome[] };
+  | { type: 'utterance'; version: 4; inputId: MessageId; text: string; chart: ChartRequest; source: 'text' | 'voice' }
+  | { type: 'chart_request'; version: 4; inputId: MessageId; request: ChartRequest }
+  | { type: 'ui_applied'; version: 4; acknowledgmentId: MessageId; changeId: ChangeId; status: 'applied' | 'failed' | 'unknown'; chart: ChartRequest; actionOutcomes: AgentActionOutcome[] };
 
 type AgentEvent =
-  | { type: 'placeholder'; version: 1; inputId: MessageId; text: string }
-  | { type: 'accepted'; version: 1; inputId: MessageId; runId: RunId | null; disposition: AgentDisposition; ack: string }
-  | { type: 'message'; version: 1; runId: RunId; turnId: string; delta: string }
-  | { type: 'ui_change'; version: 1; runId: RunId | null; changeId: ChangeId; response: MaelstromResponse }
-  | { type: 'finished'; version: 1; runId: RunId; ok: boolean; reason: AgentFinishReason; reply?: string; metrics: AgentRunMetrics; error?: string; code?: string }
-  | { type: 'error'; version: 1; inputId?: MessageId; changeId?: ChangeId; runId?: RunId; error: string; code?: string }
-  | { type: 'started'; version: 1; runId: RunId }
-  | { type: 'tool_call'; version: 1; runId: RunId; turnId: string; callId: CallId; name: string }
-  | { type: 'tool_result'; version: 1; runId: RunId; turnId: string; callId: CallId; name: string; ok: boolean; summary: string };
+  | { type: 'placeholder'; version: 4; inputId: MessageId; text: string }
+  | { type: 'accepted'; version: 4; inputId: MessageId; runId: RunId | null; disposition: AgentDisposition; ack: string }
+  | { type: 'message'; version: 4; runId: RunId; turnId: string; delta: string }
+  | { type: 'ui_change'; version: 4; runId: RunId | null; changeId: ChangeId; response: MaelstromResponse }
+  | { type: 'finished'; version: 4; runId: RunId; ok: boolean; reason: AgentFinishReason; reply?: string; metrics: AgentRunMetrics; error?: string; code?: string; screenUnconfirmed?: true; uiSettlement?: AgentUiSettlement }
+  | { type: 'refused'; version: 4; inputId: MessageId; error: string; code: string; continuation: 'safe' | 'fenced' }
+  | { type: 'error'; version: 4; inputId?: MessageId; changeId?: ChangeId; runId?: RunId; error: string; code?: string }
+  | { type: 'started'; version: 4; runId: RunId }
+  | { type: 'tool_call'; version: 4; runId: RunId; turnId: string; callId: CallId; name: string }
+  | { type: 'tool_result'; version: 4; runId: RunId; turnId: string; callId: CallId; name: string; ok: boolean; summary: string }
+  | { type: 'history'; version: 4; entry: SessionHistoryEntry };
 ```
 
 `AgentInputMessage()` and `AgentEventMessage()` are smart constructors like the other frames, but they default only `id` (agent frames carry no `timestamp`):
@@ -217,11 +220,37 @@ const frame = AgentInputMessage({ sessionId, input: utterance });
 ws.send(encodeEnvelope(frame));
 ```
 
-Every member carries `version` equal to `AGENT_WIRE_VERSION` (currently 1). A new optional field keeps the version because decoders strip unknown keys. A new member or enum value is rejected by an older decoder as an `invalid_envelope` `EnvelopeError`, as is any other `version` value, so such a change bumps the version. The wire is unstable, so version bumps apply only once it is declared stable. `CallId` is deliberately distinct from `ToolCallId`: provider tool call ids and agent loop call ids are separate id spaces.
+Every member carries `version` equal to `AGENT_WIRE_VERSION` (4). Upgrade the browser and Engine together. A v4 decoder rejects v3 frames, and a v3 decoder rejects v4 frames. Required evidence, new members, and new enum values require a version bump. Optional fields may keep the version when ignoring them preserves semantics. `CallId` is distinct from the provider's `ToolCallId`.
 
-UI-only utterances start a server-minted run without a model loop. Their event order is `placeholder`, `accepted`, `ui_change`, then `message` and `finished` after a valid `ui_applied`. In `accepted`, only `noise` has a null `runId`. The acknowledgement must contain one outcome per Action, in Execution Plan order. Failed outcomes end the run without a successful reply.
+UI-only utterances and client-dispatched Chart requests start a server-minted run without a model loop. The run sends `placeholder` and `accepted`, then `ui_change` if it has a batch. Its `finished` follows the acknowledgement or the acknowledgement deadline. A plan can end before dispatch; a client-dispatched request with a valid planned response always sends a change. In `accepted`, only `noise` has a null `runId`.
+
+The native `chart_request` input carries the client's complete dispatch-time request. Resize, mutation, and user reasons remain intact. While a run is pending, a UI-only connection reports `connection_busy` and sends a `refused` terminal with `continuation: 'safe'` without accepting the input or issuing a change. If the session cannot accept later Chart requests, the refusal carries `continuation: 'fenced'`. The continuation is required. A diagnostic `error` alone never releases admission. The client owns FIFO admission and update coalescing; a later dispatch captures current state again. Prior acknowledgement Charts do not supply this input's planning state. This member travels inside `client.agent.input`; it is distinct from the top-level request/reply `chart_request` envelope.
+
+| Batch status | Required evidence | Connection outcome |
+| --- | --- | --- |
+| `applied` | Layout and every Action succeeded; one `{ ok: true }` per Action, in Execution Plan order. | Confirmed application. A sibling goal can still fail or ask a question. |
+| `failed` | Layout refusal before Actions; no Action outcomes. This includes zero-Action batches. | `ui_apply_failed`; later work may continue using the acknowledged Chart. |
+| `unknown` | Partial or uncertain effects; outcomes may be an incomplete prefix, including none. | `ui_apply_unknown`; for a client-dispatched request, queued work is cancelled and admission stops on that connection. |
+
+The decoder rejects missing status, `applied` with any false outcome, and `failed` with any outcome. The connection checks outcome count against the delivered plan: excess evidence or incomplete `applied` evidence leaves the change pending. `unknown` remains unknown even when every reported Action succeeded. `chart` carries the observed Chart after settlement, including a refused or partial change. Positional evidence trusts the browser to match each Action; it does not independently verify Action identities or durable business effects.
+
+Acknowledgement timeout on a client-dispatched request also stops the connection. Independent utterances may continue after an earlier utterance times out. Late evidence or a fresh Chart cannot reopen it. Configured tool loops settle each show separately: refusal produces `ui_apply_failed`, uncertainty produces `ui_apply_unknown`, and both record an accurate transcript note. Other queued shows may continue; the acknowledged show is not requeued. Neither continuation nor a fresh Chart reconciles uncertain application effects. See [Streaming connections](../engine/README.md#streaming-connections) for timing and admission limits.
 
 `finished` carries `reply` only when there is reply text. It is the last turn's full text on success and the closing message on a budget ending. It is absent when the run failed, was cancelled or ended without text.
+
+Every accepted UI-only run includes `finished.uiSettlement`. The terminal
+identifies the accepted input and run. `application` is `not_dispatched`,
+`applied`, `failed` (a refused Layout), or `unknown` (partial or uncertain
+effects). Dispatched outcomes name the change. If the Engine received an
+acknowledgement, the terminal echoes its `acknowledgmentId` and ordered Action
+success flags. Before releasing a dependent request, the browser checks the
+terminal's `continuation` against its own evidence.
+
+`goals` preserves the Planner's decisions in input order, including each
+named clarification's question and options. A `planned` verdict can have an
+`unknown` effect. A Planner failure before any decision leaves `goals` empty.
+The run's `ok`, `reason` and `code` still describe the aggregate outcome. The
+same decisions and aggregate failure appear in history under `uiOutcome`.
 
 `finished.metrics` counts `turns`, `toolCalls`, `elapsedMs`, `inputTokens` and `outputTokens`. `toolCalls` is an object `{ requested, admitted }`. `requested` counts every tool call the model asked for, including the ones the run refused. `admitted` counts the calls the run's policy let through, and a call whose arguments are rejected after admission still counts.
 
@@ -326,7 +355,7 @@ interface ActionExecution {
 }
 ```
 
-`requestId` echoes the originating envelope `id` so callers can correlate without external bookkeeping. `executionPlan` lists action invocations to apply (in order) before the layout transition. `userMessage` is the natural-language summary the LLM produced for end users; `rationale` is the LLM's internal reasoning, useful for logging and debugging.
+`requestId` echoes the originating envelope `id` so callers can correlate without external bookkeeping. `executionPlan` lists Action invocations to apply in order after the Layout. `userMessage` is the natural-language summary the LLM produced for end users; `rationale` is the LLM's internal reasoning, useful for logging and debugging.
 
 `userMessage` is absent when the request set `skipReply: true` and the Planner wrote no reply. The reference Engine never sends an empty string in its place. Clients that render the reply must handle an absent value.
 

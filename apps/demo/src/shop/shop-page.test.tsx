@@ -6,7 +6,9 @@ import {
   AGENT_WIRE_VERSION,
   type AgentEvent,
   type AgentUtteranceInput,
-  type MessageId,
+  type AgentUiSettlement,
+  ChangeId,
+  MessageId,
   RunId,
   type SessionHistoryEntry,
   type SessionId,
@@ -259,16 +261,17 @@ describe('ShopPage typed intents', () => {
       reason: 'completed',
       reply: 'Here are your orders.',
       metrics: NO_METRICS,
+      uiSettlement: noChange(inputId),
     });
     expect(h.thinking()).toBe(false);
   });
 
   it.each([
-    ['UI-only route', UI_ROUTE_PROVIDER_FAILURE],
-    ['agent route', AGENT_ROUTE_PROVIDER_FAILURE],
-  ])(
+    ['UI-only route', UI_ROUTE_PROVIDER_FAILURE, 'ui_only'],
+    ['agent route', AGENT_ROUTE_PROVIDER_FAILURE, 'agent'],
+  ] as const)(
     'restores the draft and reopens the key drawer when the run fails with the %s provider code',
-    async (_route, failure) => {
+    async (_route, failure, disposition) => {
       const h = await renderShop();
       h.type('restore me');
       await h.send();
@@ -277,8 +280,12 @@ describe('ShopPage typed intents', () => {
       const runId = RunId('run-provider-failure');
 
       await h.engine.emit(
-        accepted(inputId, runId),
-        failedFinish(runId, failure),
+        accepted(inputId, runId, disposition),
+        failedFinish(
+          runId,
+          failure,
+          disposition === 'ui_only' ? noChange(inputId) : undefined,
+        ),
       );
 
       expect(h.input().value).toBe('restore me');
@@ -298,7 +305,7 @@ describe('ShopPage typed intents', () => {
     const runId = RunId('run-older');
 
     await h.engine.emit(
-      accepted(inputId, runId),
+      accepted(inputId, runId, 'agent'),
       failedFinish(runId, AGENT_ROUTE_PROVIDER_FAILURE),
     );
 
@@ -314,17 +321,62 @@ describe('ShopPage typed intents', () => {
     await h.send();
     const [inputId] = h.engine.inputIds();
     const runId = RunId('run-timeout');
+    const changeId = ChangeId('timed-out-change');
 
     await h.engine.emit(
       accepted(inputId, runId),
-      failedFinish(runId, {
+      {
+        type: 'ui_change',
+        version: AGENT_WIRE_VERSION,
+        runId,
+        changeId,
+        response: {
+          type: 'maelstrom_response',
+          requestId: MessageId(),
+          rationale: '',
+          layout: { type: 'tiling', tree: [], instances: [] },
+          executionPlan: [],
+        },
+      },
+      {
+        type: 'error',
+        version: AGENT_WIRE_VERSION,
+        runId,
+        changeId,
         error: 'The UI acknowledgement did not arrive.',
         code: 'ui_ack_timeout',
-      }),
+      },
+    );
+    expect(h.thinking()).toBe(true);
+
+    await h.engine.emit(
+      failedFinish(
+        runId,
+        {
+          error: 'The UI acknowledgement did not arrive.',
+          code: 'ui_ack_timeout',
+        },
+        {
+          inputId,
+          application: { status: 'unknown', changeId },
+          continuation: 'fenced',
+          goals: [],
+        },
+      ),
     );
 
     expect(h.input().value).toBe('');
     expect(h.view.queryByRole('dialog')).toBeNull();
+    expect(h.thinking()).toBe(false);
+    expect(mountedOrchestrator().agent.runs.state.run).toMatchObject({
+      inputId,
+      runId,
+      status: 'failed',
+      error: { code: 'ui_ack_timeout' },
+      outcome: {
+        uiSettlement: { inputId, application: { status: 'unknown', changeId } },
+      },
+    });
   });
 
   it('submits a resumed draft once when the new session connects', async () => {
@@ -647,6 +699,7 @@ function scriptedEngine({ gatedConnect = false } = {}) {
 function failedFinish(
   runId: RunId,
   failure: { readonly error: string; readonly code: string },
+  uiSettlement?: AgentUiSettlement,
 ): AgentEvent {
   return {
     type: 'finished',
@@ -655,18 +708,32 @@ function failedFinish(
     ok: false,
     reason: 'error',
     metrics: NO_METRICS,
+    uiSettlement,
     ...failure,
   };
 }
 
-function accepted(inputId: MessageId | undefined, runId: RunId): AgentEvent {
+function accepted(
+  inputId: MessageId | undefined,
+  runId: RunId,
+  disposition: 'ui_only' | 'agent' = 'ui_only',
+): AgentEvent {
   if (inputId === undefined) throw new Error('expected a sent input');
   return {
     type: 'accepted',
     version: AGENT_WIRE_VERSION,
     inputId,
     runId,
-    disposition: 'ui_only',
+    disposition,
     ack: '',
+  };
+}
+
+function noChange(inputId: MessageId): AgentUiSettlement {
+  return {
+    inputId,
+    application: { status: 'not_dispatched' },
+    continuation: 'safe',
+    goals: [],
   };
 }

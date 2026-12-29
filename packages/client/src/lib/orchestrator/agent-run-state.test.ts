@@ -244,6 +244,60 @@ describe('reduceAgentRuns', () => {
     });
   });
 
+  it.each(['working', 'already lost to silence'] as const)(
+    'keeps a rejected terminal final when the run was %s',
+    (previous) => {
+      const beforeTerminal =
+        previous === 'working'
+          ? fold(...accepted())
+          : fold(...accepted(), {
+              type: 'conversation_lost',
+              reason: 'stale_run',
+              runId: RUN,
+            });
+      expect(
+        only(reduceAgentRuns(beforeTerminal, uiChange(RUN, CHANGE))),
+      ).toMatchObject({ status: 'working', changes: [{ changeId: CHANGE }] });
+      const disconnected = reduceAgentRuns(beforeTerminal, {
+        type: 'conversation_lost',
+        reason: 'disconnected',
+      });
+      expect(reduceAgentRuns(disconnected, uiChange(RUN, CHANGE))).toBe(
+        disconnected,
+      );
+      const terminal = reduceAgentRuns(beforeTerminal, {
+        type: 'terminal_unconfirmed',
+        runId: RUN,
+      });
+      const withChange = reduceAgentRuns(terminal, uiChange(RUN, CHANGE));
+      expect(only(withChange)).toMatchObject({
+        status: 'lost',
+        lostReason: 'stale_run',
+        changes: [{ changeId: CHANGE }],
+      });
+      const lateEvents: AgentRunEvent[] = [
+        uiChange(OTHER_RUN, CHANGE),
+        agentPlaceholderEvent(INPUT, 'Still here'),
+        agentAcceptedEvent(INPUT, RUN),
+        agentMessageEvent(RUN, 'Late reply'),
+        agentFinishedEvent(RUN),
+        agentErrorEvent({ inputId: INPUT, error: 'late input error' }),
+        agentErrorEvent({ runId: RUN, error: 'late run error' }),
+        { type: 'conversation_lost', reason: 'disconnected' },
+      ];
+      for (const event of lateEvents)
+        expect(reduceAgentRuns(withChange, event)).toBe(withChange);
+
+      const newer = reduceAgentRuns(
+        reduceAgentRuns(terminal, { type: 'input_sent', inputId: OTHER_INPUT }),
+        agentAcceptedEvent(OTHER_INPUT, OTHER_RUN),
+      );
+      const updated = reduceAgentRuns(newer, uiChange(RUN, CHANGE));
+      expect(updated.runs[0]).toEqual(withChange.runs[0]);
+      expect(updated.runs[1]).toBe(newer.runs[1]);
+    },
+  );
+
   it('moves a stale-lost input that was never accepted back to pending on a late placeholder', () => {
     const entries = fold(
       { type: 'input_sent', inputId: INPUT },

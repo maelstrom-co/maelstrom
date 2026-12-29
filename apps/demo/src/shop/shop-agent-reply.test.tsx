@@ -92,7 +92,15 @@ describe('ShopAgentReply', () => {
 
     act(() => {
       view.agent.emit(
-        agentFinishedEvent(RUN, { reply: 'Here are your three orders.' }),
+        agentFinishedEvent(RUN, {
+          reply: 'Here are your three orders.',
+          uiSettlement: {
+            inputId,
+            application: { status: 'not_dispatched' },
+            continuation: 'safe',
+            goals: [],
+          },
+        }),
       );
     });
     expect(view.text()).toBe('Here are your three orders.');
@@ -108,7 +116,17 @@ describe('ShopAgentReply', () => {
     expect(view.text()).toBe('Working on it…');
 
     act(() => {
-      view.agent.emit(agentFinishedEvent(RUN, { reply: '' }));
+      view.agent.emit(
+        agentFinishedEvent(RUN, {
+          reply: '',
+          uiSettlement: {
+            inputId,
+            application: { status: 'not_dispatched' },
+            continuation: 'safe',
+            goals: [],
+          },
+        }),
+      );
     });
 
     expect(view.reply()).toBeNull();

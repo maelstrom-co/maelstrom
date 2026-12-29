@@ -1541,13 +1541,19 @@ export class RealtimeSession implements VoiceSession {
         this.#instance.getStructuralSnapshot(),
       );
     } catch {
-      const reply = typeof userMessage === 'string' ? userMessage.trim() : '';
-      return {
-        ok: true,
-        summary: 'The change completed, but its UI summary is unavailable.',
-        ...(reply ? { userMessage: reply } : {}),
-      };
+      return this.#summaryUnavailableResult(userMessage);
     }
+  }
+
+  #summaryUnavailableResult(
+    userMessage: string | undefined,
+  ): SubmitIntentToolResult {
+    const reply = typeof userMessage === 'string' ? userMessage.trim() : '';
+    return {
+      ok: true,
+      summary: 'The change completed, but its UI summary is unavailable.',
+      ...(reply ? { userMessage: reply } : {}),
+    };
   }
 
   #settleAfterSubmit(): Promise<Result<void, Error>> {
@@ -1661,7 +1667,9 @@ export class RealtimeSession implements VoiceSession {
       this.#logger.warn('submit_intent: sendAgentMessage rejected');
     }
     const refusedChange =
-      run?.status === 'finished' && run.disposition === 'ui_only'
+      run?.status === 'finished' &&
+      run.disposition === 'ui_only' &&
+      !run.outcome.uiSettlement
         ? run.changeErrors[0]
         : undefined;
     const succeeded =
@@ -1675,10 +1683,6 @@ export class RealtimeSession implements VoiceSession {
       return this.#answerUnconfirmed(epoch, callId, invocation);
     switch (run.status) {
       case 'finished': {
-        // A UI-only run finishes after the client acknowledged its change, so
-        // the screen already shows it, unless the run reports the screen
-        // unconfirmed. Other runs can finish before their changes are
-        // applied, so the answer never describes the screen.
         if (refusedChange !== undefined)
           return this.#answerApplyFailed(
             epoch,
@@ -1686,25 +1690,52 @@ export class RealtimeSession implements VoiceSession {
             invocation,
             refusedChange.message,
           );
-        if (
-          run.disposition === 'ui_only' &&
-          run.outcome.screenUnconfirmed !== true
-        ) {
-          await this.#sendSubmitIntentResult(
-            epoch,
-            callId,
-            this.#settledUpdateResult(run.reply),
+        const settlement = run.outcome.uiSettlement;
+        const matchingSafeSettlement =
+          settlement?.inputId === run.inputId &&
+          settlement.continuation === 'safe' &&
+          settlement.goals.every(
+            ({ status, verdict }) =>
+              (status === 'applied' || status === 'needs_clarification') &&
+              verdict.status !== 'failed',
           );
-          return true;
+        const screenUnconfirmed = run.outcome.screenUnconfirmed === true;
+        const confirmedNoOp =
+          run.disposition === 'ui_only' &&
+          run.outcome.reason === 'completed' &&
+          !screenUnconfirmed &&
+          !run.outcome.settledScreen &&
+          run.changeErrors.length === 0 &&
+          run.changes.length === 0 &&
+          matchingSafeSettlement &&
+          settlement.application.status === 'not_dispatched';
+        let result: SubmitIntentToolResult | undefined;
+        if (
+          run.outcome.settledScreen &&
+          !screenUnconfirmed &&
+          (!settlement ||
+            (matchingSafeSettlement &&
+              settlement.application.status === 'applied'))
+        ) {
+          try {
+            result = this.#buildUpdateResult(
+              run.reply,
+              run.outcome.settledScreen,
+            );
+          } catch {
+            this.#logger.warn('Agent run screen summary unavailable');
+            result = this.#summaryUnavailableResult(run.reply);
+          }
         }
         const reply = run.reply.trim();
         await this.#sendSubmitIntentResult(
           epoch,
           callId,
-          reply
-            ? { ok: true, userMessage: reply }
-            : { ok: true, summary: AGENT_RUN_FINISHED_SUMMARY },
-          'unknown',
+          result ??
+            (reply
+              ? { ok: true, userMessage: reply }
+              : { ok: true, summary: AGENT_RUN_FINISHED_SUMMARY }),
+          result || confirmedNoOp ? undefined : 'unknown',
         );
         return true;
       }
@@ -1715,6 +1746,21 @@ export class RealtimeSession implements VoiceSession {
         });
         return true;
       case 'failed':
+        if (
+          run.disposition === 'ui_only' &&
+          run.outcome?.uiSettlement?.continuation === 'fenced'
+        ) {
+          // Queued runs share the active run's error code. They reached the
+          // Engine, so only their execution, not their submission, was cancelled.
+          if (run.outcome?.reason !== 'cancelled')
+            return this.#answerUnconfirmed(epoch, callId, invocation);
+          invocation.result = { outcome: 'cancelled' };
+          await this.#sendSubmitIntentResult(epoch, callId, {
+            ok: false,
+            summary: 'This request was cancelled before execution.',
+          });
+          return false;
+        }
         return this.#answerApplyFailed(
           epoch,
           callId,

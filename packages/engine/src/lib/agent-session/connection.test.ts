@@ -98,6 +98,8 @@ test('a UI-only reply waits for its own applied acknowledgement before claiming 
   now = 30;
   await connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart: utterance().chart,
@@ -105,7 +107,7 @@ test('a UI-only reply waits for its own applied acknowledgement before claiming 
   });
   await sending;
   expect(events.some((event) => event.type === 'started')).toBe(false);
-  expect(withoutHistoryEvents(events).slice(3)).toEqual([
+  expect(withoutHistoryEvents(events).slice(3)).toMatchObject([
     {
       type: 'message',
       version: AGENT_WIRE_VERSION,
@@ -120,6 +122,11 @@ test('a UI-only reply waits for its own applied acknowledgement before claiming 
       ok: true,
       reason: 'completed',
       reply: 'Your calendar is visible.',
+      uiSettlement: {
+        inputId: 'input-1',
+        application: { status: 'applied', changeId: change.changeId },
+        continuation: 'safe',
+      },
       metrics: {
         turns: 0,
         toolCalls: { requested: 0, admitted: 0 },
@@ -187,6 +194,8 @@ test('the placeholder reaches the browser before a slow Planner is called and ne
     expect(sent).toBe(false);
     await connection.send({
       type: 'ui_applied',
+      acknowledgmentId: MessageId(),
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart: utterance().chart,
@@ -236,6 +245,8 @@ test('a repeated input never repeats its layout or spends another Planner call',
   ]);
   await connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart: utterance().chart,
@@ -271,6 +282,8 @@ test('invalid input and an unknown acknowledgement report their correlation with
   });
   await connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: 'unknown-change',
     chart: utterance().chart,
@@ -372,6 +385,8 @@ test('a UI-only clarification ships its partial change and replies with the ques
   ]);
   await connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart: utterance().chart,
@@ -456,6 +471,8 @@ test('a UI-only clarification from an Engine Planner ships its partial change an
     const change = await untilEvent(events, 'ui_change');
     await connection.send({
       type: 'ui_applied',
+      acknowledgmentId: MessageId(),
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart,
@@ -482,7 +499,7 @@ test('a UI-only clarification from an Engine Planner ships its partial change an
   }
 });
 
-test('a UI-only clarification whose partial Action fails ends its run with ui_apply_failed and no reply', async () => {
+test('a UI-only clarification whose partial Action fails ends its run with ui_apply_unknown and no reply', async () => {
   const events: AgentEvent[] = [];
   const chart = makeGridRequest();
   const { layout, executionPlan } = buildGridResponse({
@@ -510,6 +527,8 @@ test('a UI-only clarification whose partial Action fails ends its run with ui_ap
     const change = await untilEvent(events, 'ui_change');
     await connection.send({
       type: 'ui_applied',
+      acknowledgmentId: MessageId(),
+      status: 'unknown',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart,
@@ -521,8 +540,8 @@ test('a UI-only clarification whose partial Action fails ends its run with ui_ap
       runId: change.runId,
       ok: false,
       reason: 'error',
-      code: 'ui_apply_failed',
-      error: 'The UI change could not be fully applied.',
+      code: 'ui_apply_unknown',
+      error: 'The UI change has an unknown outcome.',
     });
     expect(events.at(-1)).not.toHaveProperty('reply');
     expect(events.some((event) => event.type === 'message')).toBe(false);
@@ -586,6 +605,125 @@ test('a UI-only clarification whose partial change is not acknowledged ends its 
   }
 });
 
+test.each(['ui_apply_unknown', 'ui_ack_timeout'] as const)(
+  'a partial clarification with a failed goal keeps %s and lets an independent queued utterance finish',
+  async (code) => {
+    const time = createFakeAgentRunTime();
+    const events: AgentEvent[] = [];
+    const chart = makeGridRequest();
+    const first = { ...utterance(), chart };
+    const next = {
+      ...first,
+      inputId: MessageId('input-2'),
+      text: 'Show next week',
+    };
+    const planned: string[] = [];
+    const { layout, executionPlan } = buildGridResponse({
+      layout: {
+        positions: [
+          {
+            instanceId: 'calendar-main',
+            position: { row: 0, column: 0 },
+            size: { width: 8, height: 4 },
+          },
+        ],
+      },
+      executionPlan: [{ instanceId: 'calendar-main', action: 'showWeek' }],
+    });
+    const connection = createEngine({
+      logger: silentLogger,
+      retry: false,
+      planner: async ({ request }) => {
+        const [reason] = request.context.updateReasons;
+        if (reason?.type !== 'user_intent' || reason.id === undefined)
+          throw new Error('Missing Planner goal');
+        planned.push(reason.intent);
+        if (reason.intent === next.text)
+          return ok({
+            type: 'needs_clarification',
+            question: 'Which day next week?',
+          });
+        return ok({
+          type: 'needs_clarification',
+          question: 'Which week?',
+          layout,
+          executionPlan,
+          verdicts: [{ id: reason.id, status: 'failed' }],
+        });
+      },
+    }).openConnection({
+      sessionId: SessionId('clarification-failed-goal'),
+      user: null,
+      clock: time.clock.now,
+      scheduleTimeout: time.clock.scheduleTimeout,
+      acknowledgementTimeoutMs: 100,
+    });
+    connection.subscribe((event) => events.push(event));
+    try {
+      const sending = connection.send(first);
+      const change = await untilEvent(events, 'ui_change');
+      expect(change.response.executionPlan).toHaveLength(1);
+      const queued = connection.send(next);
+      expect(planned).toEqual([first.text]);
+      if (code === 'ui_apply_unknown') {
+        await connection.send({
+          type: 'ui_applied',
+          acknowledgmentId: MessageId(),
+          status: 'unknown',
+          version: AGENT_WIRE_VERSION,
+          changeId: change.changeId,
+          chart: { ...chart, layout: change.response.layout },
+          actionOutcomes: [{ ok: false }],
+        });
+      } else time.advance(100);
+      await Promise.all([sending, queued]);
+      const accepted = events.filter((event) => event.type === 'accepted');
+      expect(accepted).toMatchObject([
+        { inputId: first.inputId, runId: change.runId },
+        { inputId: next.inputId, runId: expect.any(String) },
+      ]);
+      expect(accepted[1].runId).not.toBe(change.runId);
+      const terminals = events.filter((event) => event.type === 'finished');
+      expect(terminals).toMatchObject([
+        { runId: change.runId, ok: false, reason: 'error', code },
+        { runId: accepted[1].runId, ok: true, reply: 'Which day next week?' },
+      ]);
+      expect(terminals[0]).not.toHaveProperty('reply');
+      expect(events.filter((event) => event.type === 'message')).toMatchObject([
+        { runId: accepted[1].runId, delta: 'Which day next week?' },
+      ]);
+      expect(events.filter((event) => event.type === 'ui_change')).toEqual([
+        change,
+      ]);
+      expect(planned).toEqual([first.text, next.text]);
+    } finally {
+      connection.close();
+      expect(time.pending()).toBe(0);
+    }
+  },
+);
+
+test('the Engine accepts the largest acknowledgment deadline and rejects the next integer', () => {
+  const engine = createEngine({
+    logger: silentLogger,
+    planner: async () =>
+      ok({ type: 'needs_clarification', question: 'Which week?' }),
+  });
+  const scope = { sessionId: SessionId('deadline-options'), user: null };
+  engine
+    .openConnection({ ...scope, acknowledgementTimeoutMs: 2_147_483_647 })
+    .close();
+  expect(() =>
+    engine.openConnection({
+      ...scope,
+      acknowledgementTimeoutMs: 2_147_483_648,
+    }),
+  ).toThrow(/acknowledgementTimeoutMs/);
+  expect(() =>
+    engine.openConnection({ ...scope, acknowledgementTimeoutMs: 25.5 }),
+  ).toThrow(/acknowledgementTimeoutMs/);
+});
+
 test('a UI-only plan that changes nothing on a confirmed screen replies and finishes without a change or screenUnconfirmed', async () => {
   const events: AgentEvent[] = [];
   const chart = makeTilingRequest({
@@ -647,9 +785,14 @@ test('a failed Planner ends its run once without exposing provider errors or pri
     'accepted',
     'history',
     'error',
+    'history',
     'finished',
   ]);
   const finished = events.filter((event) => event.type === 'finished');
+  expect(events[4]).toMatchObject({
+    type: 'history',
+    entry: { uiOutcome: { failure: { code: finished[0]?.code } } },
+  });
   expect(events[3]).toMatchObject({
     code: finished[0]?.code,
     runId: finished[0]?.runId,
@@ -841,6 +984,8 @@ test('a missing or failed Action outcome cannot turn a UI change into a successf
   expect(events.some((event) => event.type === 'finished')).toBe(false);
   await connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'unknown',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,
@@ -852,7 +997,7 @@ test('a missing or failed Action outcome cannot turn a UI change into a successf
     runId: change.runId,
     ok: false,
     reason: 'error',
-    code: 'ui_apply_failed',
+    code: 'ui_apply_unknown',
   });
   expect(events.at(-1)).not.toHaveProperty('reply');
   expect(events.some((event) => event.type === 'message')).toBe(false);
@@ -1174,6 +1319,8 @@ test('observer-triggered inputs and acknowledgements keep one event order and re
       sends.push(
         connection.send({
           type: 'ui_applied',
+          acknowledgmentId: MessageId(),
+          status: 'applied',
           version: AGENT_WIRE_VERSION,
           changeId: event.changeId,
           chart: utterance().chart,
@@ -1763,6 +1910,8 @@ test('an acknowledgement repeated from the run it finishes is unknown and cannot
   const acknowledge = (changeId: ChangeId) =>
     connection.send({
       type: 'ui_applied',
+      acknowledgmentId: MessageId(),
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId,
       chart: utterance().chart,
@@ -1918,6 +2067,8 @@ const expectErrorObserverSendIsPlanned = async (trigger: unknown) => {
 test('an utterance sent from an unknown acknowledgement error observer is planned without further input', async () => {
   await expectErrorObserverSendIsPlanned({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: 'unknown-change',
     chart: utterance().chart,
@@ -1970,6 +2121,8 @@ test('an utterance queued behind a run is planned when an error observer sends a
         corrected = true;
         void connection.send({
           type: 'ui_applied',
+          acknowledgmentId: MessageId(),
+          status: 'applied',
           version: AGENT_WIRE_VERSION,
           changeId: change.changeId,
           chart,
@@ -1979,6 +2132,8 @@ test('an utterance queued behind a run is planned when an error observer sends a
     });
     await connection.send({
       type: 'ui_applied',
+      acknowledgmentId: MessageId(),
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: change.changeId,
       chart,
@@ -1988,6 +2143,8 @@ test('an utterance queued behind a run is planned when an error observer sends a
     const queuedChange = await untilEvent(events, 'ui_change', 2);
     await connection.send({
       type: 'ui_applied',
+      acknowledgmentId: MessageId(),
+      status: 'applied',
       version: AGENT_WIRE_VERSION,
       changeId: queuedChange.changeId,
       chart,
@@ -2043,7 +2200,7 @@ test('a UI-only utterance reads back as a turn with the Planner reply and its UI
   });
 
   const history = await connection.getHistory();
-  expect(history).toEqual([
+  expect(history).toMatchObject([
     {
       kind: 'turn',
       id: MessageId('input-1'),
@@ -2052,6 +2209,7 @@ test('a UI-only utterance reads back as a turn with the Planner reply and its UI
       userIntent: 'Keep my calendar visible',
       assistantMessage: 'Your calendar is hidden.',
       uiChange: 'applied: "Keep my calendar visible"',
+      uiOutcome: { settlement: { application: { status: 'applied' } } },
     },
     {
       kind: 'turn',
@@ -2060,6 +2218,7 @@ test('a UI-only utterance reads back as a turn with the Planner reply and its UI
       timestamp: 1_700_000_000_000,
       userIntent: 'Hide it again',
       assistantMessage: 'Already there.',
+      uiOutcome: { settlement: { application: { status: 'not_dispatched' } } },
     },
   ]);
   expect(SessionHistoryEntryArraySchema.safeParse(history).success).toBe(true);
@@ -2082,7 +2241,7 @@ test('a UI-only clarification reads back with the question as the reply', async 
   expect(await connection.getHistory()).toEqual([]);
   await connection.send(utterance());
 
-  expect(await connection.getHistory()).toEqual([
+  expect(await connection.getHistory()).toMatchObject([
     {
       kind: 'turn',
       id: MessageId('input-1'),
@@ -2090,6 +2249,9 @@ test('a UI-only clarification reads back with the question as the reply', async 
       timestamp: 7,
       userIntent: 'Keep my calendar visible',
       assistantMessage: 'Which calendar?',
+      uiOutcome: {
+        settlement: { goals: [], application: { status: 'not_dispatched' } },
+      },
     },
   ]);
   connection.close();
@@ -2139,7 +2301,7 @@ test('a UI-only connection interleaves an injected assistant message with its tu
   });
 
   const history = await connection.getHistory();
-  expect(history).toEqual([
+  expect(history).toMatchObject([
     {
       kind: 'turn',
       id: MessageId('input-1'),
@@ -2256,7 +2418,7 @@ test.each([
     });
     expect(events.some((event) => event.type === 'ui_change')).toBe(false);
     const history = await connection.getHistory();
-    expect(history).toEqual([
+    expect(history).toMatchObject([
       {
         kind: 'turn',
         id: MessageId('input-1'),
@@ -2265,6 +2427,8 @@ test.each([
         userIntent: 'Keep my calendar visible',
       },
     ]);
+    expect(history[0]).not.toHaveProperty('assistantMessage');
+    expect(history[0]).not.toHaveProperty('uiChange');
     expect(JSON.stringify(history)).not.toContain('private-');
     connection.close();
   },
@@ -2296,6 +2460,8 @@ test('a UI-only run whose change fails to apply reads back with its UI change an
   const change = await untilEvent(events, 'ui_change');
   await connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'unknown',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,
@@ -2306,10 +2472,10 @@ test('a UI-only run whose change fails to apply reads back with its UI change an
   expect(events.at(-1)).toMatchObject({
     type: 'finished',
     ok: false,
-    code: 'ui_apply_failed',
+    code: 'ui_apply_unknown',
   });
   const history = await connection.getHistory();
-  expect(history).toEqual([
+  expect(history).toMatchObject([
     {
       kind: 'turn',
       id: MessageId('input-1'),
@@ -2320,6 +2486,7 @@ test('a UI-only run whose change fails to apply reads back with its UI change an
         'unknown (some steps may not have run): "Keep my calendar visible"',
     },
   ]);
+  expect(history[0]).not.toHaveProperty('assistantMessage');
   expect(JSON.stringify(history)).not.toContain('untrusted-error-content');
   connection.close();
 });
@@ -2360,7 +2527,8 @@ test('a UI-only run whose change is never acknowledged reads back with its UI ch
       ok: false,
       code: 'ui_ack_timeout',
     });
-    expect(await connection.getHistory()).toEqual([
+    const history = await connection.getHistory();
+    expect(history).toMatchObject([
       {
         kind: 'turn',
         id: MessageId('input-1'),
@@ -2369,8 +2537,10 @@ test('a UI-only run whose change is never acknowledged reads back with its UI ch
         userIntent: 'Keep my calendar visible',
         uiChange:
           'unknown (the screen did not confirm): "Keep my calendar visible"',
+        uiOutcome: { failure: { code: 'ui_ack_timeout' } },
       },
     ]);
+    expect(history[0]).not.toHaveProperty('assistantMessage');
   } finally {
     connection.close();
   }
@@ -2406,6 +2576,8 @@ test('a UI-only clarification with a partial change reads back with the question
   const change = await untilEvent(events, 'ui_change');
   await connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,
@@ -2414,7 +2586,7 @@ test('a UI-only clarification with a partial change reads back with the question
   await sending;
 
   expect(events.at(-1)).toMatchObject({ type: 'finished', ok: true });
-  expect(await connection.getHistory()).toEqual([
+  expect(await connection.getHistory()).toMatchObject([
     {
       kind: 'turn',
       id: MessageId('input-1'),
@@ -2466,6 +2638,8 @@ function acknowledge(
 ): Promise<void> {
   return connection.send({
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,

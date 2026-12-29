@@ -6,7 +6,7 @@ import {
   ActionName,
   defineVessel,
   InstanceId,
-  MessageId,
+  type MessageId,
   VariantName,
   VesselId,
 } from '@maelstrom-co/protocol';
@@ -58,10 +58,13 @@ function makeInstance(override?: Partial<VesselInstance>): VesselInstance {
   };
 }
 
-function makeResponse(instances: VesselInstance[]): MaelstromResponse {
+function makeResponse(
+  requestId: MessageId,
+  instances: VesselInstance[],
+): MaelstromResponse {
   return {
     type: 'maelstrom_response',
-    requestId: MessageId('req-1'),
+    requestId,
     userMessage: '',
     rationale: '',
     executionPlan: [],
@@ -95,7 +98,7 @@ describe('m.useInstance()', () => {
   it('returns untyped props when instance exists', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -147,8 +150,8 @@ describe('m.useInstance()', () => {
     const m = createMaelstrom({ vessels: [entry, weatherEntry] });
 
     const connector = createMockConnector({
-      process: async () =>
-        makeResponse([
+      process: async ({ id }) =>
+        makeResponse(id, [
           makeInstance(),
           {
             instanceId: InstanceId('weather-1'),
@@ -194,7 +197,7 @@ describe('m.useInstance()', () => {
   it('executeAction dispatches to command processor', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -235,11 +238,11 @@ describe('m.useInstance()', () => {
     let callCount = 0;
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         callCount++;
         return callCount === 1
-          ? makeResponse([makeInstance()])
-          : makeResponse([]);
+          ? makeResponse(id, [makeInstance()])
+          : makeResponse(id, []);
       },
     });
 

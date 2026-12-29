@@ -23,6 +23,9 @@ import {
 } from '@maelstrom-co/protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as dispatch from './dispatch';
+import * as frameSize from './frame-size';
+
 // Mock factories are hoisted, so their shared state must be initialized first.
 const createEngineMock = vi.hoisted(() => vi.fn());
 vi.mock('@maelstrom-co/engine', async (importOriginal) => ({
@@ -79,6 +82,10 @@ const chartRequest = encodeEnvelope(
     },
   }),
 );
+
+function asFrame(text: string, format: 'text' | 'buffer') {
+  return format === 'text' ? text : Buffer.from(`[${text}]`).subarray(1, -1);
+}
 
 /** A stub Engine whose handled messages always succeed. */
 function stubEngine(): Engine {
@@ -178,6 +185,52 @@ describe('truncateCloseReason (Finding #1)', () => {
 });
 
 describe('createWebSocketHandlers pre-hello frame handling', () => {
+  it.each(['text', 'buffer'] as const)(
+    'closes a %s hello over the test budget before decoding or dispatch',
+    async (format) => {
+      const text = JSON.stringify({
+        type: 'playground.hello',
+        sessionId: 's-1',
+        apiKey: 'sk-visitor-key-1234567',
+      });
+      const raw = asFrame(text, format);
+      const handlers = createWebSocketHandlers({
+        sharedEngine: null,
+        sharedEngineInitError: null,
+      });
+      const ws = makeFakeWs(false);
+      const socket = ws as unknown as Parameters<typeof handlers.message>[0];
+      const original = frameSize.rejectOversizedFrame;
+      const size = vi
+        .spyOn(frameSize, 'rejectOversizedFrame')
+        .mockImplementationOnce((message) => original(message, 4));
+      const classify = vi.spyOn(dispatch, 'dispatchFrame');
+      const parse = vi.spyOn(JSON, 'parse');
+      const decode =
+        typeof raw === 'string' ? undefined : vi.spyOn(raw, 'toString');
+      createEngineMock.mockClear();
+      try {
+        await handlers.message(socket, raw);
+        expect(size.mock.calls[0]?.[0]).toBe(raw);
+        expect(ws.closedWith).toEqual({
+          code: 1009,
+          reason: 'Workspace frame too large',
+        });
+        expect(ws.sent).toEqual([]);
+        expect(ws.data.helloReceived).toBe(false);
+        expect(createEngineMock).not.toHaveBeenCalled();
+        expect(classify).not.toHaveBeenCalled();
+        expect(parse.mock.calls.some(([input]) => input === text)).toBe(false);
+        if (decode) expect(decode).not.toHaveBeenCalled();
+      } finally {
+        decode?.mockRestore();
+        parse.mockRestore();
+        classify.mockRestore();
+        size.mockRestore();
+      }
+    },
+  );
+
   it('reports configured model metadata only to opted-in sockets without requiring an Engine', () => {
     const handlers = createWebSocketHandlers({
       sharedEngine: null,
@@ -273,25 +326,28 @@ describe('createWebSocketHandlers send paths (local mode)', () => {
   );
   // makeFakeWs() defaults to the server-owned key path, which dispatches
   // without waiting for a browser handshake.
-  it('sends a maelstrom_response for a chart_request', async () => {
-    const handlers = createWebSocketHandlers({
-      sharedEngine: stubEngine(),
-      sharedEngineInitError: null,
-    });
+  it.each(['text', 'buffer'] as const)(
+    'sends a maelstrom_response for a %s chart_request',
+    async (format) => {
+      const handlers = createWebSocketHandlers({
+        sharedEngine: stubEngine(),
+        sharedEngineInitError: null,
+      });
 
-    const ws = makeFakeWs();
-    await handlers.message(
-      ws as unknown as Parameters<typeof handlers.message>[0],
-      chartRequest,
-    );
+      const ws = makeFakeWs();
+      await handlers.message(
+        ws as unknown as Parameters<typeof handlers.message>[0],
+        asFrame(chartRequest, format),
+      );
 
-    // Regression guard: deleting `case 'reply': ws.send(result.wire)` from
-    // createWebSocketHandlers would leave this suite green without this
-    // assertion, since nothing else in the file drives a real chart_request
-    // through to a reply.
-    expect(ws.sent).toHaveLength(1);
-    expect(ws.sent[0]).toContain('maelstrom_response');
-  });
+      // Regression guard: deleting `case 'reply': ws.send(result.wire)` from
+      // createWebSocketHandlers would leave this suite green without this
+      // assertion, since nothing else in the file drives a real chart_request
+      // through to a reply.
+      expect(ws.sent).toHaveLength(1);
+      expect(ws.sent[0]).toContain('maelstrom_response');
+    },
+  );
 
   it('sends no result or error frame for a legacy assistant_message', async () => {
     const handlers = createWebSocketHandlers({
@@ -492,6 +548,8 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
           sessionId: SessionId('s-1'),
           input: {
             type: 'ui_applied',
+            acknowledgmentId: MessageId(),
+            status: 'applied',
             version: AGENT_WIRE_VERSION,
             changeId: change.changeId,
             chart,
@@ -513,24 +571,23 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
   async function sendAcknowledgedUtterance(
     handlers: ReturnType<typeof createWebSocketHandlers>,
     ws: ReturnType<typeof makeFakeWs>,
+    format: 'text' | 'buffer' = 'text',
   ) {
     const socket = ws as unknown as Parameters<typeof handlers.message>[0];
-    const utteranceFrame = handlers.message(
-      socket,
-      encodeEnvelope(
-        AgentInputMessage({
-          sessionId: SessionId('s-1'),
-          input: {
-            type: 'utterance',
-            version: AGENT_WIRE_VERSION,
-            inputId: MessageId('input-1'),
-            text: 'move the notes',
-            source: 'text',
-            chart,
-          },
-        }),
-      ),
+    const frame = encodeEnvelope(
+      AgentInputMessage({
+        sessionId: SessionId('s-1'),
+        input: {
+          type: 'utterance',
+          version: AGENT_WIRE_VERSION,
+          inputId: MessageId('input-1'),
+          text: 'move the notes',
+          source: 'text',
+          chart,
+        },
+      }),
     );
+    const utteranceFrame = handlers.message(socket, asFrame(frame, format));
     await vi.waitFor(() => {
       expect(agentEvents(ws.sent).map((event) => event.type)).toContain(
         'ui_change',
@@ -547,6 +604,8 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
           sessionId: SessionId('s-1'),
           input: {
             type: 'ui_applied',
+            acknowledgmentId: MessageId(),
+            status: 'applied',
             version: AGENT_WIRE_VERSION,
             changeId: change.changeId,
             chart,
@@ -557,6 +616,19 @@ describe('createWebSocketHandlers agent frames (UI-only route)', () => {
     );
     await utteranceFrame;
   }
+
+  it('settles an utterance from a sliced Buffer on the native route', async () => {
+    const handlers = createWebSocketHandlers({
+      sharedEngine: await uiOnlyEngine(),
+      sharedEngineInitError: null,
+    });
+    const ws = makeFakeWs();
+    await sendAcknowledgedUtterance(handlers, ws, 'buffer');
+    expect(agentEvents(ws.sent).at(-1)).toMatchObject({
+      type: 'finished',
+      ok: true,
+    });
+  });
 
   async function requestHistory(
     handlers: ReturnType<typeof createWebSocketHandlers>,

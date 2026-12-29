@@ -3,8 +3,10 @@ import {
   type ActionName,
   type CapabilityOptionOmission,
   type CapabilitySnapshot,
+  ChartDimensionsSchema,
   type ChartRequest,
   ChartRequestMessage,
+  ChartRequestSchema,
   type ChartResizeReason,
   describeDuplicateTilingLeaf,
   findFirstDuplicateTilingLeaf,
@@ -24,6 +26,7 @@ import {
   tilingLeafInstanceId,
   toError,
   type UpdateReason,
+  UpdateReasonSchema,
   type VariantName,
   type VesselMutationReason,
 } from '@maelstrom-co/protocol';
@@ -36,6 +39,7 @@ import type {
 } from '../command-processor/action-runner.types.js';
 import type { CommandBatchResult } from '../command-processor/command-batch-result.js';
 import { CommandProcessor } from '../command-processor/command-processor.js';
+import type { ApplicationActionOutcome } from '../connection-manager/application-settlement.js';
 import { ConnectionManager } from '../connection-manager/connection-manager.js';
 import type {
   AssistantMessage,
@@ -43,7 +47,14 @@ import type {
   EngineConnector,
   PushConnector,
 } from '../connection-manager/connector.types.js';
-import { isAcknowledgedAssistantConnector } from '../connection-manager/connector.types.js';
+import {
+  chartRequestDiscards,
+  consumeChartRequestPreparationFailure,
+  chartRequestTerminals,
+  isAcknowledgedAssistantConnector,
+  WireEngineError,
+} from '../connection-manager/connector.types.js';
+import { nativeChartResponseSource } from '../connection-manager/native-chart-response.js';
 import { DiagnosticChannel } from '../diagnostic-channel.js';
 import type { Unsubscribe } from '../types.js';
 import { UpdateCoordinator } from '../update-coordination/update-coordinator.js';
@@ -59,6 +70,7 @@ import {
 } from './agent-conversation.js';
 import { AgentHistoryTracker } from './agent-history-tracker.js';
 import { AgentRunTracker } from './agent-run-tracker.js';
+import { ApplicationAcknowledgment } from './application-acknowledgment.js';
 import { buildChartRequest } from './build-chart-request.js';
 import { ConnectorSupersededError } from './connector-superseded-error.js';
 import type {
@@ -69,6 +81,7 @@ import type {
 import { IntentScheduler } from './intent-scheduler.js';
 import type {
   EnqueueIntentOptions,
+  IntentResponse,
   IntentResult,
   IntentSchedulerView,
   IntentScope,
@@ -91,6 +104,12 @@ import type { RequestOutcomeView } from './request-outcome.types.js';
 // while a swap means the response speaks for a connector this Orchestrator no
 // longer uses.
 type FenceReason = 'disposed' | 'superseded';
+
+type AgentChangeEvidence = {
+  dispatchAttempted: boolean;
+  chart?: ChartRequest;
+  screen?: UIStructuralSnapshot;
+};
 
 type FencedSend =
   | { readonly kind: 'ok'; readonly response: MaelstromResponse }
@@ -154,7 +173,7 @@ export class Orchestrator {
   // Not `readonly`: a setter replaces this object rather than writing through
   // it, so every field can stay `readonly` and the compiler rejects the
   // second, unguarded write path a mutable field would leave open.
-  #config: ResolvedOrchestratorOptions;
+  #config: ReturnType<typeof resolveOrchestratorOptions>;
   readonly #logger: Logger;
 
   // Composed microkernels
@@ -172,8 +191,7 @@ export class Orchestrator {
   readonly #intentScheduler: IntentScheduler;
   readonly #requestOutcomes: RequestOutcomeRecorder;
   #automaticPending = false;
-  // Immediate responses settle flush waiters before actions finish. New waiters
-  // in that interval belong to buffered work, not the delivered response.
+  // Once an immediate response is delivered, new waiters belong to buffered work.
   #immediateResponseDelivered = false;
   #localActions = 0;
   #isDisposed = false;
@@ -184,6 +202,7 @@ export class Orchestrator {
   // microkernels and outlive any connector.
   #unsubPush: (() => void) | null = null;
   #connectorEpoch = 0;
+  #applicationAcknowledgment: ApplicationAcknowledgment;
   // Vessel mutations invoked while disconnected/reconnecting are held here
   // instead of flushed into a closed connector; replayed once
   // 'connection_status_changed' reports 'connected' (mirrors ChartManager's
@@ -194,11 +213,15 @@ export class Orchestrator {
   constructor(connector: EngineConnector, options: OrchestratorOptions = {}) {
     this.#connector = connector;
     this.#config = resolveOrchestratorOptions(options);
+    this.#applicationAcknowledgment = new ApplicationAcknowledgment(
+      this.#config.applicationAcknowledgmentTimeoutMs,
+    );
     this.diagnostics = new DiagnosticChannel(this.#config.sessionId);
     this.#logger = new Logger(this.#config.debug, 'Orchestrator');
     this.#requestOutcomes = new RequestOutcomeRecorder(this.#logger);
     this.#intentScheduler = new IntentScheduler(options.intentQueue ?? {}, {
       ready: () =>
+        !this.#applicationAcknowledgment.error &&
         this.#localActions === 0 &&
         this.#commandProcessor.store.state.status === 'idle' &&
         this.#commandProcessor.queueLength === 0,
@@ -208,10 +231,15 @@ export class Orchestrator {
       onActiveDeadline: () =>
         this.#requestCoordinator.resolveFlushPromises(null),
       automatic: () => {
-        if (!this.#automaticPending) return;
+        if (
+          !this.#automaticPending ||
+          !ChartDimensionsSchema.safeParse(this.#chartManager.getDimensions())
+            .success
+        )
+          return;
         this.#automaticPending = false;
         void this.flushUpdates().catch((error) => {
-          this.#requestCoordinator.rejectFlushPromises(toError(error));
+          this.#logger.error('Automatic flush failed', error);
         });
       },
     });
@@ -426,7 +454,7 @@ export class Orchestrator {
    *
    * `events` delivers the raw events. Every payload is the protocol object
    * the agent sent, unchanged,
-   * except `accepted`, `ui_change` and `conversation_lost`, which the
+   * except `accepted`, `ui_change`, `terminal_unconfirmed` and `conversation_lost`, which the
    * Orchestrator builds itself.
    *
    * - `accepted`: the agent accepts an input. It carries the `inputId` that
@@ -438,6 +466,8 @@ export class Orchestrator {
    * - `placeholder`: the agent sends text to show while it works on an input.
    * - `message`: the agent streams part of a conversational reply.
    * - `finished`: an Agent Run ends, whatever the reason.
+   * - `terminal_unconfirmed`: the terminal did not confirm the outcome of
+   *   the named run. Late local Action evidence does not reopen that run.
    * - `error`: the agent reports a failure that is not an Agent Run's own
    *   ending, such as an admission rejection. It carries the `inputId` when
    *   the failure relates to an input. It also reports a failed loop-driven UI
@@ -586,6 +616,8 @@ export class Orchestrator {
    * response is dispatched as one atomic batch — layout first, then actions
    * — before the legacy response/flush promises resolve. These promises do not
    * certify action success. Use {@link enqueueIntent} for exact-batch outcomes.
+   * On native dispatch, await the response's `agentResult` for the correlated
+   * terminal. Aggregate goal failure can accompany a confirmed application.
    *
    * Single-flight includes response application and active local commands, not
    * just network time. Older accepted users also take priority. This rejects
@@ -604,6 +636,9 @@ export class Orchestrator {
    *   disconnected out from under this request. Both shapes mean the intent
    *   may have effects; do not automatically retry uncertain work.
    * - `Error('Orchestrator is disposed')` — called after {@link dispose}.
+   * - the acknowledgment error — a previous application acknowledgment failed
+   *   or expired. Install a different connector before planning again; never
+   *   automatically replay the uncertain intent.
    *
    * INVARIANTS:
    * - Whenever a fenced outcome discards the response, the updates that rode
@@ -613,16 +648,20 @@ export class Orchestrator {
    *   request was legitimately issued, it simply is never dispatched into a
    *   torn-down CommandProcessor.
    */
-  async processIntent(intent: string): Promise<MaelstromResponse> {
+  async processIntent(intent: string): Promise<IntentResponse> {
     if (this.#isDisposed) {
       throw new Error('Orchestrator is disposed');
     }
+    if (this.#applicationAcknowledgment.error)
+      throw this.#applicationAcknowledgment.error;
     if (!this.#intentScheduler.acquire()) {
       throw new RequestInFlightError();
     }
+    const epoch = this.#connectorEpoch;
     let applying = false;
     try {
       const pendingUpdates = this.#updateCoordinator.takeCoalesced();
+      this.#automaticPending = false;
       const updates: UpdateReason[] = [
         ...pendingUpdates,
         { type: 'user_intent', intent },
@@ -655,25 +694,45 @@ export class Orchestrator {
       this.#intentScheduler.applying();
       const reason = isFenced('application notification completed');
       if (reason) {
-        this.#discardResponse(request.id, reason);
+        this.#discardResponse(request.id, reason, outcome.response);
         this.#recoverFencedRequest(pendingUpdates);
         if (reason === 'superseded') throw new ConnectorSupersededError();
         return outcome.response;
       }
+      const acknowledgment = this.#applicationAcknowledgment;
+      const hasHook = this.#connector.applicationSettled !== undefined;
       const settlement = this.#dispatchSettledResponse(
         outcome.response,
         request.id,
       );
       applying = true;
       this.#immediateResponseDelivered = true;
+      const resolveJoined =
+        hasHook && !isFenced()
+          ? this.#requestCoordinator.takeFlushResolvers()
+          : undefined;
+      const cancelJoined = () => resolveJoined?.(null);
+      if (resolveJoined) {
+        if (acknowledgment.signal.aborted) cancelJoined();
+        else
+          acknowledgment.signal.addEventListener('abort', cancelJoined, {
+            once: true,
+          });
+      }
       void settlement.finally(() => {
+        acknowledgment.signal.removeEventListener('abort', cancelJoined);
+        resolveJoined?.(
+          acknowledgment.error || isFenced() ? null : outcome.response,
+        );
         this.#immediateResponseDelivered = false;
         this.#intentScheduler.release();
       });
-      this.#requestCoordinator.resolveFlushPromises(outcome.response);
+      if (!hasHook && !isFenced())
+        this.#requestCoordinator.resolveFlushPromises(outcome.response);
       return outcome.response;
     } catch (error) {
-      this.#requestCoordinator.rejectFlushPromises(toError(error));
+      if (!this.#isDisposed && epoch === this.#connectorEpoch)
+        this.#requestCoordinator.rejectFlushPromises(toError(error));
       throw error;
     } finally {
       if (!applying) this.#intentScheduler.release();
@@ -699,6 +758,8 @@ export class Orchestrator {
    * - `not_submitted`: the message never left the client, because the
    *   Orchestrator is disposed or not connected, or the connector cannot carry
    *   agent inputs, as with `HttpConnector`.
+   * An acknowledged UI-only run can include its own detached structural screen
+   * under `outcome.settledScreen`. Later changes do not update that snapshot.
    *
    * INVARIANTS:
    * - Never throws and never reports busy. It does not wait for an intent, a
@@ -786,6 +847,7 @@ export class Orchestrator {
     live: () => boolean,
     ticketId: string,
   ): Promise<IntentResult> {
+    const epoch = this.#connectorEpoch;
     if (!live())
       return {
         status: 'unknown',
@@ -793,59 +855,105 @@ export class Orchestrator {
       };
     const pendingUpdates = this.#updateCoordinator.takeCoalesced();
     this.#automaticPending = false;
+    let requestId: MessageId | undefined;
+    let received: MaelstromResponse | undefined;
     try {
       const request = this.#newRequest([
         ...pendingUpdates,
         { type: 'user_intent', intent },
       ]);
+      requestId = request.id;
       const isFenced = this.#captureFence(`Response ${request.id}`);
-      const outcome = await this.#sendFenced(request, pendingUpdates);
+      let outcome: FencedSend;
+      try {
+        outcome = await this.#sendFenced(request, pendingUpdates);
+      } catch (error) {
+        if (
+          error instanceof WireEngineError &&
+          error.agentOutcome?.type === 'refused' &&
+          error.agentOutcome.inputId === request.id
+        ) {
+          if (live() && !isFenced())
+            this.#requestCoordinator.rejectFlushPromises(error);
+          return { status: 'failed', error, agentOutcome: error.agentOutcome };
+        }
+        throw error;
+      }
+      if (outcome.kind !== 'rejected') received = outcome.response;
       if (outcome.kind !== 'ok' || !live()) {
         if (outcome.kind === 'ok') {
-          this.#discardResponse(request.id, 'retired');
+          this.#discardResponse(request.id, 'retired', outcome.response);
           this.#recoverFencedRequest(pendingUpdates);
         }
-        this.#requestCoordinator.resolveFlushPromises(null);
+        const error =
+          outcome.kind === 'rejected'
+            ? outcome.error
+            : new Error('Intent response fenced');
         return {
           status: 'unknown',
-          error:
-            outcome.kind === 'rejected'
-              ? outcome.error
-              : new Error('Intent response fenced'),
+          error,
+          ...nativeOutcome(error, requestId, received),
         };
       }
       this.#intentScheduler.applying();
       const reason = isFenced('application notification completed');
       if (reason || !live()) {
-        this.#discardResponse(request.id, reason ?? 'retired');
+        this.#discardResponse(
+          request.id,
+          reason ?? 'retired',
+          outcome.response,
+        );
         this.#recoverFencedRequest(pendingUpdates);
+        const error = new Error('Intent response fenced');
         return {
           status: 'unknown',
-          error: new Error('Intent response fenced'),
+          error,
+          ...nativeOutcome(error, requestId, received),
         };
       }
       this.#requestOutcomes.planned(ticketId, outcome.response.executionPlan);
       const plannedReason = isFenced('request outcome notification completed');
       if (plannedReason || !live()) {
-        this.#discardResponse(request.id, plannedReason ?? 'retired');
+        this.#discardResponse(
+          request.id,
+          plannedReason ?? 'retired',
+          outcome.response,
+        );
         this.#recoverFencedRequest(pendingUpdates);
+        const error = new Error('Intent response fenced');
         return {
           status: 'unknown',
-          error: new Error('Intent response fenced'),
+          error,
+          ...nativeOutcome(error, requestId, received),
         };
       }
       const settlement = await this.#dispatchSettledResponse(
         outcome.response,
         request.id,
+        'request',
         (result) => this.#requestOutcomes.settled(ticketId, result.actions),
       );
-      this.#requestCoordinator.resolveFlushPromises(outcome.response);
-      return settlement.status === 'applied'
-        ? { status: 'applied', response: outcome.response }
-        : settlement;
+      if (
+        live() &&
+        !isFenced('application acknowledgment completed') &&
+        !this.#applicationAcknowledgment.error
+      )
+        this.#requestCoordinator.resolveFlushPromises(outcome.response);
+      if (settlement.status === 'applied')
+        return { status: 'applied', response: outcome.response };
+      return {
+        ...settlement,
+        ...nativeOutcome(settlement.error, requestId, received),
+      };
     } catch (error) {
-      this.#requestCoordinator.rejectFlushPromises(toError(error));
-      return { status: 'unknown', error: toError(error) };
+      const failure = toError(error);
+      if (live() && !this.#isDisposed && epoch === this.#connectorEpoch)
+        this.#requestCoordinator.rejectFlushPromises(failure);
+      return {
+        status: 'unknown',
+        error: failure,
+        ...nativeOutcome(failure, requestId, received),
+      };
     }
   }
 
@@ -869,7 +977,9 @@ export class Orchestrator {
    * RESOLVES `null` — deliberately the same value for every "nothing landed"
    * case, because none of them is a failure the caller can act on:
    * - the Orchestrator is disposed;
+   * - the current or an earlier application acknowledgment failed or expired;
    * - nothing was buffered;
+   * - the Chart has no usable dimensions yet; buffered updates wait for recovery;
    * - disconnect removed buffered work waiting for a future engine turn;
    * - a concurrent {@link setConnector} superseded the response, which was
    *   therefore never applied (the updates are requeued for the next flush);
@@ -882,15 +992,23 @@ export class Orchestrator {
    * connector — an ordinary failure, not a fenced one, is never swallowed.
    */
   async flushUpdates(): Promise<MaelstromResponse | null> {
-    if (this.#isDisposed) return null;
+    if (this.#isDisposed || this.#applicationAcknowledgment.error) return null;
 
     if (!this.#updateCoordinator.hasPending()) return null;
+    if (
+      !ChartDimensionsSchema.safeParse(this.#chartManager.getDimensions())
+        .success
+    ) {
+      this.#automaticPending = true;
+      return null;
+    }
     if (!this.#intentScheduler.acquire()) {
       this.#automaticPending = true;
       this.#intentScheduler.wake();
       return this.#requestCoordinator.queueFlush();
     }
     this.#automaticPending = false;
+    const epoch = this.#connectorEpoch;
     const updates = this.#updateCoordinator.takeCoalesced();
     try {
       const request = this.#newRequest(updates);
@@ -900,7 +1018,7 @@ export class Orchestrator {
       this.#intentScheduler.applying();
       const reason = isFenced('application notification completed');
       if (reason) {
-        this.#discardResponse(request.id, reason);
+        this.#discardResponse(request.id, reason, outcome.response);
         this.#recoverFencedRequest(updates);
         return null;
       }
@@ -910,10 +1028,16 @@ export class Orchestrator {
         this.#logger.error('Timer-flush dispatch failed', error);
         throw error;
       }
+      if (
+        isFenced('application acknowledgment completed') ||
+        this.#applicationAcknowledgment.error
+      )
+        return null;
       this.#requestCoordinator.resolveFlushPromises(outcome.response);
       return outcome.response;
     } catch (error) {
-      this.#requestCoordinator.rejectFlushPromises(toError(error));
+      if (!this.#isDisposed && epoch === this.#connectorEpoch)
+        this.#requestCoordinator.rejectFlushPromises(toError(error));
       throw error;
     } finally {
       this.#intentScheduler.release();
@@ -1212,10 +1336,16 @@ export class Orchestrator {
     this.#unsubPush?.();
     this.#unsubPush = null;
 
+    this.#requestCoordinator.resolveFlushPromises(null);
     this.#connector = next;
     this.#connectorEpoch += 1;
     this.#intentScheduler.retire('connector_replaced');
-    this.#requestCoordinator.resolveFlushPromises(null);
+    this.#applicationAcknowledgment.retire(
+      new Error('Application acknowledgment retired'),
+    );
+    this.#applicationAcknowledgment = new ApplicationAcknowledgment(
+      this.#config.applicationAcknowledgmentTimeoutMs,
+    );
     this.#connectionManager.setConnector(next);
     this.#requestCoordinator.setConnector(next);
 
@@ -1239,6 +1369,9 @@ export class Orchestrator {
 
     this.#isDisposed = true;
     this.#intentScheduler.retire('disposed');
+    this.#applicationAcknowledgment.retire(
+      new Error('Application acknowledgment retired'),
+    );
     for (const [requestId, phase] of this.#diagnosticPending)
       this.diagnostics.emit(
         phase === 'request'
@@ -1286,10 +1419,16 @@ export class Orchestrator {
       'dimensions_changed',
       (event) => {
         if (
+          event.planningChanged &&
           this.#connectionManager.store.state.connectionStatus === 'connected'
         ) {
           this.scheduleUpdate(event.resize);
         }
+        if (
+          this.#automaticPending &&
+          ChartDimensionsSchema.safeParse(event.current).success
+        )
+          this.#intentScheduler.wake();
       },
     );
     this.#unsubscribers.push(unsubDimensions);
@@ -1408,21 +1547,17 @@ export class Orchestrator {
   // Fencing a request costs more than dropping its response, because the
   // request already carried these updates out of the coordinator — nothing
   // else replays them, so without requeuing they are gone for good instead of
-  // riding the next flush. And every flush that queued behind the fenced
-  // request via queueFlush() has to be settled here or it hangs until an
-  // unrelated later request happens to resolve it with an irrelevant
-  // response. `null`, not the response: it was never applied, and `null` is
-  // already what flushUpdates() returns when there is nothing to report.
+  // riding the next flush. The connector swap or disposal already retired the
+  // old flush waiters. Any current waiters belong to the new connector.
   #recoverFencedRequest(ownedUpdates: readonly UpdateReason[]): void {
     // Debug, not warn: the fence itself already warned, and this is the
     // recovery it triggered rather than a second thing going wrong.
     this.#logger.debug(
-      `Recovering fenced request: requeued ${ownedUpdates.length} update reason(s), settled queued flushes with null`,
+      `Recovering fenced request: requeued ${ownedUpdates.length} update reason(s)`,
     );
     const newerUpdates = this.#updateCoordinator.takeCoalesced();
     for (const update of [...ownedUpdates, ...newerUpdates])
       this.#updateCoordinator.schedule(update);
-    this.#requestCoordinator.resolveFlushPromises(null);
   }
 
   // A swap supersedes an in-flight request two ways, not one: the old
@@ -1445,13 +1580,26 @@ export class Orchestrator {
     } catch (err) {
       const error = toError(err);
       const reason = isFenced(`send rejected: ${error.message}`);
-      if (!reason) throw err;
+      if (!reason) {
+        if (consumeChartRequestPreparationFailure(request, error)) {
+          // The intent belongs to its caller. Preserve valid background reasons
+          // without scheduling another attempt or displacing newer updates.
+          this.#updateCoordinator.retain(
+            ownedUpdates.filter(
+              (update) =>
+                update.type !== 'user_intent' &&
+                UpdateReasonSchema.safeParse(update).success,
+            ),
+          );
+        }
+        throw err;
+      }
       this.#recoverFencedRequest(ownedUpdates);
       return { kind: 'rejected', reason, error };
     }
     const reason = isFenced('response arrived after the fence closed');
     if (reason) {
-      this.#discardResponse(request.id, reason);
+      this.#discardResponse(request.id, reason, response);
       this.#recoverFencedRequest(ownedUpdates);
       return { kind: 'stale', reason, response };
     }
@@ -1517,16 +1665,26 @@ export class Orchestrator {
     }
   }
 
-  // A Layout refusal settles `failed` and abandons the Actions, so
-  // `onActionsCompleted` never fires for it. `onCommandComplete` runs
-  // synchronously after each command of this batch, so its last call precedes
-  // the next queued batch.
   #dispatchSettledResponse(
     response: MaelstromResponse,
     requestId?: MessageId,
+    source: 'request' | 'push' = 'request',
     onActionsCompleted?: (result: BatchExecutionResult) => void,
-    onCommandComplete?: () => void,
+    agentChange?: AgentChangeEvidence,
   ): Promise<CommandBatchResult> {
+    const connector = this.#connector;
+    const epoch = this.#connectorEpoch;
+    const acknowledgment = this.#applicationAcknowledgment;
+    const retireAcknowledgment = (error: Error) => {
+      acknowledgment.retire(error);
+      if (!this.#isDisposed && epoch === this.#connectorEpoch)
+        this.#requestCoordinator.resolveFlushPromises(null);
+    };
+    if (source === 'request' && acknowledgment.error)
+      return Promise.resolve<CommandBatchResult>({
+        status: 'unknown',
+        error: acknowledgment.error,
+      });
     const layoutCommand = {
       kind: 'set_layout' as const,
       layout: response.layout,
@@ -1599,29 +1757,145 @@ export class Orchestrator {
         }),
       );
     }
-    const releaseActionsListener = onActionsCompleted
-      ? this.#commandProcessor.events.on('actions_completed', (e) => {
-          if (e.command === actionsCommand) onActionsCompleted(e.result);
-        })
-      : undefined;
-    const releaseCompleteListener = onCommandComplete
-      ? this.#commandProcessor.events.on('command_complete', (e) => {
-          if (e.command === layoutCommand || e.command === actionsCommand)
-            onCommandComplete();
-        })
-      : undefined;
-    const settlement = this.#commandProcessor.dispatchSettled(
-      layoutCommand,
-      actionsCommand,
-    );
-    if (releaseActionsListener) void settlement.finally(releaseActionsListener);
-    if (releaseCompleteListener)
-      void settlement.finally(releaseCompleteListener);
-    return settlement;
+    const notifyApplicationSettled =
+      source === 'request' && requestId
+        ? connector.applicationSettled?.bind(connector)
+        : undefined;
+    let actions: ApplicationActionOutcome[] = [];
+    let chart: UIStructuralSnapshot | undefined;
+    let chartRequest: ChartRequest | undefined;
+    let captureError: Error | undefined;
+    let captured = false;
+    const capture = () => {
+      // A throwing Actions command emits both processing_error and command_complete.
+      if (captured) return;
+      captured = true;
+      try {
+        if (notifyApplicationSettled) {
+          const snapshot = this.getStructuralSnapshot();
+          chart = {
+            ...snapshot,
+            layoutMode: snapshot.layout?.type ?? snapshot.layoutMode,
+          };
+        }
+        chartRequest = this.#captureObservedChart();
+      } catch (error) {
+        captureError = toError(error);
+      }
+      if (agentChange) agentChange.chart = chartRequest;
+      if (agentChange && chartRequest) {
+        try {
+          const snapshot = this.getStructuralSnapshot();
+          const screen = structuredClone({
+            ...snapshot,
+            layoutMode: snapshot.layout?.type ?? snapshot.layoutMode,
+          });
+          freezeSnapshot(screen);
+          agentChange.screen = screen;
+        } catch (error) {
+          this.#logger.warn(
+            'Agent application screen summary unavailable',
+            error,
+          );
+        }
+      }
+    };
+    const dispatch = (): Promise<CommandBatchResult> => {
+      const releases: Unsubscribe[] = [];
+      const release = () => {
+        for (const unsubscribe of releases) unsubscribe();
+      };
+      const events = this.#commandProcessor.events;
+      try {
+        if (notifyApplicationSettled || onActionsCompleted) {
+          releases.push(
+            events.on('actions_completed', (event) => {
+              if (event.command !== actionsCommand) return;
+              if (notifyApplicationSettled)
+                actions = event.result.actions.map((action) => ({
+                  instanceId: action.instanceId,
+                  action: action.action,
+                  succeeded: !action.skipped && action.result.ok,
+                }));
+              onActionsCompleted?.(event.result);
+            }),
+          );
+        }
+        if (notifyApplicationSettled || agentChange) {
+          releases.push(
+            events.on('command_complete', (event) => {
+              if (event.command === actionsCommand) capture();
+            }),
+            events.on('processing_error', (event) => {
+              if (
+                event.command === layoutCommand ||
+                event.command === actionsCommand
+              )
+                capture();
+            }),
+          );
+        }
+        if (agentChange) agentChange.dispatchAttempted = true;
+        const batch = this.#commandProcessor.dispatchSettled(
+          layoutCommand,
+          actionsCommand,
+        );
+        if (releases.length) void batch.then(release, release);
+        return batch;
+      } catch (error) {
+        release();
+        throw error;
+      }
+    };
+    const withCaptureOutcome = (
+      batch: CommandBatchResult,
+    ): CommandBatchResult =>
+      captureError ? { status: 'unknown', error: captureError } : batch;
+    if (!notifyApplicationSettled || !requestId) {
+      const batch = dispatch();
+      return agentChange ? batch.then(withCaptureOutcome) : batch;
+    }
+    const settle = async (): Promise<CommandBatchResult> => {
+      try {
+        const result = withCaptureOutcome(await dispatch());
+        if (this.#isDisposed || epoch !== this.#connectorEpoch) {
+          return {
+            status: 'unknown',
+            error: new Error('Application settlement retired'),
+          };
+        }
+        if (!chart) {
+          const error =
+            captureError ?? new Error('Application settlement missing');
+          retireAcknowledgment(error);
+          return { status: 'unknown', error };
+        }
+        const settlement = { requestId, result, actions, chart, chartRequest };
+        await acknowledgment.wait(async (signal) => {
+          try {
+            await notifyApplicationSettled(settlement, signal);
+          } catch (error) {
+            throw captureError ?? error;
+          }
+          if (captureError) throw captureError;
+        });
+        if (this.#isDisposed || epoch !== this.#connectorEpoch) {
+          return {
+            status: 'unknown',
+            error: new Error('Application acknowledgment retired'),
+          };
+        }
+        if (result.status === 'unknown') retireAcknowledgment(result.error);
+        return result;
+      } catch (error) {
+        const failure = toError(error);
+        retireAcknowledgment(failure);
+        return { status: 'unknown', error: failure };
+      }
+    };
+    return settle();
   }
 
-  // The command processor refuses new listeners once disposed, so a change
-  // arriving during teardown settles `unknown` instead of dispatching.
   async #dispatchAgentChange(
     response: MaelstromResponse,
   ): Promise<SettledAgentChange> {
@@ -1636,25 +1910,48 @@ export class Orchestrator {
       };
     }
     let actions: readonly ActionRecord[] | undefined;
-    let chart: ChartRequest | undefined;
-    const batch = await this.#dispatchSettledResponse(
-      response,
-      response.requestId,
-      (result) => {
-        actions = result.actions;
-      },
-      () => {
-        chart = this.#buildChart([]);
-      },
-    );
-    return { batch, actions, chart };
+    const evidence: AgentChangeEvidence = { dispatchAttempted: false };
+    try {
+      const batch = await this.#dispatchSettledResponse(
+        response,
+        response.requestId,
+        'push',
+        (result) => {
+          actions = result.actions;
+        },
+        evidence,
+      );
+      return { batch, actions, chart: evidence.chart, screen: evidence.screen };
+    } catch (error) {
+      let failure = toError(error);
+      // Listener setup can fail synchronously before dispatch. Only then can
+      // the current Chart stand for the unchanged batch at refusal.
+      if (!evidence.dispatchAttempted) {
+        this.#diagnosticPending.delete(response.requestId);
+        try {
+          evidence.chart = this.#captureObservedChart();
+        } catch (captureError) {
+          failure = toError(captureError);
+        }
+      }
+      return {
+        batch: { status: 'unknown', error: failure },
+        actions,
+        chart: evidence.chart,
+      };
+    }
   }
 
   #dispatchResponse(response: MaelstromResponse, requestId?: MessageId): void {
-    void this.#dispatchSettledResponse(response, requestId);
+    void this.#dispatchSettledResponse(response, requestId, 'push');
   }
 
-  #discardResponse(requestId: MessageId, reason: string): void {
+  #discardResponse(
+    requestId: MessageId,
+    reason: string,
+    response: MaelstromResponse,
+  ): void {
+    chartRequestDiscards.get(nativeChartResponseSource(response))?.();
     if (this.#diagnosticPending.get(requestId) !== 'received') return;
     this.#diagnosticPending.delete(requestId);
     this.diagnostics.emit(
@@ -1965,6 +2262,47 @@ export class Orchestrator {
       config: { layoutMode: this.#config.layoutMode },
     });
   }
+
+  #captureObservedChart(): ChartRequest {
+    const { layout, instances } = this.#commandProcessor.store.state;
+    const dimensions = this.#chartManager.getDimensions();
+    // Use transport JSON semantics for opaque Vessel values before saving evidence.
+    const chart = buildChartRequest({
+      updates: [],
+      instances,
+      chartDimensions:
+        ChartDimensionsSchema.safeParse(dimensions).data ??
+        this.#chartManager.getLastUsableDimensions() ??
+        dimensions,
+      layout,
+      vessels: this.#vesselManager.getAll(),
+      config: { layoutMode: layout?.type ?? this.#config.layoutMode },
+    });
+    return ChartRequestSchema.parse(JSON.parse(JSON.stringify(chart)));
+  }
+}
+
+function nativeOutcome(
+  error: Error,
+  requestId: MessageId | undefined,
+  response: MaelstromResponse | undefined,
+): Pick<Extract<IntentResult, { error: Error }>, 'agentOutcome'> {
+  if (requestId === undefined) return {};
+  const terminal =
+    (response &&
+      chartRequestTerminals.get(nativeChartResponseSource(response))) ??
+    (error instanceof WireEngineError ? error.agentOutcome : undefined);
+  const inputId =
+    terminal?.type === 'refused'
+      ? terminal.inputId
+      : terminal?.uiSettlement?.inputId;
+  return terminal && inputId === requestId ? { agentOutcome: terminal } : {};
+}
+
+function freezeSnapshot(value: unknown): void {
+  if (value === null || typeof value !== 'object') return;
+  Object.freeze(value);
+  for (const child of Object.values(value)) freezeSnapshot(child);
 }
 
 // Mirrors the two tiling-tree invariants ChartRequestSchema's superRefine

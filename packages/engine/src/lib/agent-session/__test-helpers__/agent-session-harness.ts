@@ -312,6 +312,8 @@ export function acknowledgementOf(
 ) {
   return {
     type: 'ui_applied',
+    acknowledgmentId: MessageId(),
+    status: 'applied',
     version: AGENT_WIRE_VERSION,
     changeId: change.changeId,
     chart,

@@ -19,7 +19,7 @@ import {
   ActionName,
   defineVessel,
   InstanceId,
-  MessageId,
+  type MessageId,
   ok,
   tilingLeafToken,
   VariantName,
@@ -75,12 +75,13 @@ const widgetVessel = defineVessel({
 afterEach(() => cleanup());
 
 function makeResponse(
+  requestId: MessageId,
   instances: VesselInstance[],
   executionPlan: Array<{ instanceId: string; action: string }> = [],
 ): MaelstromResponse {
   return {
     type: 'maelstrom_response',
-    requestId: MessageId('req-1'),
+    requestId,
     userMessage: '',
     rationale: '',
     executionPlan: executionPlan.map((e) => ({
@@ -105,8 +106,8 @@ describe('m.registerVessel()', () => {
     const widgetEntry = vessel(widgetVessel, () => null);
 
     const connector = createMockConnector({
-      process: async () =>
-        makeResponse([
+      process: async ({ id }) =>
+        makeResponse(id, [
           {
             instanceId: InstanceId('widget-1'),
             vesselId: VesselId('widget'),
@@ -155,8 +156,8 @@ describe('m.registerVessel()', () => {
 
     let runnerCalled = false;
     const connector = createMockConnector({
-      process: async () =>
-        makeResponse([
+      process: async ({ id }) =>
+        makeResponse(id, [
           {
             instanceId: InstanceId('widget-1'),
             vesselId: VesselId('widget'),
@@ -214,9 +215,9 @@ describe('m.registerVessel()', () => {
     const widgetEntry = vessel(widgetVessel, () => null);
 
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         // First call: widget instance present; second call: same response
-        return makeResponse([
+        return makeResponse(id, [
           {
             instanceId: InstanceId('widget-1'),
             vesselId: VesselId('widget'),
@@ -319,8 +320,8 @@ describe('m.registerVessel()', () => {
     const widgetEntry = vessel(widgetVessel, () => null);
 
     const connector = createMockConnector({
-      process: async () =>
-        makeResponse([
+      process: async ({ id }) =>
+        makeResponse(id, [
           {
             instanceId: InstanceId('inst-1'),
             vesselId: VesselId('orders'),
@@ -380,9 +381,10 @@ describe('m.registerVessel()', () => {
 
     let requestCount = 0;
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         requestCount++;
         return makeResponse(
+          id,
           [widgetInstance],
           requestCount >= 2
             ? [{ instanceId: InstanceId('widget-1'), action: 'activate' }]

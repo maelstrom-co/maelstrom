@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 
-import { defineVessel, MessageId } from '@maelstrom-co/protocol';
+import { defineVessel } from '@maelstrom-co/protocol';
 import { act, cleanup, render } from '@testing-library/react';
 
 import { assertDefined } from './__tests__/assert-defined.js';
@@ -165,12 +165,12 @@ describe('useMaelstrom', () => {
       // Make process hang so isProcessing stays true
       let resolveProcess: (() => void) | undefined;
       const connector = createMockConnector({
-        process: () =>
+        process: ({ id }) =>
           new Promise((resolve) => {
             resolveProcess = () =>
               resolve({
                 type: 'maelstrom_response',
-                requestId: MessageId('req-1'),
+                requestId: id,
                 userMessage: '',
                 rationale: '',
                 executionPlan: [],

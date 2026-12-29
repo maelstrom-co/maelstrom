@@ -606,7 +606,10 @@ describe('/shop with a key', () => {
 
 function uiOnlyEngineConnector(): EngineConnector {
   const handlers = new Set<(event: AgentEvent) => void>();
-  const runsByChange = new Map<ChangeId, RunId>();
+  const runsByChange = new Map<
+    ChangeId,
+    { runId: RunId; inputId: MessageId }
+  >();
   const emit = (...events: AgentEvent[]) => {
     for (const event of events) {
       for (const handler of [...handlers]) handler(event);
@@ -626,16 +629,31 @@ function uiOnlyEngineConnector(): EngineConnector {
     },
     sendInput: async (input) => {
       if (input.type === 'ui_applied') {
-        const runId = runsByChange.get(input.changeId);
-        if (runId === undefined) return;
+        const run = runsByChange.get(input.changeId);
+        if (run === undefined) return;
+        const { runId, inputId } = run;
+        const applied = input.status === 'applied';
         queueMicrotask(() =>
           emit({
             type: 'finished',
             version: AGENT_WIRE_VERSION,
             runId,
-            ok: true,
-            reason: 'completed',
-            reply: '',
+            ok: applied,
+            reason: applied ? 'completed' : 'error',
+            reply: applied ? '' : undefined,
+            uiSettlement: {
+              inputId,
+              application: {
+                status: input.status,
+                changeId: input.changeId,
+                acknowledgment: {
+                  id: input.acknowledgmentId,
+                  actions: input.actionOutcomes.map(({ ok }) => ok),
+                },
+              },
+              continuation: input.status === 'unknown' ? 'fenced' : 'safe',
+              goals: [],
+            },
             metrics: {
               turns: 0,
               toolCalls: { requested: 0, admitted: 0 },
@@ -647,11 +665,15 @@ function uiOnlyEngineConnector(): EngineConnector {
         );
         return;
       }
+      if (input.type !== 'utterance')
+        throw new Error(
+          'The shop fixture accepts conversation utterances only',
+        );
       engine.utterances.push(input);
       const index = engine.utterances.length;
       const runId = RunId(`run-${index}`);
       const changeId = ChangeId(`change-${index}`);
-      runsByChange.set(changeId, runId);
+      runsByChange.set(changeId, { runId, inputId: input.inputId });
       queueMicrotask(() =>
         emit(
           {

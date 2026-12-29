@@ -1,6 +1,7 @@
-import type {
-  ChartDimensions,
-  ChartResizeReason,
+import {
+  type ChartDimensions,
+  ChartDimensionsSchema,
+  type ChartResizeReason,
 } from '@maelstrom-co/protocol';
 import { Store } from '@tanstack/store';
 
@@ -20,6 +21,8 @@ export type ChartManagerEvents = {
     previous: ChartDimensions;
     current: ChartDimensions;
     resize: ChartResizeReason;
+    /** Whether usable planning dimensions changed. Emitted on every dimension change. */
+    planningChanged?: boolean;
     timestamp: number;
   };
 };
@@ -47,6 +50,8 @@ export class ChartManager {
   readonly events: EventSubscriber<ChartManagerEvents> = this.#emitter;
   readonly #logger: Logger;
   #previousDimensions: ChartDimensions;
+  #lastValidDimensions: ChartDimensions | undefined;
+  #lastMeasuredDimensions: ChartDimensions | undefined;
   #pendingResize: ChartResizeReason | null = null;
 
   /**
@@ -60,6 +65,9 @@ export class ChartManager {
     this.store = new Store<ChartManagerState>(initialState);
     this.#logger = new Logger(options.debug ?? false, 'ChartManager');
     this.#previousDimensions = this.store.state.chartDimensions;
+    this.#lastValidDimensions = ChartDimensionsSchema.safeParse(
+      this.#previousDimensions,
+    ).data;
   }
 
   /**
@@ -69,11 +77,16 @@ export class ChartManager {
     return this.store.state.chartDimensions;
   }
 
+  /** @internal Last measured dimensions usable in a settled Chart, if any. */
+  getLastUsableDimensions(): ChartDimensions | undefined {
+    return this.#lastMeasuredDimensions;
+  }
+
   /**
    * Updates the chart dimensions in the store.
    *
    * If the dimensions have actually changed, a `dimensions_changed` event
-   * is emitted and a pending resize update reason is buffered.
+   * is emitted. Only a change in usable dimensions buffers a planning resize.
    *
    * @param dimensions - The new chart dimensions
    */
@@ -83,6 +96,8 @@ export class ChartManager {
     }
 
     const previous = this.#previousDimensions;
+    const valid = ChartDimensionsSchema.safeParse(dimensions).data;
+    if (valid) this.#lastMeasuredDimensions = valid;
 
     if (
       previous.columns === dimensions.columns &&
@@ -98,11 +113,16 @@ export class ChartManager {
 
     const resize: ChartResizeReason = {
       type: 'chart_resize',
-      previous,
+      previous: this.#lastValidDimensions ?? previous,
       current: dimensions,
     };
 
-    this.#pendingResize = resize;
+    const lastValid = this.#lastValidDimensions;
+    const planningChanged =
+      valid !== undefined &&
+      (valid.columns !== lastValid?.columns || valid.rows !== lastValid?.rows);
+    if (valid) this.#lastValidDimensions = valid;
+    if (planningChanged) this.#pendingResize = resize;
     this.#previousDimensions = dimensions;
 
     this.#logger.info(
@@ -113,6 +133,7 @@ export class ChartManager {
       previous,
       current: dimensions,
       resize,
+      planningChanged,
       timestamp: performance.now(),
     });
   }

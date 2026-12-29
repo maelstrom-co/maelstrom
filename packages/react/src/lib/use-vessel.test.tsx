@@ -6,7 +6,7 @@ import {
   defineVessel,
   err,
   InstanceId,
-  MessageId,
+  type MessageId,
   ok,
   VariantName,
   VesselId,
@@ -70,12 +70,13 @@ function makeInstance(override?: Partial<VesselInstance>): VesselInstance {
 }
 
 function makeResponse(
+  requestId: MessageId,
   instances: VesselInstance[],
   executionPlan: MaelstromResponse['executionPlan'] = [],
 ): MaelstromResponse {
   return {
     type: 'maelstrom_response',
-    requestId: MessageId('req-1'),
+    requestId,
     userMessage: '',
     rationale: '',
     executionPlan,
@@ -148,7 +149,7 @@ describe('m.useVessel() — basic', () => {
 
     // Engine returns an 'orders' instance — querying for 'weather' on same instanceId should be null
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -181,7 +182,7 @@ describe('m.useVessel() — basic', () => {
   it('returns typed props when instance exists with matching vesselId', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -221,12 +222,12 @@ describe('m.useVessel() — basic', () => {
     let callCount = 0;
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         callCount++;
         // First call: instance present; second call: empty layout
         return callCount === 1
-          ? makeResponse([makeInstance()])
-          : makeResponse([]);
+          ? makeResponse(id, [makeInstance()])
+          : makeResponse(id, []);
       },
     });
 
@@ -271,7 +272,7 @@ describe('m.useVessel() — store-authoritative transitions', () => {
   it('executeAction with transitionsTo immediately updates variantProps.variant', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -313,7 +314,7 @@ describe('m.useVessel() — store-authoritative transitions', () => {
   it('executeAction without transitionsTo does not change variant', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -356,11 +357,11 @@ describe('m.useVessel() — store-authoritative transitions', () => {
     let callCount = 0;
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         callCount++;
         // First: 'list' instance; second: engine confirms 'detail'
         const variant = VariantName(callCount === 1 ? 'list' : 'detail');
-        return makeResponse([makeInstance({ variant })]);
+        return makeResponse(id, [makeInstance({ variant })]);
       },
     });
 
@@ -411,7 +412,7 @@ describe('m.useVessel() — store-authoritative transitions', () => {
   it('variantProps reflects the correct props for the transitioned variant', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => makeResponse([makeInstance()]),
+      process: async ({ id }) => makeResponse(id, [makeInstance()]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -461,12 +462,12 @@ describe('m.useVessel() — store-authoritative transitions', () => {
     let callCount = 0;
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         callCount++;
         // Each response changes position, not variant
         const position =
           callCount === 1 ? { column: 0, row: 0 } : { column: 1, row: 1 };
-        return makeResponse([makeInstance({ position })]);
+        return makeResponse(id, [makeInstance({ position })]);
       },
     });
 
@@ -515,10 +516,12 @@ describe('m.useVessel() — store-authoritative transitions', () => {
   it('engine layout overrides a client transition (reverts to the engine variant)', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () => {
+      process: async ({ id }) => {
         // Both responses return variant: 'list' — the engine layout overrides
         // the client's local 'detail' transition.
-        return makeResponse([makeInstance({ variant: VariantName('list') })]);
+        return makeResponse(id, [
+          makeInstance({ variant: VariantName('list') }),
+        ]);
       },
     });
 
@@ -582,8 +585,8 @@ describe('m.useVessel() — store-authoritative transitions', () => {
     try {
       const m = createMaelstrom({ vessels: [entry] });
       const connector = createMockConnector({
-        process: async () =>
-          makeResponse([makeInstance({ variant: VariantName('list') })]),
+        process: async ({ id }) =>
+          makeResponse(id, [makeInstance({ variant: VariantName('list') })]),
       });
 
       let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -650,8 +653,8 @@ describe('m.useVessel() — store-authoritative transitions', () => {
   it('runner failure reverts the client transition', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () =>
-        makeResponse([makeInstance({ variant: VariantName('list') })]),
+      process: async ({ id }) =>
+        makeResponse(id, [makeInstance({ variant: VariantName('list') })]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -702,8 +705,8 @@ describe('m.useVessel() — store-authoritative transitions', () => {
   it('runner throw reverts the client transition', async () => {
     const m = createMaelstrom({ vessels: [entry] });
     const connector = createMockConnector({
-      process: async () =>
-        makeResponse([makeInstance({ variant: VariantName('list') })]),
+      process: async ({ id }) =>
+        makeResponse(id, [makeInstance({ variant: VariantName('list') })]),
     });
 
     let state: { processIntent: (i: string) => Promise<void> } | undefined;
@@ -790,9 +793,9 @@ describe('m.useVessel() — store-authoritative transitions', () => {
     const m = createMaelstrom({ vessels: [toggleEntry] });
 
     const connector = createMockConnector({
-      process: async () => ({
+      process: async ({ id }) => ({
         type: 'maelstrom_response' as const,
-        requestId: MessageId('req-1'),
+        requestId: id,
         userMessage: '',
         rationale: '',
         executionPlan: [],

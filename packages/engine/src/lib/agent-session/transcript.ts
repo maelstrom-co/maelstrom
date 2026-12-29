@@ -1,4 +1,5 @@
 import type {
+  AgentUiHistoryOutcome,
   Brand,
   CallId,
   MessageId,
@@ -152,10 +153,11 @@ export type HistoryChange =
   | 'closing_message'
   | 'ui_change'
   | 'injected_message'
-  | 'run_ended';
+  | 'run_ended'
+  | 'ui_settled';
 
 /** How a run ended, as a {@link Transcript} records it. */
-export type TranscriptRunEnding =
+export type TranscriptRunEnding = (
   | { readonly reason: 'completed' }
   | { readonly reason: 'cancelled' }
   | {
@@ -171,7 +173,11 @@ export type TranscriptRunEnding =
       readonly limit: AgentRunBudgetLimit;
       /** Set when the token cap could not be checked. */
       readonly usageUnknown?: true;
-    };
+    }
+) & {
+  /** UI-only evidence for application history. It does not enter model context. */
+  readonly uiOutcome?: AgentUiHistoryOutcome;
+};
 
 /** An assistant message a developer injected into the conversation. */
 export interface InjectedMessage {
@@ -339,8 +345,17 @@ export function createTranscript({
     },
     recordEnding(runId, ending) {
       const line = describeEnding(runId, ending, runsWithReplyText.has(runId));
-      if (line !== undefined) append({ kind: 'ending', runId, line });
-      historyChanged({ kind: 'run', runId }, 'run_ended');
+      if (line !== undefined || ending.uiOutcome !== undefined)
+        append({
+          kind: 'ending',
+          runId,
+          line,
+          uiOutcome: ending.uiOutcome && structuredClone(ending.uiOutcome),
+        });
+      historyChanged(
+        { kind: 'run', runId },
+        ending.uiOutcome === undefined ? 'run_ended' : 'ui_settled',
+      );
     },
     recordInjectedMessage({ id, content, timestamp }) {
       if (injectedIds.has(id)) return 'deduped';
@@ -375,11 +390,13 @@ export function createTranscript({
       const messages: ModelMessage<string>[] = [];
       for (const entry of entries) {
         if (entry.kind === 'ui_change') continue;
+        if (entry.kind === 'user_input' && entry.text === '') continue;
         const role =
           entry.kind === 'user_input' || entry.kind === 'screen_note'
             ? 'user'
             : 'assistant';
         const content = renderEntry(entry);
+        if (entry.kind === 'ending' && entry.line === undefined) continue;
         const last = messages.at(-1);
         if (last?.role === role) {
           last.content = `${last.content}\n${content}`;
@@ -450,7 +467,8 @@ export type TranscriptEntry =
   | {
       readonly kind: 'ending';
       readonly runId: RunId;
-      readonly line: string;
+      readonly line: string | undefined;
+      readonly uiOutcome?: AgentUiHistoryOutcome;
     };
 
 function openReplyOf(
@@ -474,9 +492,12 @@ function groupOf(entry: TranscriptEntry): string {
 }
 
 function entryChars(entry: TranscriptEntry): number {
-  return entry.kind === 'ui_change'
-    ? entry.text.length
-    : renderEntry(entry).length;
+  return (
+    renderEntry(entry).length +
+    (entry.kind === 'ending' && entry.uiOutcome !== undefined
+      ? JSON.stringify(entry.uiOutcome).length
+      : 0)
+  );
 }
 
 function renderEntry(entry: TranscriptEntry): string {
@@ -496,7 +517,7 @@ function renderEntry(entry: TranscriptEntry): string {
     case 'closing_message':
       return `[closing message ${entry.runId}] ${entry.text}`;
     case 'ending':
-      return entry.line;
+      return entry.line ?? '';
     default:
       return assertNever(entry, 'transcript entry');
   }

@@ -87,6 +87,22 @@ test('input.accepted is observed before the run is submitted and run.started fol
   ]);
 });
 
+test('an unavailable timing sample cannot strand accepted work', async () => {
+  const { runs, queue, events } = setup(() => {
+    throw new Error('Clock unavailable');
+  });
+  const sending = runs.enqueue(utterance('first'));
+  queue.settle(0, { status: 'applied', summary: '' });
+  await sending;
+
+  expect(events.at(-1)).toMatchObject({
+    type: 'finished',
+    ok: true,
+    metrics: { elapsedMs: 0 },
+  });
+  expect(runs.pendingRuns()).toBe(0);
+});
+
 test('close from a second placeholder listener after the first sent input starts no Planner call', async () => {
   const { runs, queue, events } = setup();
   events.subscribeNested((event) => {
@@ -334,8 +350,10 @@ test.each([
 
     queue.settle(0, result);
 
-    expect(recordEnding.mock.calls).toEqual([[queue.jobs[0]?.runId, ending]]);
-    expect(transcript.readHistory(SESSION_ID)).toEqual([
+    expect(recordEnding.mock.calls).toMatchObject([
+      [queue.jobs[0]?.runId, ending],
+    ]);
+    expect(transcript.readHistory(SESSION_ID)).toMatchObject([
       {
         kind: 'turn',
         id: MessageId('first'),
@@ -343,6 +361,12 @@ test.each([
         timestamp: 0,
         userIntent: 'say first',
         ...(reply === undefined ? {} : { assistantMessage: reply }),
+        uiOutcome: {
+          settlement: { inputId: 'first' },
+          ...(ending.reason === 'error'
+            ? { failure: { code: ending.code } }
+            : {}),
+        },
       },
     ]);
     await done;
@@ -418,7 +442,7 @@ test('close from a placeholder listener submits nothing', () => {
   expect(queue.jobs).toEqual([]);
 });
 
-function setup() {
+function setup(clock = () => 0) {
   const emitter = createOrderedEmitter<AgentEvent>();
   const events: AgentEvent[] & {
     subscribeNested: (listener: (event: AgentEvent) => void) => void;
@@ -442,7 +466,7 @@ function setup() {
     events: emitter,
     observe: (_runId, inputId, kind, metadata) =>
       observed.push({ kind, inputId, metadata }),
-    clock: () => 0,
+    clock,
     wallClock: () => 0,
     transcript,
   });

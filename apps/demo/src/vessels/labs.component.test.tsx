@@ -6,7 +6,6 @@ import {
   ActionName,
   InstanceId,
   type MaelstromResponse,
-  MessageId,
   TilingLayoutSchema,
 } from '@maelstrom-co/protocol';
 import { act, cleanup, render, waitFor, within } from '@testing-library/react';
@@ -65,8 +64,14 @@ describe('Labs actual React/client wiring', () => {
   it('applies Engine layouts before Actions, keeps instances isolated and selection across navigation/remount', async () => {
     const first = 'labs-client-first';
     const second = 'labs-client-second';
-    let response: MaelstromResponse;
-    const connector = createTestConnector({ process: async () => response });
+    let response: Omit<MaelstromResponse, 'requestId'>;
+    let delivered: MaelstromResponse | undefined;
+    const connector = createTestConnector({
+      process: async ({ id }) => {
+        delivered = { ...response, requestId: id };
+        return delivered;
+      },
+    });
     let state: ReturnType<typeof m.useMaelstrom> | undefined;
     const errors: Error[] = [];
     function Instance({ id }: { id: string }) {
@@ -112,7 +117,6 @@ describe('Labs actual React/client wiring', () => {
     ) {
       response = {
         type: 'maelstrom_response',
-        requestId: MessageId(`labs-${action}`),
         userMessage: 'Synthetic no-data response',
         rationale: '',
         layout: layout(first, second, variant),
@@ -127,7 +131,8 @@ describe('Labs actual React/client wiring', () => {
       await act(async () => {
         await state?.processIntent('Synthetic local response');
       });
-      expect(state?.lastResponse).toEqual(response);
+      expect(delivered).toBeDefined();
+      expect(state?.lastResponse).toBe(delivered);
       expect(state?.lastError).toBeNull();
     }
     await apply('trends', first, 'selectMarker', { markerSlug: 'platelets' });

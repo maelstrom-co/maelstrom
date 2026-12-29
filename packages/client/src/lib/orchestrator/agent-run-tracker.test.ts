@@ -14,7 +14,10 @@ import {
   type SettledAgentRun,
 } from './agent-run-state.js';
 import { AgentRunTracker } from './agent-run-tracker.js';
-import type { AgentConversationEvents } from './conversation-event.types.js';
+import type {
+  AgentConversationEvents,
+  TrackedAgentConversationEvents,
+} from './conversation-event.types.js';
 
 describe('AgentRunTracker', () => {
   it('starts from the empty snapshot', () => {
@@ -84,6 +87,37 @@ describe('AgentRunTracker', () => {
     expect(await refusedResult).toMatchObject({
       status: 'lost',
       lostReason: 'send_failed',
+    });
+  });
+
+  it('settles only the run whose terminal could not be confirmed', async () => {
+    const { tracker, events } = setup();
+    const firstInput = MessageId('first-input');
+    const otherInput = MessageId('unrelated-input');
+    const firstRun = RunId('first-run');
+    const otherRun = RunId('unrelated-run');
+    const first = register(tracker, firstInput);
+    const other = register(tracker, otherInput);
+    events.emit('accepted', toAccepted(firstInput, firstRun));
+    events.emit('accepted', toAccepted(otherInput, otherRun));
+
+    events.emit('terminal_unconfirmed', {
+      type: 'terminal_unconfirmed',
+      runId: firstRun,
+    });
+    expect(await first).toMatchObject({ status: 'lost', inputId: firstInput });
+    expect(tracker.store.state.run).toMatchObject({
+      status: 'working',
+      inputId: otherInput,
+    });
+
+    events.emit(
+      'finished',
+      agentFinishedEvent(otherRun, { reply: 'Independent result.' }),
+    );
+    expect(await other).toMatchObject({
+      status: 'finished',
+      reply: 'Independent result.',
     });
   });
 
@@ -259,7 +293,7 @@ function register(
 function setup(
   reportError: (message: string, error: unknown) => void = () => {},
 ) {
-  const events = new TypedEmitter<AgentConversationEvents>();
+  const events = new TypedEmitter<TrackedAgentConversationEvents>();
   const tracker = new AgentRunTracker(events, { error: reportError });
   return { events, tracker };
 }

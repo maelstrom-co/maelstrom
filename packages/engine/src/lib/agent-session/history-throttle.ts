@@ -30,14 +30,40 @@ export function createHistoryThrottle({
   scheduleTimeout,
   send,
 }: HistoryThrottleOptions): HistoryThrottle {
-  const pending = new Map<string, () => void>();
+  type ReplyWindow = { cancel?: () => void };
+  const pending = new Map<string, ReplyWindow>();
   let closed = false;
 
-  const sendNow = (key: HistoryEntryKey) => {
-    const id = idOf(key);
-    pending.get(id)?.();
+  const cancelWindow = (window: ReplyWindow | undefined) => {
+    try {
+      window?.cancel?.();
+    } catch {
+      // Once detached, a failed canceler cannot affect a later window.
+    }
+  };
+
+  const sendNow = (key: HistoryEntryKey, id: string) => {
+    const window = pending.get(id);
     pending.delete(id);
-    send(key);
+    cancelWindow(window);
+    if (!closed) send(key);
+  };
+
+  const scheduleReply = (key: HistoryEntryKey, id: string) => {
+    const window: ReplyWindow = {};
+    pending.set(id, window);
+    const publish = () => {
+      if (pending.get(id) !== window) return;
+      pending.delete(id);
+      if (!closed) send(key);
+    };
+    try {
+      window.cancel = scheduleTimeout(publish, intervalMs);
+    } catch {
+      publish();
+      return;
+    }
+    if (pending.get(id) !== window) cancelWindow(window);
   };
 
   return {
@@ -46,26 +72,20 @@ export function createHistoryThrottle({
       const id = idOf(key);
       switch (change) {
         case 'reply_text':
-          if (pending.has(id)) return;
-          pending.set(
-            id,
-            scheduleTimeout(() => {
-              pending.delete(id);
-              send(key);
-            }, intervalMs),
-          );
+          if (!pending.has(id)) scheduleReply(key, id);
           return;
         case 'run_ended':
-          if (pending.has(id)) sendNow(key);
+          if (pending.has(id)) sendNow(key, id);
           return;
         default:
-          sendNow(key);
+          sendNow(key, id);
       }
     },
     close() {
       closed = true;
-      for (const cancel of pending.values()) cancel();
+      const windows = [...pending.values()];
       pending.clear();
+      for (const window of windows) cancelWindow(window);
     },
   };
 }

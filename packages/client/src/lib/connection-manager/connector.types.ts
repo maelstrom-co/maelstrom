@@ -40,7 +40,9 @@
 
 import type {
   AgentEvent,
+  AgentFinishedEvent,
   AgentInput,
+  AgentRefusedEvent,
   ChartRequestMessage,
   MaelstromResponse,
   MessageId,
@@ -49,6 +51,55 @@ import type {
 } from '@maelstrom-co/protocol';
 
 import type { Unsubscribe } from '../types.js';
+import type { ApplicationSettlement } from './application-settlement.js';
+
+const chartRequestPreparationFailures = new WeakMap<
+  Error,
+  Map<SessionId, Set<MessageId>>
+>();
+
+/** @internal Records that preparation failed before this request could be sent. */
+export function recordChartRequestPreparationFailure(
+  { sessionId, id }: ChartRequestMessage,
+  error: Error,
+): void {
+  let sessions = chartRequestPreparationFailures.get(error);
+  if (!sessions) {
+    sessions = new Map();
+    chartRequestPreparationFailures.set(error, sessions);
+  }
+  let requests = sessions.get(sessionId);
+  if (!requests) {
+    requests = new Set();
+    sessions.set(sessionId, requests);
+  }
+  requests.add(id);
+}
+
+/** @internal Consumes proof that the original error refused this logical request locally. */
+export function consumeChartRequestPreparationFailure(
+  { sessionId, id }: ChartRequestMessage,
+  error: Error,
+): boolean {
+  const sessions = chartRequestPreparationFailures.get(error);
+  const requests = sessions?.get(sessionId);
+  if (!requests?.delete(id)) return false;
+  if (requests.size === 0) sessions?.delete(sessionId);
+  if (sessions?.size === 0) chartRequestPreparationFailures.delete(error);
+  return true;
+}
+
+/** @internal Correlated terminal keyed by the exact response delivered for application. */
+export const chartRequestTerminals = new WeakMap<
+  MaelstromResponse,
+  AgentFinishedEvent
+>();
+
+/** @internal Closes the native exchange if its delivered response will not be applied. */
+export const chartRequestDiscards = new WeakMap<
+  MaelstromResponse,
+  () => void
+>();
 
 // ============================================================================
 // Connection Status
@@ -354,6 +405,26 @@ export interface EngineConnector {
   process(message: ChartRequestMessage): Promise<MaelstromResponse>;
 
   /**
+   * Receive the canonical application result for a response returned by {@link EngineConnector.process}.
+   * The Orchestrator awaits this optional acknowledgment before releasing
+   * admission for later planning, bounded by applicationAcknowledgmentTimeoutMs.
+   * The signal cancels acknowledgment I/O on timeout, retirement, or failure;
+   * it does not cancel Actions that have already executed. Adapters should remove
+   * listeners and release pending transport state when cancellation occurs.
+   * Rejection or timeout makes queued completion unknown and stops planning until
+   * a different connector is installed. Application is never automatically retried.
+   * Acknowledging an unknown application preserves that batch's evidence and
+   * also stops dependent planning. An acknowledged Layout refusal is recoverable.
+   * Retired connectors receive no new settlement notifications. Legacy
+   * processIntent still resolves on response delivery, before this acknowledgment.
+   * Unsolicited push delivery does not invoke this hook or own acknowledgment admission.
+   */
+  applicationSettled?(
+    settlement: ApplicationSettlement,
+    signal?: AbortSignal,
+  ): Promise<void>;
+
+  /**
    * Subscribe to transport-level events.
    *
    * **THIS IS THE CRITICAL METHOD FOR CONNECTIONMANAGER**
@@ -510,11 +581,109 @@ export interface EngineConnector {
 export class WireEngineError extends Error {
   readonly code?: string;
 
-  constructor(message: string, code?: string) {
+  /** Correlated native refusal or terminal, when the connector received one. */
+  declare readonly agentOutcome?: AgentFinishedEvent | AgentRefusedEvent;
+
+  /** Creates an Engine error with an optional native terminal. */
+  constructor(
+    message: string,
+    code?: string,
+    agentOutcome?: AgentFinishedEvent | AgentRefusedEvent,
+  ) {
     super(message);
     this.name = 'WireEngineError';
     if (code !== undefined) this.code = code;
+    if (agentOutcome !== undefined) this.agentOutcome = agentOutcome;
   }
+}
+
+/** @internal Snapshots a diagnostic for a persistent fence without retaining the operation error. */
+export function applicationFenceError(error: Error): Error {
+  const fallback = 'Application outcome is uncertain';
+  try {
+    const message = fenceString(error, 'message') ?? fallback;
+    const code = fenceString(error, 'code');
+    let fence: Error | undefined;
+    for (const owner of fenceOwners(error)) {
+      if (owner === WireEngineError.prototype)
+        return new WireEngineError(message, code);
+      if (owner === ConnectorError.prototype) {
+        const kind = fenceString(error, 'kind');
+        if (
+          kind === 'transport' ||
+          kind === 'timeout' ||
+          kind === 'invalid_response' ||
+          kind === 'cancelled'
+        )
+          fence = new ConnectorError(kind, message);
+        break;
+      }
+    }
+    fence ??= new Error(message);
+    fence.name = fenceString(error, 'name') ?? fence.name;
+    if (code !== undefined) Object.assign(fence, { code });
+    return fence;
+  } catch {
+    return new Error(fallback);
+  }
+}
+
+/** @internal Preserves ordinary transport failures for waiters on the same flush. */
+export function coalescedFlushError(error: Error): Error {
+  try {
+    if (!needsFenceCopy(error)) return error;
+  } catch {
+    // An inaccessible descriptor cannot establish that the error is safe to share.
+  }
+  return applicationFenceError(error);
+}
+
+const FENCE_INSPECTION_LIMIT = 64;
+
+function needsFenceCopy(error: Error): boolean {
+  const seen = new Set<object>();
+  let current: unknown = error;
+  while (
+    current !== null &&
+    (typeof current === 'object' || typeof current === 'function') &&
+    !seen.has(current)
+  ) {
+    if (seen.size === FENCE_INSPECTION_LIMIT) return true;
+    const outcome = fenceDescriptor(current, 'agentOutcome');
+    if (outcome && (!Object.hasOwn(outcome, 'value') || outcome.value != null))
+      return true;
+    seen.add(current);
+    const cause = fenceDescriptor(current, 'cause');
+    if (cause && !Object.hasOwn(cause, 'value')) return true;
+    current = cause?.value;
+  }
+  return false;
+}
+
+function fenceDescriptor(
+  value: object,
+  key: string,
+): PropertyDescriptor | undefined {
+  for (const owner of fenceOwners(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+    if (descriptor) return descriptor;
+  }
+  return undefined;
+}
+
+function* fenceOwners(value: object): Generator<object> {
+  let owner: object | null = value;
+  for (let depth = 0; owner !== null; depth++) {
+    if (depth === FENCE_INSPECTION_LIMIT)
+      throw new Error('Error prototype inspection limit exceeded');
+    yield owner;
+    owner = Object.getPrototypeOf(owner);
+  }
+}
+
+function fenceString(error: Error, key: string): string | undefined {
+  const value: unknown = fenceDescriptor(error, key)?.value;
+  return typeof value === 'string' ? value : undefined;
 }
 
 /**
