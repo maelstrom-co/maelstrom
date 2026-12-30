@@ -24,6 +24,9 @@
   },
   "nx": {
     "name": "@maelstrom-co/evals",
+    "tags": [
+      "type:tool"
+    ],
     "targets": {
       "build": {
         "command": "tsc -p tsconfig.json",

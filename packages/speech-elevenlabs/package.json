@@ -43,6 +43,9 @@
     "access": "public"
   },
   "nx": {
+    "tags": [
+      "type:package"
+    ],
     "targets": {
       "build": {
         "command": "tsc -p tsconfig.lib.json",

@@ -16,6 +16,9 @@
   },
   "nx": {
     "name": "astro-plugin",
+    "tags": [
+      "type:tool"
+    ],
     "targets": {
       "build": {
         "executor": "@nx/js:tsc",

@@ -86,6 +86,9 @@
     "marked": "16.4.2"
   },
   "nx": {
+    "tags": [
+      "type:app"
+    ],
     "implicitDependencies": [
       "@maelstrom-co/protocol",
       "@maelstrom-co/engine",

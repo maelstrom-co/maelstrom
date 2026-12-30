@@ -1,5 +1,6 @@
 {
   "name": "prompt-library",
+  "tags": ["type:tool"],
   "projectType": "library",
   "targets": {
     "test": {
