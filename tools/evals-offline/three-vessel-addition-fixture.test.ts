@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 
-import { validateLoadedCase } from '../../packages/evals/src/adapters/offline-case.js';
+import { validateLoadedCase } from '@maelstrom-co/evals/adapters/offline-case';
 import {
   scoreThreeVesselAddition,
   threeVesselAdditionDataSchema,
   threeVesselAdditionObservationSchema,
-} from '../../packages/evals/src/adapters/three-vessel-addition.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { VesselSchema } from '../../packages/protocol/src/index.js';
+} from '@maelstrom-co/evals/adapters/three-vessel-addition';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { VesselSchema } from '@maelstrom-co/protocol';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 

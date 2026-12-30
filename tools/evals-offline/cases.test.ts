@@ -14,8 +14,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { scenarios } from '../../packages/evals/src/core/scenarios.js';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { scenarios } from '@maelstrom-co/evals/core/scenarios';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 import * as runtimeFixtures from './runtime-fixtures.js';

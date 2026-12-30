@@ -8,12 +8,12 @@ import {
   labsMultiMarkerFinalExpectationsSchema,
   labsMultiMarkerFinalInputsSchema,
   labsMultiMarkerFinalObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-labs-multi-marker-final.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-labs-multi-marker-final';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 /** Complete synthetic evidence, without selected-marker state. */
 export type LabsMultiMarkerFinalTurn = SessionTurn<

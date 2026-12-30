@@ -7,9 +7,9 @@ import {
   labsOptionalEnumExpectationsSchema,
   labsOptionalEnumInputsSchema,
   labsOptionalEnumObservationSchema,
-} from '../../packages/evals/src/adapters/labs-state-reset-optional-enum.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/labs-state-reset-optional-enum';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 /** Checks only the first matching optional marker Action; later matches are deliberately unscored. */
 export function scoreLabsOptionalEnum(

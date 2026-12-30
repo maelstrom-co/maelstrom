@@ -7,12 +7,12 @@ import {
   type VesselTransitionData,
   type VesselTransitionExpectations,
   type VesselTransitionInput,
-} from '../../packages/evals/src/adapters/legacy-vessel-transition.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-vessel-transition';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
 import {
   type SessionTurn,
   sessionAdapter,
-} from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/core/runtime/session';
 
 interface TransitionState {
   readonly instances: readonly TransitionInstance[];

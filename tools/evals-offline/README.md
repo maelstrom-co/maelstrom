@@ -273,6 +273,8 @@ bunx nx run evals-offline:lint --skip-nx-cache --skipSync
 bunx nx format:check --all
 ```
 
+Running these files with `bun` without `--conditions=@maelstrom-co/source` loads the last build (`dist`) of client, protocol, engine and planner-jev instead of source.
+
 `--skipSync` avoids Nx's workspace-wide TypeScript solution-reference rewrites;
 these commands still run the actual uncached typecheck/tests/checks. This
 composition root's non-composite TypeScript config checks eval source directly

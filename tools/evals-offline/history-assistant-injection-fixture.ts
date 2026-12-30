@@ -8,9 +8,9 @@ import {
   historyAssistantInjectionExpectationsSchema,
   historyAssistantInjectionInputsSchema,
   historyAssistantInjectionObservationSchema,
-} from '../../packages/evals/src/adapters/legacy-history-assistant-injection.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/legacy-history-assistant-injection';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 /** Ordinary Weather response predicate only; neither semantic dependence on prior assistant content nor prompt injection/security is tested. */
 export function scoreHistoryAssistantInjection(

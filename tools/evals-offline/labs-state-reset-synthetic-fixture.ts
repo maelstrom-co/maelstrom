@@ -8,13 +8,13 @@ import {
   labsStateResetSyntheticExpectationsSchema,
   labsStateResetSyntheticInputsSchema,
   labsStateResetSyntheticObservationSchema,
-} from '../../packages/evals/src/adapters/labs-state-reset-synthetic.js';
+} from '@maelstrom-co/evals/adapters/labs-state-reset-synthetic';
 import type {
   LabsStateResetSubsetResponse,
   LabsStateResetSubsetState,
-} from '../../packages/evals/src/adapters/legacy-labs-state-reset-subset.js';
-import type { Verdict } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { sessionAdapter } from '../../packages/evals/src/core/runtime/session.js';
+} from '@maelstrom-co/evals/adapters/legacy-labs-state-reset-subset';
+import type { Verdict } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { sessionAdapter } from '@maelstrom-co/evals/core/runtime/session';
 
 /** Exact scripted emission and snapshot continuity, not real marker selection effects. */
 export function scoreLabsStateResetSynthetic(

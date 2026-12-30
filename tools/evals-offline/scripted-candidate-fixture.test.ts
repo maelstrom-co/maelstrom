@@ -1,18 +1,19 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 
-import { getScenario } from '../../packages/evals/src/adapters/offline-case.js';
+import { getScenario } from '@maelstrom-co/evals/adapters/offline-case';
 import {
   type ScriptedCandidateData,
   scriptedCandidateDataSchema,
-} from '../../packages/evals/src/adapters/scripted-candidate.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
-import { scoreResponse } from '../../packages/evals/src/core/score.js';
+} from '@maelstrom-co/evals/adapters/scripted-candidate';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+import { scoreResponse } from '@maelstrom-co/evals/core/score';
 import {
   ActionName,
   InstanceId,
   MessageId,
   VariantName,
-} from '../../packages/protocol/src/index.js';
+} from '@maelstrom-co/protocol';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 import { scriptedCandidate } from './scripted-candidate-fixture.js';

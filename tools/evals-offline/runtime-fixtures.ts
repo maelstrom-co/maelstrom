@@ -1,21 +1,21 @@
-import type { PlannerCandidate } from '../../packages/engine/src/index.js';
-import { getScenario } from '../../packages/evals/src/adapters/offline-case.js';
-import { plannerAdapter } from '../../packages/evals/src/adapters/planner.js';
-import { stageAdapter } from '../../packages/evals/src/adapters/stage.js';
-import { fakePluginWith } from '../../packages/evals/src/core/__test-helpers__/fake-planner.js';
-import { resolveArms } from '../../packages/evals/src/core/arms.js';
-import type { ReplaySource } from '../../packages/evals/src/core/replay.js';
-import type { EvalOptions } from '../../packages/evals/src/core/run.js';
-import { registerStageEval } from '../../packages/evals/src/core/stage-eval.js';
-import { typesafeClientBuilder } from '../../packages/evals/src/plugins/jev/client-builder.js';
-import { actionsModuleWith } from '../../packages/evals/src/plugins/jev/stages/actions.js';
-import { typesafeSettings } from '../../packages/evals/src/plugins/jev/typesafe-settings.js';
+import type { PlannerCandidate } from '@maelstrom-co/engine';
+import { getScenario } from '@maelstrom-co/evals/adapters/offline-case';
+import { plannerAdapter } from '@maelstrom-co/evals/adapters/planner';
+import { stageAdapter } from '@maelstrom-co/evals/adapters/stage';
+import { fakePluginWith } from '@maelstrom-co/evals/core/__test-helpers__/fake-planner';
+import { resolveArms } from '@maelstrom-co/evals/core/arms';
+import type { ReplaySource } from '@maelstrom-co/evals/core/replay';
+import type { EvalOptions } from '@maelstrom-co/evals/core/run';
+import { registerStageEval } from '@maelstrom-co/evals/core/stage-eval';
+import { typesafeClientBuilder } from '@maelstrom-co/evals/plugins/jev/client-builder';
+import { actionsModuleWith } from '@maelstrom-co/evals/plugins/jev/stages/actions';
+import { typesafeSettings } from '@maelstrom-co/evals/plugins/jev/typesafe-settings';
 import {
   conversation,
   scriptedFetch,
   TEST_MODEL,
-} from '../../packages/planner-jev/src/_testing.js';
-import { ok } from '../../packages/protocol/src/index.js';
+} from '@maelstrom-co/planner-jev/_testing';
+import { ok } from '@maelstrom-co/protocol';
 
 type AnyTextAdapter = EvalOptions['adapter'];
 

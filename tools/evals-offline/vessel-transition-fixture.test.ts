@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 
-import { transitionDataSchema } from '../../packages/evals/src/adapters/legacy-vessel-transition.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+import { transitionDataSchema } from '@maelstrom-co/evals/adapters/legacy-vessel-transition';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { loadOfflineCases } from './cases.js';
 import {
   legacyVesselTransition,

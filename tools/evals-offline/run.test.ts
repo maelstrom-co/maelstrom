@@ -259,7 +259,7 @@ test('enabled judge covers every eligible offline surface and repeat, with nativ
 test('partial session judging uses only retained completed turns and does not invent a final response', async () => {
   const { caseAdapter } = await import('./case-adapter.js');
   const { evaluateSample } =
-    await import('../../packages/evals/src/core/runtime/evaluate.js');
+    await import('@maelstrom-co/evals/core/runtime/evaluate');
   const item = loadOfflineCases().find(
     (value) => value.definition.id === 'weather-chain',
   );

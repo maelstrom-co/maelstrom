@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { isDeepStrictEqual } from 'node:util';
 
-import { validateLoadedCase } from '../../packages/evals/src/adapters/offline-case.js';
+import { validateLoadedCase } from '@maelstrom-co/evals/adapters/offline-case';
 import {
   scoreWeatherActionBackedResponse,
   weatherActionBackedDataSchema,
   weatherActionBackedObservationSchema,
-} from '../../packages/evals/src/adapters/weather-action-backed-transition.js';
+} from '@maelstrom-co/evals/adapters/weather-action-backed-transition';
 import {
   legacySourceDigest,
   loadLegacyObligations,
-} from '../../packages/evals/src/core/legacy-obligations.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/core/legacy-obligations';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 import { scoreWeatherActionBackedTransition } from './weather-action-backed-transition-fixture.js';

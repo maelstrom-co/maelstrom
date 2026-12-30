@@ -14,8 +14,9 @@ import {
   prepareEvaluationPublication,
   prepareRunTelemetryPublication,
   type RunTelemetryResult,
-} from '../../packages/evals/src/core/publication.ts';
-import type { EvaluationResult } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/core/publication';
+import type { EvaluationResult } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import {
   defaultDatasetName,
   type LangfuseV3DatasetItem,

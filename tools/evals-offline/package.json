@@ -1,0 +1,13 @@
+{
+  "name": "@maelstrom-co/evals-offline",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@maelstrom-co/client": "workspace:*",
+    "@maelstrom-co/engine": "workspace:*",
+    "@maelstrom-co/evals": "workspace:*",
+    "@maelstrom-co/planner-jev": "workspace:*",
+    "@maelstrom-co/protocol": "workspace:*"
+  }
+}

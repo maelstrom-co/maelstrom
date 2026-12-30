@@ -5,8 +5,9 @@ import {
   labsStateResetSubsetExpectationsSchema,
   labsStateResetSubsetInputsSchema,
   labsStateResetSubsetResponseSchema,
-} from '../../packages/evals/src/adapters/legacy-labs-state-reset-subset.js';
-import { evaluateSample } from '../../packages/evals/src/core/runtime/evaluate.js';
+} from '@maelstrom-co/evals/adapters/legacy-labs-state-reset-subset';
+import { evaluateSample } from '@maelstrom-co/evals/core/runtime/evaluate';
+
 import { caseAdapter } from './case-adapter.js';
 import { loadOfflineCases } from './cases.js';
 import { legacyLabsStateResetSubset } from './labs-state-reset-subset-fixture.js';

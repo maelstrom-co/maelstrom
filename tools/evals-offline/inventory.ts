@@ -1,5 +1,5 @@
-import type { LoadedCase } from '../../packages/evals/src/adapters/offline-case.js';
-import type { Scenario } from '../../packages/evals/src/core/scenarios.js';
+import type { LoadedCase } from '@maelstrom-co/evals/adapters/offline-case';
+import type { Scenario } from '@maelstrom-co/evals/core/scenarios';
 
 /**
  * Builds a read-only metadata inventory. Only definition.scenarioId links cases;
