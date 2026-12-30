@@ -223,6 +223,13 @@ export type ToolResult =
   | UIStructuralSnapshot
   | CapabilitySnapshot;
 
+/** Settled application outcome accompanying a submit_intent result. */
+export type ToolResultDeliveryStatus =
+  | 'applied'
+  | 'not_submitted'
+  | 'unknown'
+  | 'failed';
+
 /**
  * Provider-neutral transport lifecycle and observations, independently usable
  * before a provider has a Maelstrom tool integration. Options belong to the
@@ -256,6 +263,10 @@ export interface RealtimeProviderAdapter extends RealtimeTransportAdapter {
    * Providers without media timestamps can use `TranscriptObservationFeed`.
    */
   readonly observations: AdapterVoiceObservations;
+  /** Route voice tools through the connection's scoped FIFO instead of an Agent override. */
+  readonly useIntentScope?: boolean;
+  /** Requires per-run application settlement on the shared agent lane. */
+  readonly useAgentQueue?: boolean;
   /** Optional natural-opening request; it does not satisfy the fixed-text greeting contract. */
   readonly generatedOpening?: AdapterGeneratedOpening;
   /** Optional quiet recovery update for application outcomes that settle after reconnect. Never replays tools. */
@@ -271,8 +282,12 @@ export interface RealtimeProviderAdapter extends RealtimeTransportAdapter {
   disconnect(): Promise<void>;
   /** Streams for UI metering. Never throws; absent streams are undefined. */
   getAudioStreams(): AdapterAudioStreams;
-  /** Sends a tool call's result back to the model. */
-  sendToolResult(callId: ToolCallId, output: ToolResult): Promise<void>;
+  /** Sends a tool result to the provider, with optional settled status for submit_intent. */
+  sendToolResult(
+    callId: ToolCallId,
+    output: ToolResult,
+    deliveryStatus?: ToolResultDeliveryStatus,
+  ): Promise<void>;
   /**
    * Pushes a terse grounding string into the model's context. The adapter
    * owns whatever latest-wins mechanics apply at the wire/session level

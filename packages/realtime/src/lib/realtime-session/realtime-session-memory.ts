@@ -8,6 +8,7 @@ import type {
 import {
   DEFAULT_MAX_FRAGMENT_CHARS,
   isValidFragment,
+  isValidFragmentMetadata,
 } from './transcript-fragment-validation.js';
 
 /** Evidence about a voice UI request, independent of provider delivery. */
@@ -96,6 +97,16 @@ export class RealtimeSessionMemory {
     return true;
   }
 
+  /** @internal Removes superseded live speech without retaining canonical history as recovery speech. */
+  invalidateFragment(id: string, connectionId: string): void {
+    const fragments = this.#snapshot.fragments.filter(
+      (value) => value.id !== id || value.connectionId !== connectionId,
+    );
+    if (fragments.length === this.#snapshot.fragments.length) return;
+    this.#snapshot = { ...this.#snapshot, fragments };
+    this.notify();
+  }
+
   /** @internal Records only validated observed fragments. */
   observe(fragment: TimedTranscriptFragment, connectionId: string): void {
     const fragments = this.#snapshot.fragments.filter(
@@ -164,6 +175,11 @@ export function recoveryMemorySubscriber(
   const pending = new Set<ToolCallId>();
   return (event) => {
     if (event.type === 'transcript.fragment') {
+      if (event.fragment.source === 'history') {
+        if (isValidFragmentMetadata(event.fragment))
+          memory.invalidateFragment(event.fragment.id, event.connectionId);
+        return;
+      }
       if (isValidFragment(event.fragment, maxFragmentChars))
         memory.observe(event.fragment, event.connectionId);
       return;

@@ -4,6 +4,7 @@ import type {
   OrchestratorOptions,
 } from '@maelstrom-co/client';
 import {
+  CloudConnector,
   DEFAULT_LAYOUT_MODE,
   Orchestrator,
   SessionId,
@@ -46,7 +47,8 @@ interface MaelstromProviderBaseProps {
    */
   connector: EngineConnector;
   /**
-   * Session ID for conversation continuity. Auto-generated if omitted.
+   * Session ID for conversation continuity. Required with CloudConnector;
+   * auto-generated for other connectors if omitted.
    * Captured once on mount — changing it afterwards is ignored (a console
    * warning says so). To switch sessions, remount the Provider with a new
    * `key`.
@@ -204,7 +206,19 @@ export function createProvider(
     // Read inside the construction effect below so narrowing its deps to
     // [stableSessionId] doesn't capture a stale connector at construction
     // time — connector changes are pushed in via setConnector() instead.
-    const connectorRef = useLatestRef(connector);
+    const initialSessionIdRef = useRef(sessionId);
+    const hasExplicitSessionId =
+      typeof initialSessionIdRef.current === 'string' &&
+      initialSessionIdRef.current.trim().length > 0;
+    const rejectedCloudConnector =
+      connector instanceof CloudConnector && !hasExplicitSessionId;
+    // An abandoned render must never become the fallback for a refused swap.
+    const committedConnectorRef = useRef(connector);
+    const cloudRefusalEpisodeRef = useRef(false);
+    const activeConnector = rejectedCloudConnector
+      ? committedConnectorRef.current
+      : connector;
+    const connectorRef = useLatestRef(activeConnector);
 
     // Guard: only one Chart may be mounted per Provider
     const chartMountedRef = useRef(false);
@@ -216,7 +230,6 @@ export function createProvider(
     const [stableSessionId] = useState(() =>
       sessionId?.trim() ? SessionId(sessionId) : SessionId(),
     );
-    const initialSessionIdRef = useRef(sessionId);
     const hasWarnedSessionChangeRef = useRef(false);
 
     useEffect(() => {
@@ -294,7 +307,13 @@ export function createProvider(
 
       let instance: Orchestrator;
       try {
+        if (
+          connectorRef.current instanceof CloudConnector &&
+          !hasExplicitSessionId
+        )
+          throw new Error('CloudConnector requires an explicit sessionId.');
         instance = new Orchestrator(connectorRef.current, options);
+        committedConnectorRef.current = connectorRef.current;
       } catch (err) {
         const error = toError(err);
         console.error('[Maelstrom] Failed to create Orchestrator:', error);
@@ -379,15 +398,26 @@ export function createProvider(
         unsubProcessingError();
         unsubBatchAbandoned();
       };
-      // oxlint-disable-next-line react/exhaustive-deps -- onErrorRef and connectorRef are useLatestRef (stable identity, .current always fresh) — listing their .current would re-create the Orchestrator on every onError/connector identity change, defeating the point of narrowing this effect to session identity alone. connector, layoutMode, and debug are deliberately excluded: a connector change is pushed into the live Orchestrator by the setConnector effect below, layoutMode by the setLayoutMode effect below, and debug only gates logging so it applies starting from the next mount rather than live. initialLayout is excluded the same way — it is read once, from whichever render this effect's closure happened to run in (mount, or both mount passes under StrictMode's double-invoke using the *same* closure), and a later value has nothing left to attach to since the Orchestrator is already built.
+      // oxlint-disable-next-line react/exhaustive-deps -- onErrorRef and connectorRef are stable latest-input refs; committedConnectorRef advances only in committed effects; hasExplicitSessionId is captured from the original caller ID — listing their .current would re-create the Orchestrator on every onError/connector identity change, defeating the point of narrowing this effect to session identity alone. connector, layoutMode, and debug are deliberately excluded: a connector change is pushed into the live Orchestrator by the setConnector effect below, layoutMode by the setLayoutMode effect below, and debug only gates logging so it applies starting from the next mount rather than live. initialLayout is excluded the same way — it is read once, from whichever render this effect's closure happened to run in (mount, or both mount passes under StrictMode's double-invoke using the *same* closure), and a later value has nothing left to attach to since the Orchestrator is already built.
     }, [stableSessionId]);
 
     // Push a connector swap into the live Orchestrator instead of rebuilding
     // it — a no-op on the render that first sets `orchestrator`, since the
     // instance was just constructed with this exact connector.
     useEffect(() => {
-      orchestrator?.setConnector(connector);
-    }, [orchestrator, connector]);
+      if (!orchestrator) return;
+      if (rejectedCloudConnector) {
+        if (cloudRefusalEpisodeRef.current) return;
+        cloudRefusalEpisodeRef.current = true;
+        onErrorRef.current?.(
+          new Error('CloudConnector requires an explicit sessionId.'),
+        );
+        return;
+      }
+      orchestrator.setConnector(connector);
+      committedConnectorRef.current = connector;
+      cloudRefusalEpisodeRef.current = false;
+    }, [orchestrator, connector, rejectedCloudConnector, onErrorRef]);
 
     // Same reasoning as the setConnector effect above, for layoutMode — with
     // one twist: `layoutMode` is optional, and clearing it (a settings
@@ -408,7 +438,7 @@ export function createProvider(
       if (!runtime) return null;
       return {
         orchestrator: runtime.orchestrator,
-        connector,
+        connector: activeConnector,
         config,
         onErrorRef,
         componentRegistry,
@@ -419,7 +449,7 @@ export function createProvider(
       };
     }, [
       runtime,
-      connector,
+      activeConnector,
       config,
       onErrorRef,
       componentRegistry,

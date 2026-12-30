@@ -770,6 +770,86 @@ describe('RealtimeSession — submit_intent speak-after-render', () => {
     }
   });
 
+  it('passes applied and not-submitted outcomes to the adapter without changing result payloads', async () => {
+    const { session, adapter, instance } = makeHarness();
+    await session.connect();
+    adapter.emitToolCall({
+      callId: 'applied-call',
+      name: 'submit_intent',
+      argumentsJson: '{"intent":"show labs"}',
+    });
+    await flushMicrotasks();
+    adapter.emitToolCall({
+      callId: 'busy-call',
+      name: 'submit_intent',
+      argumentsJson: '{"intent":"show weather"}',
+    });
+    await flushMicrotasks();
+    expect(adapter.toolDeliveryStatuses).toEqual(['not_submitted']);
+    instance.settle();
+    await flushMicrotasks();
+    expect(adapter.toolDeliveryStatuses).toEqual(['not_submitted', 'applied']);
+    expect(adapter.toolResults.map((item) => item.output)).toContainEqual({
+      ok: false,
+      summary: 'The application is busy. This request was not submitted.',
+    });
+    await session.disconnect();
+  });
+
+  it('preserves unknown outcome status when an exceptional submit path does not settle normally', async () => {
+    const adapter = makeMockAdapter();
+    const instance = makeMockInstance(emptySnapshot);
+    Object.assign(instance, {
+      submitIntent: async () => {
+        throw new Error('transport outcome is ambiguous');
+      },
+    });
+    const session = new RealtimeSession({
+      adapter,
+      instance,
+      sessionId: testSessionId,
+    });
+    await session.connect();
+    adapter.emitToolCall({
+      callId: 'unknown-call',
+      name: 'submit_intent',
+      argumentsJson: '{"intent":"show labs"}',
+    });
+    await flushMicrotasks();
+    expect(adapter.toolDeliveryStatuses).toEqual(['unknown']);
+    await session.disconnect();
+  });
+
+  it('keeps debug logs free of tool arguments and natural-language intent', async () => {
+    const debugSpy = spyOn(console, 'debug').mockImplementation(() => {});
+    const adapter = makeMockAdapter();
+    const instance = makeMockInstance(emptySnapshot);
+    const session = new RealtimeSession({
+      adapter,
+      instance,
+      sessionId: testSessionId,
+      debug: true,
+    });
+    try {
+      await session.connect();
+      adapter.emitToolCall({
+        callId: 'private-call',
+        name: 'submit_intent',
+        argumentsJson: '{"intent":"sensitive-private-utterance"}',
+      });
+      await flushMicrotasks();
+      instance.settle();
+      await flushMicrotasks();
+
+      const logged = JSON.stringify(debugSpy.mock.calls);
+      expect(logged).not.toContain('sensitive-private-utterance');
+      expect(logged).not.toContain('"intent"');
+    } finally {
+      await session.disconnect();
+      debugSpy.mockRestore();
+    }
+  });
+
   it('withholds the submit_intent tool-result until the render settles', async () => {
     const { session, adapter, instance } = makeHarness();
     await session.connect();

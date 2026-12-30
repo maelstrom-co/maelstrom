@@ -7,35 +7,35 @@
         "paths": [
           {
             "name": "@maelstrom-co/client",
-            "message": "Server and worker packages may not import @maelstrom-co/client \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/client — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/react",
-            "message": "Server and worker packages may not import @maelstrom-co/react \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/react — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/react-realtime",
-            "message": "Server and worker packages may not import @maelstrom-co/react-realtime \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/react-realtime — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/realtime",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/realtime — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/realtime-livekit",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime-livekit \u2014 it's a browser package (it peer-depends on the livekit-client WebRTC SDK). See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/realtime-livekit — it's a browser package (it peer-depends on the livekit-client WebRTC SDK). See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/realtime-openai",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime-openai \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/realtime-openai — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/realtime-openai-live",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime-openai-live \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/realtime-openai-live — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/realtime-vad",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime-vad \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/realtime-vad — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           },
           {
             "name": "@maelstrom-co/devtools",
@@ -52,7 +52,7 @@
           },
           {
             "name": "@maelstrom-co/realtime-elevenlabs",
-            "message": "Server and worker packages may not import @maelstrom-co/realtime-elevenlabs \u2014 it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+            "message": "Server and worker packages may not import @maelstrom-co/realtime-elevenlabs — it is a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
           }
         ],
         "patterns": [
@@ -86,35 +86,35 @@
             "paths": [
               {
                 "name": "@maelstrom-co/client",
-                "message": "Server and worker packages may not import @maelstrom-co/client \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/client — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/react",
-                "message": "Server and worker packages may not import @maelstrom-co/react \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/react — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/react-realtime",
-                "message": "Server and worker packages may not import @maelstrom-co/react-realtime \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/react-realtime — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/realtime",
-                "message": "Server and worker packages may not import @maelstrom-co/realtime \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/realtime — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/realtime-livekit",
-                "message": "Server and worker packages may not import @maelstrom-co/realtime-livekit \u2014 it's a browser package (it peer-depends on the livekit-client WebRTC SDK). See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/realtime-livekit — it's a browser package (it peer-depends on the livekit-client WebRTC SDK). See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/realtime-openai",
-                "message": "Server and worker packages may not import @maelstrom-co/realtime-openai \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/realtime-openai — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/realtime-openai-live",
-                "message": "Server and worker packages may not import @maelstrom-co/realtime-openai-live \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/realtime-openai-live — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/realtime-vad",
-                "message": "Server and worker packages may not import @maelstrom-co/realtime-vad \u2014 it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
+                "message": "Server and worker packages may not import @maelstrom-co/realtime-vad — it's a browser package. See packages/realtime-protocol/src/layer-boundary.test.ts for the enforced layering rule."
               },
               {
                 "name": "@maelstrom-co/devtools",

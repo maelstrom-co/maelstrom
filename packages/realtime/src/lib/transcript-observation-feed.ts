@@ -114,6 +114,27 @@ export class TranscriptObservationFeed implements AdapterVoiceObservations {
     });
   }
 
+  /** Publishes canonical recovery history without presenting it as live captions. */
+  completeHistory(
+    id: string,
+    role: TimedTranscriptFragment['role'],
+    text: string,
+    delivery: 'complete' | 'uncertain',
+  ): void {
+    const at = this.#elapsed();
+    this.#publish({
+      id,
+      role,
+      speakerId: role,
+      text,
+      startMs: at,
+      endMs: at,
+      final: true,
+      source: 'history',
+      delivery,
+    });
+  }
+
   #elapsed(): number {
     return Math.max(0, this.#now() - this.#origin);
   }

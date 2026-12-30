@@ -18,6 +18,7 @@ export default defineConfig(() => ({
     lib: {
       entry: {
         index: 'src/index.ts',
+        'cloud/index': 'src/cloud/index.ts',
       },
       name: '@maelstrom-co/realtime-openai',
       formats: ['es' as const],

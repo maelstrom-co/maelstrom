@@ -63,6 +63,7 @@ export interface MockAdapterOptions {
 
 export interface MockAdapter extends RealtimeProviderAdapter {
   readonly toolResults: Array<{ callId: string; output: unknown }>;
+  readonly toolDeliveryStatuses: Array<string | undefined>;
   readonly groundingCalls: string[];
   readonly connectCalls: number;
   readonly connectOptions: readonly AdapterConnectOptions[];
@@ -100,6 +101,7 @@ export interface MockAdapter extends RealtimeProviderAdapter {
 
 export function makeMockAdapter(options: MockAdapterOptions = {}): MockAdapter {
   const toolResults: Array<{ callId: string; output: unknown }> = [];
+  const toolDeliveryStatuses: Array<string | undefined> = [];
   const groundingCalls: string[] = [];
   const handlers = new Set<(event: RealtimeAdapterEvent) => void>();
   const observationHandlers = new Set<
@@ -147,6 +149,7 @@ export function makeMockAdapter(options: MockAdapterOptions = {}): MockAdapter {
     inputControl,
     inputEnabledCalls,
     toolResults,
+    toolDeliveryStatuses,
     groundingCalls,
     connectOptions,
     lastAudioStreams,
@@ -213,8 +216,9 @@ export function makeMockAdapter(options: MockAdapterOptions = {}): MockAdapter {
         throw failure.error;
       }
     },
-    sendToolResult: async (callId, output) => {
+    sendToolResult: async (callId, output, deliveryStatus) => {
       toolResults.push({ callId, output });
+      toolDeliveryStatuses.push(deliveryStatus);
     },
     injectGrounding: (text) => {
       groundingCalls.push(text);

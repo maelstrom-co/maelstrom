@@ -30,6 +30,31 @@ function fragment(
 }
 
 describe('continuous voice observations', () => {
+  it('retains canonical history fragments without generating fresh captions', () => {
+    const store = new VoiceObservationStore();
+    store.begin();
+    store.fragment(
+      fragment('history-1', 'already said', 0, {
+        final: true,
+        source: 'history',
+        delivery: 'uncertain',
+      }),
+    );
+    expect(store.getSnapshot().fragments).toMatchObject([
+      {
+        id: 'history-1',
+        text: 'already said',
+        source: 'history',
+        delivery: 'uncertain',
+      },
+    ]);
+    expect(store.getSnapshot().captions).toEqual([]);
+    store.fragment(fragment('live-1', 'new words', 10, { final: true }));
+    expect(store.getSnapshot().captions).toMatchObject([
+      { fragmentIds: ['live-1'], text: 'new words' },
+    ]);
+  });
+
   it('keeps unchanged media evidence from rerendering observers', () => {
     const store = new VoiceObservationStore();
     store.media({ microphone: 'active', userSpeech: 'inactive' });

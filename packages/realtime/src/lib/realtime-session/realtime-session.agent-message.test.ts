@@ -47,6 +47,9 @@ describe('RealtimeSession agent message submission', () => {
   async function setup(
     options: {
       sendAgentMessage?: (text: string) => Promise<SettledAgentRun>;
+      useIntentScope?: boolean;
+      useAgentQueue?: boolean;
+      enqueueAgentMessage?: RealtimeInstance['enqueueAgentMessage'];
     } = {},
   ) {
     const agentMessages: string[] = [];
@@ -65,6 +68,7 @@ describe('RealtimeSession agent message submission', () => {
       retire: () => {},
     } as unknown as IntentScope;
     const bridge: RealtimeInstance = {
+      enqueueAgentMessage: options.enqueueAgentMessage,
       sendAgentMessage: (text) => {
         agentMessages.push(text);
         if (options.sendAgentMessage) return options.sendAgentMessage(text);
@@ -99,6 +103,10 @@ describe('RealtimeSession agent message submission', () => {
       },
     };
     const provider = adapter();
+    Object.assign(provider.instance, {
+      useIntentScope: options.useIntentScope,
+      useAgentQueue: options.useAgentQueue,
+    });
     const session = new RealtimeSession({
       sessionId,
       instance: bridge,
@@ -128,6 +136,69 @@ describe('RealtimeSession agent message submission', () => {
     };
   }
 
+  it('requires an agent queue for Cloud instead of falling back to scoped chart requests', async () => {
+    await expect(setup({ useAgentQueue: true })).rejects.toThrow(
+      'enqueueAgentMessage',
+    );
+  });
+
+  it('delivers Cloud results only after the agent application ticket settles', async () => {
+    const applied = deferred<{ status: 'applied'; run: SettledAgentRun }>();
+    const inputs: string[] = [];
+    const state = await setup({
+      useAgentQueue: true,
+      enqueueAgentMessage: (text, options) => {
+        inputs.push(`${options?.source}:${text}`);
+        return {
+          inputId: BASE.inputId,
+          result: applied.promise,
+          admission: 'active',
+          dispatched: Promise.resolve(true),
+        };
+      },
+    });
+    state.provider.call('voice-1', 'show orders');
+    await clock.tickAsync(0);
+    expect(inputs).toEqual(['voice:show orders']);
+    expect(state.agentMessages).toHaveLength(0);
+    expect(state.legacyCalls.createIntentScope).toBe(0);
+    expect(state.provider.results).toHaveLength(0);
+    applied.resolve({ status: 'applied', run: finishedRun('Done') });
+    await clock.tickAsync(0);
+    expect(state.provider.results[0]?.result).toMatchObject({ ok: true });
+  });
+
+  it('records queued cancellation without a submission or stale delivery', async () => {
+    const state = await setup({
+      useAgentQueue: true,
+      enqueueAgentMessage: (_text, options) => {
+        const dispatched = new Promise<boolean>((resolve) =>
+          options?.signal?.addEventListener('abort', () => resolve(false)),
+        );
+        return {
+          inputId: BASE.inputId,
+          admission: 'queued',
+          dispatched,
+          result: dispatched.then(() => ({ status: 'not_submitted' as const })),
+        };
+      },
+    });
+    state.provider.call('voice-pending', 'show orders');
+    await clock.tickAsync(0);
+    expect(state.events.some((event) => event.type === 'tool.queued')).toBe(
+      true,
+    );
+    await state.session.disconnect();
+    await clock.tickAsync(0);
+    expect(state.events.some((event) => event.type === 'tool.submitted')).toBe(
+      false,
+    );
+    expect(
+      state.events.some((event) => event.type === 'tool.not_submitted'),
+    ).toBe(true);
+    expect(state.provider.results).toHaveLength(0);
+  });
+
   function updateEvents(events: SessionEvent[]) {
     return events.flatMap((event): Array<Record<string, unknown>> => {
       switch (event.type) {
@@ -152,6 +223,52 @@ describe('RealtimeSession agent message submission', () => {
       }
     });
   }
+
+  it('rejects a scoped-FIFO adapter when its instance cannot provide a scope', () => {
+    const provider = adapter();
+    (
+      provider.instance as unknown as { useIntentScope?: boolean }
+    ).useIntentScope = true;
+    expect(
+      () =>
+        new RealtimeSession({
+          sessionId,
+          instance: {} as RealtimeInstance,
+          adapter: provider.instance,
+        }),
+    ).toThrow('This adapter requires an instance with createIntentScope');
+  });
+
+  it('does not connect a scoped-FIFO adapter when scope creation returns no scope', async () => {
+    const provider = adapter();
+    (
+      provider.instance as unknown as { useIntentScope?: boolean }
+    ).useIntentScope = true;
+    const connect = spyOn(provider.instance, 'connect');
+    const session = new RealtimeSession({
+      sessionId,
+      instance: {
+        createIntentScope: () => undefined,
+      } as unknown as RealtimeInstance,
+      adapter: provider.instance,
+    });
+    await expect(session.connect()).rejects.toThrow(
+      'This adapter requires an instance with createIntentScope',
+    );
+    expect(connect).not.toHaveBeenCalled();
+    await session.dispose();
+  });
+
+  it('uses the scoped FIFO instead of an Agent override when requested by the adapter', async () => {
+    const state = await setup({ useIntentScope: true });
+    expect(state.provider.instance.useIntentScope).toBe(true);
+    state.provider.call('cloud-invocation', 'show the orders');
+    await Promise.resolve();
+    await clock.tickAsync(0);
+    expect(state.agentMessages).toEqual([]);
+    expect(state.legacyCalls.enqueueIntent).toBe(1);
+    expect(state.legacyCalls.submitIntent).toBe(0);
+  });
 
   it('sends an submit_intent intent once through sendAgentMessage and never through the scope or legacy admission', async () => {
     const state = await setup();
@@ -473,7 +590,7 @@ describe('RealtimeSession agent message submission', () => {
     ).toEqual(['not_submitted']);
   });
 
-  it('answers a rejecting bridge as unconfirmed without logging its raw error or resending the message', async () => {
+  it('answers a rejecting bridge as unconfirmed without logging sensitive details or resending the message', async () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const rejection = new Error('bridge broke its contract');
@@ -521,13 +638,11 @@ describe('RealtimeSession agent message submission', () => {
       ).toBe(true);
       const warningArguments = warn.mock.calls.flat();
       expect(warningArguments).not.toContain(rejection);
-      expect(
-        warningArguments
-          .filter(
-            (argument): argument is string => typeof argument === 'string',
-          )
-          .join('\n'),
-      ).not.toContain(rejection.message);
+      const warningText = warningArguments
+        .filter((argument): argument is string => typeof argument === 'string')
+        .join('\n');
+      expect(warningText).not.toContain(rejection.message);
+      expect(warningText).not.toContain('show my last order');
     } finally {
       warn.mockRestore();
     }

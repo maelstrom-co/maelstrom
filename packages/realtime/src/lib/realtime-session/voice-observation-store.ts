@@ -234,6 +234,10 @@ export class VoiceObservationStore implements VoiceObservationSource {
         startMs: fragment.startMs,
         endMs: fragment.endMs,
         ...(fragment.final === undefined ? {} : { final: fragment.final }),
+        ...(fragment.source === undefined ? {} : { source: fragment.source }),
+        ...(fragment.delivery === undefined
+          ? {}
+          : { delivery: fragment.delivery }),
       }),
     );
     fragments.sort(
@@ -264,6 +268,7 @@ export class VoiceObservationStore implements VoiceObservationSource {
     const groups: TimedTranscriptFragment[][] = [];
     const lastBySpeaker = new Map<string, TimedTranscriptFragment[]>();
     for (const fragment of fragments) {
+      if (fragment.source === 'history') continue;
       const key = JSON.stringify([fragment.role, fragment.speakerId]);
       let group = lastBySpeaker.get(key);
       const last = group?.at(-1);

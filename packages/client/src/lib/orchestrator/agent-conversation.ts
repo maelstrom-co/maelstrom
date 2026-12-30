@@ -62,6 +62,12 @@ export type AgentConversationDependencies = {
   readonly dispatchChange: (
     response: MaelstromResponse,
   ) => Promise<SettledAgentChange>;
+  /** Registers and settles a correlated agent change before public callbacks run. */
+  readonly observeChange?: (
+    phase: 'started' | 'settled',
+    event: AgentUiChangeEvent,
+    settled?: SettledAgentChange,
+  ) => void;
   /** Captures a fence that trips on disposal or a connector swap. */
   readonly captureFence: (subject: string) => FenceCheck;
   /** Receives warnings about acknowledgements that could not be delivered. */
@@ -378,6 +384,7 @@ export class AgentConversation {
       endedSessions: this.#endedSessions,
       receivedAt: this.#dependencies.now(),
     };
+    this.#dependencies.observeChange?.('started', event);
     let settlement: Promise<SettledAgentChange>;
     try {
       settlement = this.#dependencies.dispatchChange(event.response);
@@ -402,6 +409,7 @@ export class AgentConversation {
         chart: undefined,
       };
     }
+    this.#dependencies.observeChange?.('settled', event, settled);
     const actionOutcomes = toActionOutcomes(event.response, settled);
     // The acknowledgement step runs synchronously up to handing its frame to
     // the connector, so emitting once it started keeps the ui_applied ahead of
@@ -491,7 +499,7 @@ function notSent(error: Error): AgentSendOutcome {
   return { status: 'not_sent', error };
 }
 
-function toActionOutcomes(
+export function toActionOutcomes(
   response: MaelstromResponse,
   settled: SettledAgentChange,
 ): AgentActionOutcome[] {

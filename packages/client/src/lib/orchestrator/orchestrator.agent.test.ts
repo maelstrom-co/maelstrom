@@ -87,6 +87,99 @@ const orphanBoard = InstanceId('board-orphan');
 const shortReadyTimeoutMs = 30;
 
 describe('Orchestrator agent path', () => {
+  it('does not confirm agent-loop changes when more can arrive after finished', async () => {
+    const agent = createMockAgentConnector();
+    const app = await connectedOrchestrator(agent.connector);
+    try {
+      const ticket = app.agent.enqueueMessage('change');
+      agent.emit(agentAcceptedEvent(ticket.inputId, RunId('run-1')));
+      const applied = agent.nextInput('ui_applied');
+      agent.emit(uiChange('first', boardLayout([]), []));
+      await applied;
+      agent.emit(finishedEvent());
+      expect((await ticket.result).status).toBe('unknown');
+      agent.emit(uiChange('late', boardLayout([]), []));
+    } finally {
+      await app.dispose();
+    }
+  });
+  it('queues text behind voice until the matching action settles, even after finished', async () => {
+    const agent = createMockAgentConnector();
+    const layout = boardLayout([
+      { instanceId: mainBoard, variant: 'collapsed' },
+    ]);
+    const app = await connectedOrchestrator(agent.connector, {
+      initialLayout: layout,
+    });
+    const held = holdNextAction(app, mainBoard, 'step');
+    try {
+      const voice = app.agent.enqueueMessage('step', { source: 'voice' });
+      const text = app.agent.enqueueMessage('next');
+      const spoken = () =>
+        agent.inputs.filter((input) => input.type === 'utterance');
+      expect(spoken().map((input) => input.source)).toEqual(['voice']);
+      expect(voice.admission).toBe('active');
+      expect(text.admission).toBe('queued');
+      expect(await voice.dispatched).toBe(true);
+      agent.emit(agentAcceptedEvent(voice.inputId, RunId('run-1'), 'ui_only'));
+      agent.emit(uiChange('change', layout, [step(mainBoard, 'step')]));
+      await held.started;
+      agent.emit({ ...finishedEvent(), runId: RunId('other') });
+      agent.emit(finishedEvent());
+      await drainMicrotasks();
+      expect(spoken()).toHaveLength(1);
+      held.release();
+      expect((await voice.result).status).toBe('applied');
+      expect(agent.inputs.map((i) => i.type)).toEqual([
+        'utterance',
+        'ui_applied',
+        'utterance',
+      ]);
+      expect(spoken()[1]?.inputId).toBe(text.inputId);
+      await app.disconnect();
+      expect((await text.result).status).toBe('unknown');
+    } finally {
+      held.release();
+      await app.dispose();
+    }
+  });
+
+  it('does not confirm a failed action or replay a retired queued voice message', async () => {
+    const agent = createMockAgentConnector();
+    const layout = boardLayout([
+      { instanceId: mainBoard, variant: 'collapsed' },
+    ]);
+    const app = await connectedOrchestrator(agent.connector, {
+      initialLayout: layout,
+    });
+    try {
+      app.commandProcessor.registerRunner(mainBoard, {
+        step: async () => err(new Error('refused')),
+      });
+      const first = app.agent.enqueueMessage('one');
+      const stop = new AbortController();
+      const second = app.agent.enqueueMessage('two', {
+        source: 'voice',
+        signal: stop.signal,
+      });
+      stop.abort();
+      expect((await second.result).status).toBe('not_submitted');
+      expect(await second.dispatched).toBe(false);
+      agent.emit(agentAcceptedEvent(first.inputId, RunId('run-1')));
+      agent.emit(uiChange('one', layout, []));
+      agent.emit(uiChange('two', layout, [step(mainBoard, 'step')]));
+      agent.emit(finishedEvent());
+      expect((await first.result).status).toBe('unknown');
+      expect(
+        uiAppliedInputs(agent).map((change) => change.batchStatus),
+      ).toEqual(['applied', 'unknown']);
+      expect(agent.inputs.filter((i) => i.type === 'utterance')).toHaveLength(
+        1,
+      );
+    } finally {
+      await app.dispose();
+    }
+  });
   it('never reports busy: back to back utterances and one during an in flight intent all reach the agent', async () => {
     const agent = createMockAgentConnector();
     const intentResponse = Promise.withResolvers<MaelstromResponse>();
@@ -2179,3 +2272,154 @@ async function waitUntil(
     await new Promise((resolve) => setTimeout(resolve, 1));
   }
 }
+
+it.each([false, true])(
+  'routes push-cleanup submissions under their reserved epoch (nested C: %s)',
+  async (nested) => {
+    const calls: string[] = [];
+    const actions: string[] = [];
+    const replies = new Map<
+      string,
+      ReturnType<typeof Promise.withResolvers<MaelstromResponse>>
+    >();
+    const requests = new Map<string, MessageId>();
+    const boards = { A: orphanBoard, B: mainBoard, C: newBoard };
+    const agents = (['A', 'B', 'C'] as const).map((name) => {
+      const reply = Promise.withResolvers<MaelstromResponse>();
+      replies.set(name, reply);
+      return createMockAgentConnector({
+        process: (message) => {
+          calls.push(name);
+          requests.set(name, message.id);
+          return reply.promise;
+        },
+      });
+    });
+    const [first, second, third] = agents;
+    if (!first || !second || !third) throw new Error('Missing connector');
+    let cleanup = () => {};
+    Object.assign(first.connector, { onPushMessage: () => () => cleanup() });
+    const orchestrator = await connectedOrchestrator(first.connector);
+    let submitted: Promise<MaelstromResponse> | undefined;
+    for (const [name, instanceId] of Object.entries(boards)) {
+      orchestrator.commandProcessor.registerRunner(instanceId, {
+        record: () => {
+          actions.push(name);
+          return Promise.resolve(ok(undefined));
+        },
+      });
+    }
+    cleanup = () => {
+      if (nested) orchestrator.setConnector(third.connector);
+      submitted = orchestrator.processIntent('issued by outgoing push cleanup');
+    };
+    try {
+      orchestrator.setConnector(second.connector);
+      for (const [name, instanceId] of Object.entries(boards)) {
+        replies.get(name)?.resolve({
+          ...createMockEmptyResponse(
+            requests.get(name) ?? MessageId(`unused-${name}`),
+          ),
+          layout: boardLayout([{ instanceId, variant: 'collapsed' }]),
+          executionPlan: [step(instanceId, 'record')],
+        });
+        // Resolve A first and let its actual Layout/Action settle before B/C.
+        await drainMicrotasks();
+      }
+      if (!submitted) throw new Error('Cleanup did not submit');
+      await submitted;
+      await orchestrator.commandProcessor.waitForIdle();
+      expect(actions).toEqual([nested ? 'C' : 'B']);
+      expect(
+        orchestrator.commandProcessor.store.state.instances.has(orphanBoard),
+      ).toBe(false);
+      expect(orchestrator.commandProcessor.store.state.layout).toEqual(
+        boardLayout([
+          { instanceId: nested ? newBoard : mainBoard, variant: 'collapsed' },
+        ]),
+      );
+      expect(calls).toEqual([nested ? 'C' : 'B']);
+    } finally {
+      cleanup = () => {};
+      await orchestrator.dispose();
+    }
+  },
+);
+
+it.each([false, true])(
+  'routes recovery replacement to the winning connector (nested C: %s)',
+  async (nested) => {
+    const calls: string[] = [];
+    const actions: string[] = [];
+    const layoutsAtAction: boolean[] = [];
+    const first = createMockAgentConnector();
+    first.connector.subscribe = (handler) => {
+      handler({ type: 'error', error: new Error('subscription failure') });
+      return () => {};
+    };
+    const make = (name: string) =>
+      createMockAgentConnector({
+        process: async (message) => {
+          calls.push(name);
+          return {
+            ...createMockEmptyResponse(message.id),
+            layout: boardLayout([
+              { instanceId: mainBoard, variant: 'collapsed' },
+            ]),
+            executionPlan: [step(mainBoard, 'record')],
+          };
+        },
+      });
+    const second = make('B');
+    const third = make('C');
+    const released: string[] = [];
+    Object.assign(second.connector, {
+      onPushMessage: () => () => released.push('B'),
+    });
+    Object.assign(third.connector, {
+      onPushMessage: () => () => released.push('C'),
+    });
+    const orchestrator = new Orchestrator(first.connector, {
+      vessels: [boardVessel],
+      connection: { initialDelayMs: 10000, maxDelayMs: 10000 },
+    });
+    orchestrator.commandProcessor.registerRunner(mainBoard, {
+      record: () => {
+        actions.push('record');
+        layoutsAtAction.push(
+          orchestrator.commandProcessor.store.state.instances.has(mainBoard),
+        );
+        return Promise.resolve(ok(undefined));
+      },
+    });
+    const initial = orchestrator.connect();
+    await drainMicrotasks();
+    let replaced = false;
+    const release = orchestrator.diagnostics.subscribe(({ event }) => {
+      if (
+        event.kind === 'client.connection.changed' &&
+        event.metadata.status === 'connecting' &&
+        nested &&
+        !replaced
+      ) {
+        replaced = true;
+        orchestrator.setConnector(third.connector);
+      }
+    });
+    try {
+      orchestrator.setConnector(second.connector);
+      await drainMicrotasks();
+      await initial;
+      await orchestrator.processIntent('winning route');
+      await orchestrator.commandProcessor.waitForIdle();
+      expect(calls).toEqual([nested ? 'C' : 'B']);
+      expect(actions).toEqual(['record']);
+      expect(layoutsAtAction).toEqual([true]);
+      expect(released).toEqual([]);
+    } finally {
+      release();
+      await orchestrator.dispose();
+    }
+    expect(released).toEqual([nested ? 'C' : 'B']);
+  },
+);

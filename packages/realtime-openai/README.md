@@ -39,6 +39,25 @@ const session = new RealtimeSession({ adapter, instance, sessionId });
 await session.connect();
 ```
 
+## Cloud session-token adapter
+
+For an already-admitted Cloud connector, the optional adapter is available from
+`@maelstrom-co/realtime-openai/cloud`; it remains separate from the root
+OpenAI adapter export:
+
+```ts
+import { maelstromRealtime } from '@maelstrom-co/react-realtime';
+import { CloudVoiceAdapter } from '@maelstrom-co/realtime-openai/cloud';
+
+const realtime = maelstromRealtime({
+  createAdapter: () => new CloudVoiceAdapter(cloudConnector),
+});
+```
+
+Cloud continues to own session authentication, provider credentials, and
+server-created signaling. See the
+[Cloud voice handoff contract](../../docs/realtime-cloud-voice-handoff.md).
+
 ## Transcription
 
 Input-audio transcription is enabled by default with a built-in model. Pass

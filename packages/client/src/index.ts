@@ -38,6 +38,10 @@ export {
 export type { Result, TilingSplit } from '@maelstrom-co/protocol';
 // Identity primitives re-exported from protocol for convenience.
 // Each name exports both the branded type and the factory function.
+export type {
+  AgentApplicationResult,
+  QueuedAgentMessage,
+} from './lib/orchestrator/agent-message-queue.js';
 export { MessageId, SessionId } from '@maelstrom-co/protocol';
 // Chart Manager
 export type { ChartManagerEvents } from './lib/chart-manager/chart-manager.js';
@@ -129,6 +133,56 @@ export type { HttpConnectorOptions } from './lib/connection-manager/connectors/h
 export { HttpConnector } from './lib/connection-manager/connectors/http-connector.js';
 export type { WebSocketConnectorOptions } from './lib/connection-manager/connectors/web-socket-connector.js';
 export { WebSocketConnector } from './lib/connection-manager/connectors/web-socket-connector.js';
+export {
+  CloudConnector,
+  CloudAdmissionError,
+} from './lib/connection-manager/connectors/cloud-connector.js';
+export type {
+  CloudConnectorOptions,
+  CloudReady,
+  CloudAuthorization,
+  CloudAdmissionErrorCode,
+  CloudRenewal,
+  CloudRenewalStatus,
+} from './lib/connection-manager/connectors/cloud-connector.js';
+export type {
+  CloudVoiceEvent,
+  CloudVoiceEventHandler,
+  CloudVoiceHistoryEntry,
+} from './lib/connection-manager/connectors/cloud-voice.js';
+export type {
+  GetSessionToken,
+  SessionTokenErrorCode,
+  SessionTokenRequest,
+  SessionTokenResult,
+} from './lib/connection-manager/session-token.js';
+export { SessionTokenError } from './lib/connection-manager/session-token.js';
+export {
+  buildSessionTokenProof,
+  serializeSessionJwtAuthentication,
+  serializeSessionTokenReplacement,
+  sessionProofJwkThumbprint,
+} from './lib/connection-manager/session-jwt-proof.js';
+export type {
+  SessionHolder,
+  SessionProofPublicJwk,
+  SessionTokenProofOptions,
+  SessionTokenReplacementBinding,
+  SessionTokenReplacementFrame,
+} from './lib/connection-manager/session-jwt-proof.js';
+export { prepareSessionToken } from './lib/connection-manager/session-token-preparation.js';
+export {
+  createSessionCloseOwner,
+  type SessionCloseBinding,
+  type SessionCloseReceipt,
+  type SessionCloseOwner,
+} from './lib/connection-manager/session-lifecycle.js';
+export {
+  createSessionDeleteOwner,
+  type SessionDeleteBinding,
+  type SessionDeleteReceipt,
+  type SessionDeleteOwner,
+} from './lib/connection-manager/session-delete.js';
 export type {
   DiagnosticMetadataObserver,
   DiagnosticObservation,
@@ -279,3 +333,13 @@ export type {
   VoiceSession,
   VoiceSessionState,
 } from './lib/voice-session/voice-session.types.js';
+
+export type {
+  SessionRecoverySnapshot,
+  SessionUnknownAttempt,
+} from '@maelstrom-co/protocol';
+export {
+  connectorAttempt,
+  type ConnectorAttempt,
+  type AttemptConnector,
+} from './lib/connection-manager/connector.types.js';

@@ -107,6 +107,44 @@ describe('AgentConversation', () => {
     }
   });
 
+  it('registers agent changes before dispatch and reports their actual settlement', async () => {
+    const agent = createMockAgentConnector();
+    const phases: string[] = [];
+    const settled = {
+      batch: { status: 'applied' as const },
+      actions: [],
+      chart: {} as ChartRequest,
+    };
+    const conversation = new AgentConversation({
+      currentConnector: () => agent.connector,
+      buildChart: () => ({}) as ChartRequest,
+      dispatchChange: () => {
+        phases.push('dispatch');
+        return Promise.resolve(settled);
+      },
+      observeChange: (phase, _event, result) => {
+        phases.push(phase);
+        if (phase === 'settled') expect(result).toBe(settled);
+      },
+      captureFence: () => () => null,
+      logger: { warn: () => {} } as unknown as Logger,
+      agentRunStaleTimeoutMs: Number.POSITIVE_INFINITY,
+      diagnostics: { emit: () => {} },
+      now: () => 0,
+      receiveHistory: () => {},
+    });
+    conversation.attach();
+    try {
+      agent.emit(
+        agentUiChangeEvent(RunId('run-1'), ChangeId('change-1'), emptyResponse),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(phases).toEqual(['started', 'dispatch', 'settled']);
+    } finally {
+      conversation.dispose();
+    }
+  });
+
   it('answers not_sent without sending, stops the stale watch and keeps no conversation when onSending throws', async () => {
     const agent = createMockAgentConnector();
     const conversation = new AgentConversation({

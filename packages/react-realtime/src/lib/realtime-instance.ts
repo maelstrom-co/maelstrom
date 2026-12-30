@@ -42,6 +42,7 @@ export function createRealtimeInstance(
 ): RealtimeInstance {
   const { createIntentScope, sendAgentMessage } = options;
   return {
+    enqueueAgentMessage: orchestrator.agent?.enqueueMessage,
     ...(sendAgentMessage
       ? {
           sendAgentMessage: (text: string): Promise<SettledAgentRun> => {
