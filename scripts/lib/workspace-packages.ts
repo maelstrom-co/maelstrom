@@ -24,25 +24,7 @@ export function listWorkspacePackages(
 
   const found: WorkspacePackage[] = [];
   for (const glob of rootPkg.workspaces ?? []) {
-    // Only "<dir>/*" entries are understood. Skipping a fancier glob silently
-    // would make a publishable package invisible to the release checks that
-    // are supposed to guard it, so say so loudly instead.
-    const match = /^(.+)\/\*$/.exec(glob);
-    if (!match) {
-      console.warn(
-        `::warning::Workspace glob "${glob}" is not of the form "<dir>/*" and was not scanned for packages.`,
-      );
-      continue;
-    }
-    const parent = join(cwd, match[1]);
-    let entries: string[] = [];
-    try {
-      entries = readdirSync(parent);
-    } catch {
-      continue;
-    }
-    for (const entry of entries.sort()) {
-      const dir = join(parent, entry);
+    for (const dir of workspaceDirectories(cwd, glob)) {
       const manifestPath = join(dir, 'package.json');
       try {
         const pkg = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
@@ -71,4 +53,26 @@ export function listPublishablePackages(
   cwd: string = process.cwd(),
 ): WorkspacePackage[] {
   return listWorkspacePackages(cwd).filter((pkg) => !pkg.isPrivate);
+}
+
+function workspaceDirectories(cwd: string, glob: string): string[] {
+  if (!/[*?[\]{}!]/.test(glob)) return [join(cwd, glob)];
+  // Only "<dir>/*" globs are understood. Skipping a fancier glob silently
+  // would make a publishable package invisible to the release checks that
+  // are supposed to guard it, so say so loudly instead.
+  const match = /^(.+)\/\*$/.exec(glob);
+  if (!match) {
+    console.warn(
+      `::warning::Workspace glob "${glob}" is not of the form "<dir>/*" and was not scanned for packages.`,
+    );
+    return [];
+  }
+  const parent = join(cwd, match[1]);
+  try {
+    return readdirSync(parent)
+      .sort()
+      .map((entry) => join(parent, entry));
+  } catch {
+    return [];
+  }
 }
