@@ -105,6 +105,7 @@ export type {
 } from './lib/planner/plan-validator.js';
 export type {
   ClarifyingPlanner,
+  DeferralInit,
   Deferred,
   Planner,
   PlanningInput,

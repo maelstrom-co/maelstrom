@@ -147,6 +147,8 @@ describe('createProviderCall before sending', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevLayout/option_cap',
+      source: 'jevLayout',
+      code: 'option_cap',
     });
     expect(sent).toHaveLength(0);
     expect(recorded[0]?.outcome).toBe('option_cap');
@@ -184,6 +186,8 @@ describe('createProviderCall timeout and cancellation', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevLayout/provider_timeout',
+      source: 'jevLayout',
+      code: 'provider_timeout',
     });
     expect(recorded[0]?.outcome).toBe('provider_timeout');
     expect(
@@ -426,6 +430,8 @@ describe('createProviderCall transport failures', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: `jevActions/${code}`,
+      source: 'jevActions',
+      code: code,
     });
     expect(recorded[0]?.outcome).toBe(code as AskCall['outcome']);
     const warn = entries.find((entry) => entry.msg === 'jev.provider_failure');
@@ -454,6 +460,8 @@ describe('createProviderCall transport failures', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevActions/provider_http',
+      source: 'jevActions',
+      code: 'provider_http',
     });
     expect(
       entries.find((entry) => entry.msg === 'jev.provider_failure')?.data,
@@ -531,6 +539,8 @@ describe('createProviderCall transport failures', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevSelect/provider_invalid_reply',
+      source: 'jevSelect',
+      code: 'provider_invalid_reply',
     });
     expect(recorded[0]).not.toHaveProperty('usage');
     expect(
@@ -609,6 +619,8 @@ describe('createProviderCall refusals', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevActions/provider_refusal',
+      source: 'jevActions',
+      code: 'provider_refusal',
     });
     expect(recorded[0]).toMatchObject({
       outcome: 'provider_refusal',
@@ -644,6 +656,8 @@ describe('createProviderCall refusals', () => {
     expect(isErr(result) && result.error).toEqual({
       _tag: 'Deferred',
       reason: 'jevActions/provider_invalid_reply',
+      source: 'jevActions',
+      code: 'provider_invalid_reply',
     });
     expect(
       entries.find((entry) => entry.msg === 'jev.provider_failure')?.data,

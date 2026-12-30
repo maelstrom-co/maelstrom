@@ -1580,6 +1580,31 @@ describe('engine.handle with a configured planner', () => {
     });
   });
 
+  test('an unrecovered structured Deferred logs its source and code', async () => {
+    const planner: Planner = async () =>
+      err(deferred({ source: 'light', code: 'target_not_visible' }));
+    const { logger, entries } = spyLogger();
+    const engine = createEngine({ planner, logger });
+
+    const result = await engine.handle(
+      toChartRequestMessage(makeGridRequest()),
+    );
+
+    expect(isErr(result) && result.error).toMatchObject({
+      message: 'planner deferred: light/target_not_visible',
+    });
+    expect(entries).toContainEqual({
+      level: 'warn',
+      msg: 'Planner deferred and nothing recovered the deferral',
+      ctx: {
+        messageId: DEFAULT_MESSAGE_ID,
+        reason: 'light/target_not_visible',
+        source: 'light',
+        code: 'target_not_visible',
+      },
+    });
+  });
+
   test('withFallback recovers a Deferred through the configured planner', async () => {
     const { planner: fallback, calls } = countingPlanner(
       scriptedPlanner([gridLLMResponse]),

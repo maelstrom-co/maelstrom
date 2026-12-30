@@ -14,9 +14,11 @@ test('deferAt prefixes the reason with the stage and logs it at info', () => {
   const { logger, entries } = spyLogger();
   const ctx = makeContext(makeInput(makeRequest('hi')), { logger });
   const result = deferAt(ctx, 'jevSelect', 'scope_ambiguous', 'scope');
-  expect(isErr(result) && result.error).toEqual({
+  expect(isErr(result) && result.error).toStrictEqual({
     _tag: 'Deferred',
     reason: 'jevSelect/scope_ambiguous',
+    source: 'jevSelect',
+    code: 'scope_ambiguous',
   });
   expect(entries).toEqual([
     {

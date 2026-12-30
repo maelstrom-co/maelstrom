@@ -312,6 +312,8 @@ The React Chart observes its container. When the container's pixel size crosses 
 
 The Engine accepts a configured Planner stage through `EngineConfig.planner`. The reference LLM Planner, `@maelstrom-co/planner-llm`, uses a provider adapter and returns a candidate for Engine validation. The Engine itself has no provider dependency; applications can supply another compatible Planner.
 
+A Planner stage that cannot answer abstains with a `Deferred` value instead of failing. A structured deferral names its `source`, a stable `code` from the Planner's own code union, and optional JSON `detail`. `withFallback` hands the request to the next Planner and records every hand-off in one place: an info log with `reason`, `source` and `code`, and an `engine.planner.deferred` diagnostic. A missing `source` is filled from the deferring stage's `named()` label.
+
 ### Prompt Engineering
 
 The reference LLM Planner (`@maelstrom-co/planner-llm`) constructs prompts that include:
@@ -363,6 +365,7 @@ failures remain isolated from application work.
 | `client.action.completed` | An Action completed, failed, or was skipped. |
 | `client.connection.changed` | Engine transport state changed. |
 | `client.chart.resized` | Chart dimensions changed. |
+| `engine.planner.deferred` | A Planner stage handed off to its fallback, with the deferral's reason, source and code. |
 
 DevTools correlates requests by app lifetime and request ID. Response receipt and
 application completion remain distinct. Completion does not establish browser

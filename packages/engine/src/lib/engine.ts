@@ -699,6 +699,8 @@ async function runPlanner(
       ctx.logger.warn('Planner deferred and nothing recovered the deferral', {
         messageId: input.messageId,
         reason: error.reason,
+        ...(error.source === undefined ? {} : { source: error.source }),
+        ...(error.code === undefined ? {} : { code: error.code }),
       });
       return err(unhandledDeferralError(error));
     }
