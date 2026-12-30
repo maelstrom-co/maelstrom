@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 
-import { OSS_PREVIEW_STATE_STORE_WORKER } from '../infra/platform/src/PreviewStateStoreContract.ts';
 import { allowsPreviewRevalidationRequest } from './preview-state-revalidation.ts';
+import { OSS_PREVIEW_STATE_STORE_WORKER } from './preview-state-store-contract.ts';
 
 const account = 'a'.repeat(32);
 const api = `https://api.cloudflare.com/client/v4/accounts/${account}`;

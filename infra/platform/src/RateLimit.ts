@@ -1,10 +1,9 @@
 import * as Cloudflare from '@alchemy.run/cloudflare';
-import { retain } from 'alchemy/RemovalPolicy';
-
 import {
   PRODUCTION_RATE_LIMIT,
   PRODUCTION_RATE_LIMIT_RULES,
-} from './RateLimitContract.js';
+} from '@maelstrom-co/scripts/rate-limit-contract';
+import { retain } from 'alchemy/RemovalPolicy';
 
 export const ProductionRateLimit = (zone: Cloudflare.Zone.Zone) =>
   Cloudflare.Ruleset.Ruleset(PRODUCTION_RATE_LIMIT.logicalId, {

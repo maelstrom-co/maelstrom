@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 
+import { OSS_PREVIEW_STATE_STORE_WORKER } from '@maelstrom-co/scripts/preview-state-store-contract';
 import * as Effect from 'effect/Effect';
 import * as HttpClient from 'effect/http/HttpClient';
 import * as HttpClientRequest from 'effect/http/HttpClientRequest';
@@ -12,7 +13,6 @@ import {
   previewWirePort,
   previewWireReader,
 } from '../preview-state-isolation.ts';
-import { OSS_PREVIEW_STATE_STORE_WORKER } from '../src/PreviewStateStoreContract.js';
 
 const previousHome = process.env.ALCHEMY_HOME;
 let isolatedHome: string;

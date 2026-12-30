@@ -2,6 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
 import {
+  OSS_PREVIEW_STACKS,
+  OSS_PREVIEW_STAGE_PATTERN,
+} from '@maelstrom-co/scripts/preview-state-store-contract';
+
+import {
   inspectNarrationStorage,
   reconcileNarrationStorage,
   reconcileProductionDelivery,
@@ -18,10 +23,6 @@ import {
   requireNarrationTarget,
   type NarrationStorageKind,
 } from '../src/NarrationStorageContract.js';
-import {
-  OSS_PREVIEW_STACKS,
-  OSS_PREVIEW_STAGE_PATTERN,
-} from '../src/PreviewStateStoreContract.js';
 
 const production = 'a'.repeat(32);
 const preview = 'b'.repeat(32);

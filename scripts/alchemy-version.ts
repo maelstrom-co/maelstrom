@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import {
   OSS_PREVIEW_STATE_STORE_WORKER,
   PREVIEW_STATE_STORE_CAPABILITY,
-} from '../infra/platform/src/PreviewStateStoreContract.ts';
+} from './preview-state-store-contract.ts';
 
 /** These directories resolve independent Alchemy installations in this workspace. */
 export const alchemyProjects = [

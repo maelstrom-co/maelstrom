@@ -1,4 +1,4 @@
-import { OSS_PREVIEW_STATE_STORE_WORKER } from './PreviewStateStoreContract.js';
+import { OSS_PREVIEW_STATE_STORE_WORKER } from '@maelstrom-co/scripts/preview-state-store-contract';
 
 /** Pins every OSS preview caller to the verified isolated backend and account. */
 export function previewStateStoreOptions(

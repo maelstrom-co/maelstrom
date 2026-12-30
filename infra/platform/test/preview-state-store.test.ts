@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test';
 import { readFile } from 'node:fs/promises';
 
+import { OSS_PREVIEW_STATE_STORE_WORKER } from '@maelstrom-co/scripts/preview-state-store-contract';
+
 import {
   previewStateStoreOptions,
   inspectionStateStoreOptions,
 } from '../src/PreviewStateStore.js';
-import { OSS_PREVIEW_STATE_STORE_WORKER } from '../src/PreviewStateStoreContract.js';
 
 const env = {
   ALCHEMY_PREVIEW_STATE_STORE_WORKER: OSS_PREVIEW_STATE_STORE_WORKER,
