@@ -1,7 +1,5 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
-
-import { resolveDocsSourceRef } from '../../../lib/docs-source-links.js';
 import {
   firstImplementationRequest,
   firstPlanRequest,
@@ -9,7 +7,9 @@ import {
   skillInstaller,
   skillRepository,
   skillTasks,
-} from '../../../lib/skill-onboarding';
+} from '@maelstrom-co/prompt-library/skill-onboarding';
+
+import { resolveDocsSourceRef } from '../../../lib/docs-source-links.js';
 
 const sourceRef = resolveDocsSourceRef(process.env);
 const sourceTree = `https://github.com/maelstrom-co/maelstrom/tree/${sourceRef}/apps/docs/skills`;

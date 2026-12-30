@@ -11,10 +11,11 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 
+import { promptLibraryDirectory } from '@maelstrom-co/prompt-library';
+import { skillTasks } from '@maelstrom-co/prompt-library/skill-onboarding';
 import { unzipSync, zipSync } from 'fflate';
 import { load } from 'js-yaml';
 
-import { skillTasks } from '../../src/lib/skill-onboarding';
 import { CANONICAL_VOICE_DOCUMENTS, createSkillsBundle } from './bundle';
 import { installSkillsBundle, removeSkillsBundle } from './lifecycle';
 
@@ -370,10 +371,7 @@ describe('portable agent skill bundle', () => {
 
   test('voice instructions separate browser keys from owning server and worker credentials', async () => {
     const prompt = await readFile(
-      resolve(
-        import.meta.dir,
-        '../../prompts/library/maelstrom-voice-integration.md',
-      ),
+      join(promptLibraryDirectory, 'maelstrom-voice-integration.md'),
       'utf8',
     );
     const skill = await readFile(

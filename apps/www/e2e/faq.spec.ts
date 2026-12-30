@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { expect, test } from '@playwright/test';
 
@@ -86,9 +86,9 @@ test('the stability answer shows the version from the published version pin', as
 }) => {
   const pin = JSON.parse(
     await readFile(
-      resolve(
-        import.meta.dirname,
-        '../../docs/tools/skills/published-examples/package.json.template',
+      fileURLToPath(
+        import.meta
+          .resolve('@maelstrom-co/published-consumer/templates/package.json.template'),
       ),
       'utf8',
     ),

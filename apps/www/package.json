@@ -14,6 +14,8 @@
     "@effect/sql-d1": "catalog:",
     "@maelstrom-co/client": "workspace:*",
     "@maelstrom-co/platform-infra": "workspace:*",
+    "@maelstrom-co/prompt-library": "workspace:*",
+    "@maelstrom-co/published-consumer": "workspace:*",
     "@maelstrom-co/protocol": "workspace:*",
     "@maelstrom-co/react": "workspace:*",
     "@radix-ui/react-scroll-area": "catalog:",
@@ -73,10 +75,7 @@
           },
           {
             "env": "PUBLIC_TURNSTILE_ENVIRONMENT"
-          },
-          "{workspaceRoot}/apps/docs/prompts/library/maelstrom-project-onboarding.md",
-          "{workspaceRoot}/apps/docs/src/lib/skill-onboarding.ts",
-          "{workspaceRoot}/apps/docs/tools/skills/published-examples/package.json.template"
+          }
         ],
         "outputs": [
           "{projectRoot}/dist",
@@ -110,11 +109,8 @@
           },
           "^default",
           "{projectRoot}/tsconfig.json",
-          "{workspaceRoot}/apps/docs/prompts/library/maelstrom-project-onboarding.md",
-          "{workspaceRoot}/apps/docs/src/lib/skill-onboarding.ts",
           "default",
-          "toolchain",
-          "{workspaceRoot}/apps/docs/tools/skills/published-examples/package.json.template"
+          "toolchain"
         ]
       },
       "e2e": {
@@ -147,10 +143,7 @@
           "{workspaceRoot}/scripts/delete-preview-workers.ts",
           "{workspaceRoot}/scripts/preview-lifecycle.ts",
           "{workspaceRoot}/scripts/preview-trust.ts",
-          "{workspaceRoot}/scripts/preview-worker-url.ts",
-          "{workspaceRoot}/apps/docs/prompts/library/maelstrom-project-onboarding.md",
-          "{workspaceRoot}/apps/docs/src/lib/skill-onboarding.ts",
-          "{workspaceRoot}/apps/docs/tools/skills/published-examples/package.json.template"
+          "{workspaceRoot}/scripts/preview-worker-url.ts"
         ]
       },
       "published-examples-typecheck": {

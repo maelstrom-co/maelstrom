@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { MAELSTROM_PACKAGE_VERSION } from './package-version';
 
 const pinTemplate = JSON.parse(
   readFileSync(
-    resolve(
-      import.meta.dir,
-      '../../../docs/tools/skills/published-examples/package.json.template',
+    fileURLToPath(
+      import.meta
+        .resolve('@maelstrom-co/published-consumer/templates/package.json.template'),
     ),
     'utf8',
   ),

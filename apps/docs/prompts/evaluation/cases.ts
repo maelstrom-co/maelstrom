@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { promptLibraryDirectory } from '@maelstrom-co/prompt-library';
+
 import { parsePromptSource } from '../../tools/prompts/library';
 
 const docsRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -158,7 +160,7 @@ export async function buildCaseInput(caseId: CaseId): Promise<{
   const definition = caseRegistry[caseId];
   const prompt = parsePromptSource(
     await readFile(
-      join(docsRoot, `prompts/library/${definition.promptId}.md`),
+      join(promptLibraryDirectory, `${definition.promptId}.md`),
       'utf8',
     ),
     `${definition.promptId}.md`,

@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { promptLibraryDirectory } from '@maelstrom-co/prompt-library';
 import { parse as parseJsonc } from 'jsonc-parser';
 
 import { parsePromptSource } from '../../tools/prompts/library';
@@ -947,8 +948,8 @@ export async function evaluateModeling(options: {
     );
   throwIfAborted(options.signal);
   const promptPath = join(
-    docsRoot,
-    'prompts/library/maelstrom-vessel-modeling.md',
+    promptLibraryDirectory,
+    'maelstrom-vessel-modeling.md',
   );
   const prompt = parsePromptSource(
     await readFile(promptPath, 'utf8'),

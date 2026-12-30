@@ -1,14 +1,10 @@
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
+import { promptLibraryDirectory } from '@maelstrom-co/prompt-library';
 import type { Loader, LoaderContext } from 'astro/loaders';
 
 import type { PromptMetadata, PromptSource } from './library';
 import { loadPromptLibrary } from './library';
-
-const promptLibraryDirectory = fileURLToPath(
-  new URL('../../prompts/library/', import.meta.url),
-);
 
 /** Creates an Astro content loader for validated canonical prompts. */
 export function createPromptCollectionLoader(

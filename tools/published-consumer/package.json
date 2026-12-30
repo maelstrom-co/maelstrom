@@ -1,0 +1,14 @@
+{
+  "name": "@maelstrom-co/published-consumer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    "./package.json": "./package.json",
+    ".": "./src/index.ts",
+    "./templates/*": "./templates/*"
+  }
+}
