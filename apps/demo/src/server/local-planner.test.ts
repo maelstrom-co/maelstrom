@@ -9,6 +9,7 @@ vi.mock('@maelstrom-co/engine', async (importOriginal) => ({
 const plannerSpies = vi.hoisted(() => ({
   jevPlanner: vi.fn(),
   jevComposedPairsPlanner: vi.fn(),
+  jevKeepLayoutPlanner: vi.fn(),
 }));
 vi.mock('@maelstrom-co/planner-jev', async (importOriginal) => {
   const original =
@@ -17,8 +18,12 @@ vi.mock('@maelstrom-co/planner-jev', async (importOriginal) => {
   plannerSpies.jevComposedPairsPlanner.mockImplementation(
     original.jevComposedPairsPlanner,
   );
+  plannerSpies.jevKeepLayoutPlanner.mockImplementation(
+    original.jevKeepLayoutPlanner,
+  );
   return {
     ...original,
+    jevKeepLayoutPlanner: plannerSpies.jevKeepLayoutPlanner,
     jevPlanner: plannerSpies.jevPlanner,
     jevComposedPairsPlanner: plannerSpies.jevComposedPairsPlanner,
   };
@@ -43,6 +48,7 @@ afterEach(() => {
   createEngineMock.mockReset();
   plannerSpies.jevPlanner.mockClear();
   plannerSpies.jevComposedPairsPlanner.mockClear();
+  plannerSpies.jevKeepLayoutPlanner.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -80,10 +86,12 @@ describe('buildLocalEngine', () => {
   it('rejects an unknown planner', () => {
     expect(() =>
       quietly(() => buildLocalEngine({ MAELSTROM_PLANNER: 'gpt' })),
-    ).toThrow(/MAELSTROM_PLANNER must be llm, jev or jev-composed-pairs/);
+    ).toThrow(
+      /MAELSTROM_PLANNER must be llm, jev, jev-composed-pairs or jev-keep-layout/,
+    );
   });
 
-  it.each(['jev', 'jev-composed-pairs'])(
+  it.each(['jev', 'jev-composed-pairs', 'jev-keep-layout'])(
     '%s without the TypeSafe key names its planner value',
     (planner) => {
       expect(() =>
@@ -128,6 +136,36 @@ describe('buildLocalEngine', () => {
     expect(createEngineMock.mock.calls[0]?.[0].retry).toBe(false);
   });
 
+  it('jev-keep-layout puts the keep-layout planner in front of the LLM planner with retry off', () => {
+    createEngineMock.mockReturnValue(stubEngine());
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const local = buildLocalEngine({
+      MAELSTROM_PLANNER: 'jev-keep-layout',
+      ...JEV_ENV,
+    });
+    expect(local.planner).toBe('jev-keep-layout');
+    expect(local.engine).not.toBeNull();
+    expect(local.helloReceived).toBe(true);
+    expect(local.secrets).toEqual([OPENAI_KEY, TYPESAFE_KEY]);
+    expect(plannerSpies.jevKeepLayoutPlanner).toHaveBeenCalledTimes(1);
+    expect(plannerSpies.jevPlanner).not.toHaveBeenCalled();
+    expect(plannerSpies.jevComposedPairsPlanner).not.toHaveBeenCalled();
+    const [options] = plannerSpies.jevKeepLayoutPlanner.mock.calls[0] ?? [];
+    expect(options.typesafe).toMatchObject({
+      apiKey: TYPESAFE_KEY,
+      model: 'jev-1.13.0',
+    });
+    expect(typeof options.reply).toBe('function');
+    const config = createEngineMock.mock.calls[0]?.[0];
+    expect(config.retry).toBe(false);
+    expect(typeof config.planner).toBe('function');
+    const logged = JSON.stringify(info.mock.calls);
+    expect(logged).toContain('local_planner.ready');
+    expect(logged).toContain('jev-keep-layout');
+    expect(logged).not.toContain(OPENAI_KEY);
+    expect(logged).not.toContain(TYPESAFE_KEY);
+  });
+
   it.each([
     [
       'the TypeSafe key',
@@ -145,19 +183,14 @@ describe('buildLocalEngine', () => {
       /OPENAI_API_KEY/,
     ],
   ])(
-    'jev without %s throws without echoing a secret',
+    'jev and jev-keep-layout without %s throw without echoing a secret',
     (_name, env, pattern) => {
-      let caught: unknown;
-      try {
-        quietly(() => buildLocalEngine({ MAELSTROM_PLANNER: 'jev', ...env }));
-      } catch (error) {
-        caught = error;
+      for (const planner of ['jev', 'jev-keep-layout']) {
+        expectRedactedStartupError({ MAELSTROM_PLANNER: planner, ...env }, [
+          pattern,
+          new RegExp(`MAELSTROM_PLANNER=${planner} `),
+        ]);
       }
-      expect(caught).toBeInstanceOf(Error);
-      const message = (caught as Error).message;
-      expect(message).toMatch(pattern);
-      expect(message).not.toContain(OPENAI_KEY);
-      expect(message).not.toContain(TYPESAFE_KEY);
     },
   );
 
@@ -215,3 +248,20 @@ describe('buildLocalEngine', () => {
     expect(logged).not.toContain(TYPESAFE_KEY);
   });
 });
+
+function expectRedactedStartupError(
+  env: Readonly<Record<string, string>>,
+  patterns: readonly RegExp[],
+): void {
+  let caught: unknown;
+  try {
+    quietly(() => buildLocalEngine(env));
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  const message = (caught as Error).message;
+  for (const pattern of patterns) expect(message).toMatch(pattern);
+  expect(message).not.toContain(OPENAI_KEY);
+  expect(message).not.toContain(TYPESAFE_KEY);
+}

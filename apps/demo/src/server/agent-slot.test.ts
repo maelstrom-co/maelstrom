@@ -5,11 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const engineBuilders = vi.hoisted(() => ({
   createPlaygroundEngine: vi.fn(),
   createJevPlaygroundEngine: vi.fn(),
+  createKeepLayoutPlaygroundEngine: vi.fn(),
 }));
 vi.mock('./engine-config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./engine-config')>()),
   createPlaygroundEngine: engineBuilders.createPlaygroundEngine,
   createJevPlaygroundEngine: engineBuilders.createJevPlaygroundEngine,
+  createKeepLayoutPlaygroundEngine:
+    engineBuilders.createKeepLayoutPlaygroundEngine,
 }));
 
 import {
@@ -28,6 +31,7 @@ const STUB_ENGINE = {} as Engine;
 afterEach(() => {
   engineBuilders.createPlaygroundEngine.mockReset();
   engineBuilders.createJevPlaygroundEngine.mockReset();
+  engineBuilders.createKeepLayoutPlaygroundEngine.mockReset();
   vi.restoreAllMocks();
 });
 
@@ -56,6 +60,29 @@ describe('agent slot wiring', () => {
     expect(engineBuilders.createJevPlaygroundEngine).toHaveBeenCalledTimes(1);
     expectDemoAgent(
       engineBuilders.createJevPlaygroundEngine.mock.calls[0]?.[0],
+    );
+  });
+
+  it('the local keep-layout engine gets the demo agent, so typed and voice turns share its planner', () => {
+    engineBuilders.createKeepLayoutPlaygroundEngine.mockReturnValue(
+      STUB_ENGINE,
+    );
+
+    quietly(() =>
+      buildLocalEngine({
+        MAELSTROM_PLANNER: 'jev-keep-layout',
+        OPENAI_API_KEY: OPENAI_KEY,
+        TYPESAFE_API_KEY: 'ts-agent-slot-test-key',
+        JEV_MODEL: 'jev-1.13.0',
+      }),
+    );
+
+    expect(
+      engineBuilders.createKeepLayoutPlaygroundEngine,
+    ).toHaveBeenCalledTimes(1);
+    expect(engineBuilders.createJevPlaygroundEngine).not.toHaveBeenCalled();
+    expectDemoAgent(
+      engineBuilders.createKeepLayoutPlaygroundEngine.mock.calls[0]?.[0],
     );
   });
 

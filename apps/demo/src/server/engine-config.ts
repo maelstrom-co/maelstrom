@@ -22,9 +22,13 @@ import {
   type Engine,
   type HistoryConfig,
   type HistoryEntry,
+  named,
+  withFallback,
+  withRetry,
 } from '@maelstrom-co/engine';
 import {
   jevComposedPairsPlanner,
+  jevKeepLayoutPlanner,
   jevPlanner,
   type TypeSafeOptions,
 } from '@maelstrom-co/planner-jev';
@@ -38,6 +42,7 @@ import { isLiveRequest, validateLivePlan } from '../talking-points/live-plan';
 import { latestOrderTool } from './latest-order-tool';
 import { PLAYGROUND_SYSTEM_RULES } from './planner-system-rules';
 import { searchProductsTool } from './search-products-tool';
+import { shopKeepLayoutReply } from './shop-keep-layout-reply';
 
 const MAX_RETRIES = 2;
 const HISTORY_MAX_ENTRIES = 20;
@@ -110,13 +115,7 @@ export function createPlaygroundEngine(
   options: PlaygroundEngineOptions,
 ): Engine {
   return createEngine({
-    planner: clarifyingLlmPlanner({
-      adapter: options.adapter,
-      prompt: { system: { rules: { append: PLAYGROUND_SYSTEM_RULES } } },
-      ...(options.modelOptions === undefined
-        ? {}
-        : { modelOptions: options.modelOptions }),
-    }),
+    planner: createPlaygroundLlmPlanner(options),
     validatePlan: validateLivePlan,
     retry: { max: MAX_RETRIES },
     history: createPlaygroundHistory(),
@@ -173,5 +172,51 @@ export function createJevPlaygroundEngine(
     history: createPlaygroundHistory(),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.agent === undefined ? {} : { agent: options.agent }),
+  });
+}
+
+/** Options of {@link createKeepLayoutPlaygroundEngine}. */
+export interface KeepLayoutPlaygroundEngineOptions extends PlaygroundEngineOptions {
+  /** TypeSafe key and pinned Jev model. Local server only. */
+  readonly typesafe: TypeSafeOptions;
+}
+
+/**
+ * The local keep-layout engine (`MAELSTROM_PLANNER=jev-keep-layout`): the
+ * Jev keep-layout planner answers first and keeps the layout, and every
+ * hand-off goes to the same clarifying LLM planner the default engine uses,
+ * retried up to twice. The engine runs with `retry: false` because the
+ * retry wraps only the LLM planner. Replies for the shop's Actions come
+ * from {@link shopKeepLayoutReply}.
+ */
+export function createKeepLayoutPlaygroundEngine(
+  options: KeepLayoutPlaygroundEngineOptions,
+): Engine {
+  return createEngine({
+    planner: withFallback(
+      named(
+        'jevKeepLayout',
+        jevKeepLayoutPlanner({
+          typesafe: options.typesafe,
+          reply: shopKeepLayoutReply,
+        }),
+      ),
+      withRetry(createPlaygroundLlmPlanner(options), { max: MAX_RETRIES }),
+    ),
+    validatePlan: validateLivePlan,
+    retry: false,
+    history: createPlaygroundHistory(),
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
+    ...(options.agent === undefined ? {} : { agent: options.agent }),
+  });
+}
+
+function createPlaygroundLlmPlanner(options: PlaygroundEngineOptions) {
+  return clarifyingLlmPlanner({
+    adapter: options.adapter,
+    prompt: { system: { rules: { append: PLAYGROUND_SYSTEM_RULES } } },
+    ...(options.modelOptions === undefined
+      ? {}
+      : { modelOptions: options.modelOptions }),
   });
 }
