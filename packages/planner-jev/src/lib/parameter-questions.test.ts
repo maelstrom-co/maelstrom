@@ -149,4 +149,19 @@ describe('bindParameterChoices', () => {
     expect(bound.pending.map((p) => p.name)).toEqual(['location']);
     expect(bound.missing.map((p) => p.name)).toEqual(['urgent']);
   });
+
+  test('keeps a parameter named __proto__ as an own value', () => {
+    const { slots: protoSlots } = parameterQuestions(
+      [{ name: '__proto__', type: 'string', description: 'City' }],
+      'p',
+      'For x',
+      'weather in Oslo',
+      undefined,
+    );
+    const bound = bindParameterChoices(protoSlots, { 'p/__proto__': 'v2' });
+    expect(Object.hasOwn(bound.params, '__proto__')).toBe(true);
+    expect(
+      Object.getOwnPropertyDescriptor(bound.params, '__proto__')?.value,
+    ).toBe('Oslo');
+  });
 });

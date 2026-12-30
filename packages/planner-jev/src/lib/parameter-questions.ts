@@ -103,7 +103,7 @@ export function bindParameterChoices(
   slots: readonly ParameterSlot[],
   choices: Readonly<Record<string, string>>,
 ): BoundParameters {
-  const params: Record<string, unknown> = {};
+  const entries: [string, unknown][] = [];
   const pending: PendingParameter[] = [];
   const missing: PendingParameter[] = [];
   for (const slot of slots) {
@@ -118,10 +118,10 @@ export function bindParameterChoices(
         missing.push(slot.pending);
         break;
       default:
-        params[slot.name] = slot.candidates[Number(picked?.slice(1))];
+        entries.push([slot.name, slot.candidates[Number(picked?.slice(1))]]);
     }
   }
-  return { params, pending, missing };
+  return { params: Object.fromEntries(entries), pending, missing };
 }
 
 /** The request's enum snapshot, when `request` is the one the snapshot was taken for. */
