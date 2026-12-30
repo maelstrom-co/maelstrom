@@ -89,7 +89,7 @@ The terminal is ready when the Vite output shows `http://localhost:3000` and the
 
 ## ElevenLabs conversation and standalone speech
 
-ElevenLabs is available on secure HTTPS origins, including local, preview, and public builds. In development, HTTP is allowed only on `localhost`, `127.0.0.1`, or `[::1]`. This application availability check is not an authentication boundary. A single Voice menu keeps GPT-Live as the fresh-visit default alongside OpenAI Realtime and the other existing providers.
+ElevenLabs is available on secure HTTPS origins, including local, preview, and public builds. In development, HTTP is allowed only on `localhost`, `127.0.0.1`, or `[::1]`. This application availability check is not an authentication boundary. The shared Voice menu keeps GPT-Live as the fresh-visit default and also offers OpenAI Realtime and ElevenLabs Agents; the home page additionally offers LiveKit cascade in local development.
 
 Standalone speech needs only a visitor-owned ElevenLabs key and voice ID. It does not need an OpenAI planning key and never provisions an agent or tools. Save those values, then explicitly open speech and press **Speak**. The chosen model is explicit (`eleven_v4` or `eleven_v4_turbo`); synthesis sends complete text directly to ElevenLabs over its fixed secure endpoint. The transport requests `pcm_24000` and only regards `is_final: true` as completion. Stop ends local playback and attempts to close the owned connection; it cannot promise provider cancellation or billing reversal.
 
@@ -216,7 +216,7 @@ The LiveKit cascade is also optional. It requires a local LiveKit server plus re
 
 The page starts with past orders beside an empty cart. Drive it by hand, by typed intent or by voice. Typed and spoken intents go through the Engine, which brings in the catalog or checkout when you ask. By hand, open a product in the catalog and choose **Add to cart**, then choose **Place order** in checkout. Orders, products and the customer are fixtures, and nothing is charged.
 
-With the dev server from `bunx nx dev demo` running, open `http://localhost:3000/shop`. The key drawer works as on the home page. Tap the orb in the bottom-right corner to talk. The header has a voice picker for GPT-Live and OpenAI Realtime, described below. LiveKit is not offered there, so a LiveKit selection starts the page on GPT-Live. The page has no spoken greeting.
+With the dev server from `bunx nx dev demo` running, open `http://localhost:3000/shop`. The key drawer works as on the home page. Tap the orb in the bottom-right corner to talk. The header has a voice picker for GPT-Live, OpenAI Realtime, and ElevenLabs Agents. LiveKit is not offered there; a LiveKit choice made on the home page maps to GPT-Live in the shop. The page has no spoken greeting.
 
 Things to type or say there:
 
@@ -230,12 +230,13 @@ Things to type or say there:
 
 ## How voice works
 
-Voice has three provider choices across two pipeline kinds: speech-native Live/Realtime and the LiveKit STT/TTS cascade.
+Voice has four provider choices across two pipeline kinds: speech-native GPT-Live, OpenAI Realtime, and ElevenLabs Agents; and the LiveKit STT/TTS cascade.
 
 | Provider        | Initial selection                                                            | Credential custody                                                                                                       | First endpoint and model to inspect                                                                                 |
 | --------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | GPT-Live        | Default on fresh visits                                                      | Browser-supplied key goes directly to OpenAI for voice; server-held key requires authenticated, loopback-only local mode | Browser: `/v1/live/sessions`; local server: `/api/live-session`; `gpt-live-1.1` with `gpt-6-luna` Responses backend |
 | OpenAI Realtime | `VITE_VOICE_PROVIDER=realtime`, or select it manually                        | Local server mints a short-lived credential; browser-key mode mints directly with OpenAI                                 | Local: `/api/realtime-token`; browser: `/v1/realtime/client_secrets`; default `gpt-realtime-2.1`                    |
+| ElevenLabs Agents | Select manually after conversation setup; not the fresh-visit default | Visitor-owned ElevenLabs and OpenAI keys stay in browser memory; ElevenLabs key goes directly to the provider, OpenAI key separately to Engine planning | Browser: `/v1/convai/conversation/get-signed-url`, then the returned signed WebSocket URL |
 | LiveKit cascade | `dev-livekit` sets `VITE_VOICE_PROVIDER=livekit`; unavailable in hosted mode | Server signs room grants; LiveKit, Deepgram, and Cartesia keys stay in the server/worker                                 | Demo `getLivekitToken` server function and LiveKit room connection; Deepgram `nova-3`, Cartesia `sonic-3`           |
 
 Browser-key mode also supplies the key separately to the Engine for planning. Never expose an application-owned provider key in a browser build.
