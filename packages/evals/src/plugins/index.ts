@@ -1,6 +1,7 @@
 import type { PlannerEvalPlugin } from '../core/plugin.js';
 import { decisionsPlugin } from './decisions/plugin.js';
 import { jevPlugin } from './jev/plugin.js';
+import { keepLayoutPlugin } from './keep-layout/plugin.js';
 import { llmPlugin } from './llm/plugin.js';
 
 /**
@@ -13,4 +14,5 @@ export const evalPlugins: readonly PlannerEvalPlugin[] = [
   llmPlugin,
   jevPlugin,
   decisionsPlugin,
+  keepLayoutPlugin,
 ];
