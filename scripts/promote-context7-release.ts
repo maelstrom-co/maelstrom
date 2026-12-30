@@ -5,7 +5,7 @@ import {
   snapshotTarget,
   assertFixtureMatchesSelector,
   type SnapshotSelector,
-} from '../apps/docs/src/lib/docs-snapshot-target';
+} from './docs-snapshot-target';
 import { PACKED_PACKAGE_NAMES } from './lib/packed-manifest';
 
 export async function selectSnapshot(

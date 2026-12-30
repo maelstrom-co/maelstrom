@@ -10,7 +10,10 @@ import type {
   TestResult,
 } from '@playwright/test/reporter';
 
-import { logVoiceDiagnostic, type VoiceDiagnostic } from './ci-diagnostics.ts';
+import {
+  logVoiceDiagnostic,
+  type VoiceDiagnostic,
+} from '../../../../scripts/voice-benchmark-protocol/ci-diagnostics.ts';
 import {
   extractCiMetric,
   readCiProvenance,
@@ -20,7 +23,7 @@ import {
   type VoiceRejectionReason,
   type VoiceReportName,
   voiceReportNames,
-} from './ci-metrics.ts';
+} from '../../../../scripts/voice-benchmark-protocol/ci-metrics.ts';
 
 type Lane = { outcome: VoiceCiLane; poisoned: boolean };
 export default class VoiceCiReporter implements Reporter {

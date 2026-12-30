@@ -18,7 +18,7 @@ import {
   VoiceMetricRejection,
   type VoiceReportName,
   voiceReportNames,
-} from './ci-metrics.ts';
+} from '../../../../scripts/voice-benchmark-protocol/ci-metrics.ts';
 import VoiceCiReporter from './ci-reporter.ts';
 
 const provenance = {

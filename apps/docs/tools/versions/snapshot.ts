@@ -12,7 +12,8 @@ import {
 import { join, posix, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { snapshotTarget } from '../../src/lib/docs-snapshot-target';
+import { snapshotTarget } from '@maelstrom-co/scripts/docs-snapshot-target';
+
 import {
   DEV_VERSION,
   isVersionFolder,
@@ -21,7 +22,7 @@ import {
 export {
   snapshotTarget,
   type SnapshotTarget,
-} from '../../src/lib/docs-snapshot-target';
+} from '@maelstrom-co/scripts/docs-snapshot-target';
 
 const docsRoot = join(import.meta.dir, '../../src/content/docs');
 

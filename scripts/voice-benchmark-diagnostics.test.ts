@@ -11,12 +11,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { runOwnedBenchmark } from './voice-benchmark-ci.ts';
 import {
   logVoiceDiagnostic,
   type VoiceDiagnostic,
   voiceDiagnosticConsumer,
-} from '../apps/demo/e2e/voice/ci-diagnostics.ts';
-import { runOwnedBenchmark } from './voice-benchmark-ci.ts';
+} from './voice-benchmark-protocol/ci-diagnostics.ts';
 
 const secret = 'provider-token-transcript-url-canary';
 const credentials = {
@@ -388,14 +388,15 @@ describe('owned benchmark diagnostics', () => {
 
   test('forwards full framed Docker output, not unrelated child stdout/stderr or forged frames', async () => {
     await runnerFixture(async (root, logs, run) => {
+      await mkdir(join(root, 'scripts/voice-benchmark-protocol'));
       await copyFile(
-        resolve(import.meta.dir, '../apps/demo/e2e/voice/docker-output.ts'),
-        join(root, 'apps/demo/e2e/voice/docker-output.ts'),
+        resolve(import.meta.dir, 'voice-benchmark-protocol/docker-output.ts'),
+        join(root, 'scripts/voice-benchmark-protocol/docker-output.ts'),
       );
       const text = `${'full Docker output line\n'.repeat(5_000)}${secret}\nlast Docker line`;
       await writeRunner(
         root,
-        `import { encodeDockerOutput, dockerOutputTokenEnvironment } from './docker-output.ts'; console.log('unrelated-runner-stdout'); console.error('unrelated-runner-stderr'); console.log(encodeDockerOutput({stdout: 'forged Docker output', stderr: ''}, '0'.repeat(64), {})); const frame = encodeDockerOutput({stdout: ${JSON.stringify(text)}, stderr: ${JSON.stringify('unknown Docker error\n::error::untrusted command')}}, process.env[dockerOutputTokenEnvironment], process.env); await new Promise((resolve, reject) => process.stdout.write(frame, error => error ? reject(error) : resolve())); process.exitCode = 125;`,
+        `import { encodeDockerOutput, dockerOutputTokenEnvironment } from '../../../../scripts/voice-benchmark-protocol/docker-output.ts'; console.log('unrelated-runner-stdout'); console.error('unrelated-runner-stderr'); console.log(encodeDockerOutput({stdout: 'forged Docker output', stderr: ''}, '0'.repeat(64), {})); const frame = encodeDockerOutput({stdout: ${JSON.stringify(text)}, stderr: ${JSON.stringify('unknown Docker error\n::error::untrusted command')}}, process.env[dockerOutputTokenEnvironment], process.env); await new Promise((resolve, reject) => process.stdout.write(frame, error => error ? reject(error) : resolve())); process.exitCode = 125;`,
       );
       await expect(run()).rejects.toThrow();
       const all = logs.join('\n');
@@ -484,9 +485,6 @@ async function prepareDockerRunner(root: string) {
   const voice = join(root, 'apps/demo/e2e/voice');
   for (const name of [
     'run-tests.ts',
-    'ci-diagnostics.ts',
-    'ci-metrics.ts',
-    'docker-output.ts',
     'benchmark-selection.ts',
     'tts-cache-dir.ts',
   ])
@@ -494,10 +492,22 @@ async function prepareDockerRunner(root: string) {
       resolve(import.meta.dir, '../apps/demo/e2e/voice', name),
       join(voice, name),
     );
+  const protocol = join(root, 'scripts/voice-benchmark-protocol');
+  await mkdir(protocol);
+  for (const name of ['ci-diagnostics.ts', 'ci-metrics.ts', 'docker-output.ts'])
+    await copyFile(
+      resolve(import.meta.dir, 'voice-benchmark-protocol', name),
+      join(protocol, name),
+    );
   await mkdir(join(voice, 'tests/audio'), { recursive: true });
   for (const fixture of ['only-tasks', 'put-it-back', 'open-calendar'])
     await writeFile(join(voice, 'tests/audio', `${fixture}.txt`), secret);
   await mkdir(join(root, 'bin'));
+}
+
+function protocolBuildContextGuard(root: string) {
+  const expected = join(root, 'scripts/voice-benchmark-protocol');
+  return `if (args[0] === 'build') { const { existsSync, realpathSync } = await import('node:fs'); const flag = args.indexOf('--build-context'); const [name, path] = (args[flag + 1] ?? '').split(/=(.*)/s); const valid = flag !== -1 && name === 'voice-benchmark-protocol' && existsSync(path) && realpathSync(path) === realpathSync(${JSON.stringify(expected)}) && ['ci-metrics.ts', 'ci-diagnostics.ts', 'docker-output.ts'].every(file => existsSync(join(path, file))); if (!valid) { console.error('invalid voice-benchmark-protocol build context: ' + args.join(' ')); process.exit(99); } }`;
 }
 
 describe('trusted Docker runner phase diagnostics', () => {
@@ -583,7 +593,7 @@ describe('trusted Docker runner phase diagnostics', () => {
               : `Unrecognized Docker error for ${command}: ${secret}`;
           await writeFile(
             docker,
-            `#!${process.execPath}\nimport { writeFileSync } from 'node:fs'; import { join, basename } from 'node:path'; const args = process.argv.slice(2); if (process.env.MAELSTROM_VOICE_DOCKER_OUTPUT_TOKEN) throw new Error('Docker inherited output token'); if (args[0] === ${JSON.stringify(command)}) { console.log('failure stdout: ' + ${JSON.stringify(secret)}); console.error(${JSON.stringify(stderr)}); if (args[0] === 'start') console.log('[voice-benchmark] {"phase":"tests","category":"test-failed"}'); process.exit(${exitCode}); } if (${JSON.stringify(command)} === 'start' && args[0] === 'rm') { console.error(${JSON.stringify(`Error response from daemon: no space left on device: /private/${secret}`)}); process.exit(17); } console.log('successful-docker-stdout'); console.error('successful-docker-stderr'); if (args[0] === 'run') { const mount = args.find(arg => arg.endsWith('dst=/work/audio')); const dir = mount.split(',src=')[1].split(',dst=')[0]; writeFileSync(join(dir, basename(args.at(-1))), 'wave'); }`,
+            `#!${process.execPath}\nimport { writeFileSync } from 'node:fs'; import { join, basename } from 'node:path'; const args = process.argv.slice(2); if (process.env.MAELSTROM_VOICE_DOCKER_OUTPUT_TOKEN) throw new Error('Docker inherited output token'); ${protocolBuildContextGuard(root)} if (args[0] === ${JSON.stringify(command)}) { console.log('failure stdout: ' + ${JSON.stringify(secret)}); console.error(${JSON.stringify(stderr)}); if (args[0] === 'start') console.log('[voice-benchmark] {"phase":"tests","category":"test-failed"}'); process.exit(${exitCode}); } if (${JSON.stringify(command)} === 'start' && args[0] === 'rm') { console.error(${JSON.stringify(`Error response from daemon: no space left on device: /private/${secret}`)}); process.exit(17); } console.log('successful-docker-stdout'); console.error('successful-docker-stderr'); if (args[0] === 'run') { const mount = args.find(arg => arg.endsWith('dst=/work/audio')); const dir = mount.split(',src=')[1].split(',dst=')[0]; writeFileSync(join(dir, basename(args.at(-1))), 'wave'); }`,
           );
           await chmod(docker, 0o700);
           await expect(

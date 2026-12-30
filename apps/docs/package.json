@@ -33,6 +33,7 @@
     "@effect/platform-bun": "catalog:",
     "@effect/platform-node": "catalog:",
     "@maelstrom-co/platform-infra": "workspace:*",
+    "@maelstrom-co/scripts": "workspace:*",
     "@maelstrom-co/prompt-library": "workspace:*",
     "@maelstrom-co/published-consumer": "workspace:*",
     "@astrojs/check": "catalog:",
